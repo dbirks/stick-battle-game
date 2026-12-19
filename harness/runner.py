@@ -343,6 +343,8 @@ def _make_policy(name: str, seeds: list[int]) -> Policy:
         return ScriptedPolicy()
     if name == "decision":
         return DecisionPolicy()
+    if name == "decision-raw":
+        return DecisionPolicy(variant="raw")
     raise ValueError(f"unknown policy: {name}")
 
 
@@ -360,7 +362,9 @@ def _render_wrapper(out: Path, real_godot: Path) -> Path:
 
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--policy", required=True, choices=("random", "scripted", "decision"))
+    parser.add_argument(
+        "--policy", required=True, choices=("random", "scripted", "decision", "decision-raw")
+    )
     parser.add_argument("--seeds", required=True, help="comma-separated seeds and inclusive ranges")
     parser.add_argument("--out", required=True)
     parser.add_argument("--rendered", action="store_true")

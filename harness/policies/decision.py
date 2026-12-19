@@ -12,7 +12,7 @@ import json
 import os
 import time
 import urllib.request
-from typing import Any, Callable
+from typing import Any, Callable, Literal
 
 from harness.observation_text import option_criteria, options, render_state
 from harness.policies.base import DEFAULT_HOLD_TICKS, Policy
@@ -27,6 +27,7 @@ CIRCUIT_OPEN_DECISIONS = 50
 CIRCUIT_FAILURE_THRESHOLD = 3
 
 INSTRUCTIONS = "Which move best catches the falling coin? Pick an option that would catch it if one exists."
+RAW_INSTRUCTIONS = "Which move best catches the falling coin?"
 
 
 def _default_post(url: str, headers: dict[str, str], body: dict[str, Any], timeout: float) -> dict[str, Any]:
@@ -49,7 +50,10 @@ class DecisionPolicy:
         api_key: str | None = None,
         url: str | None = None,
         model: str | None = None,
+        variant: Literal["guided", "raw"] = "guided",
     ) -> None:
+        self.variant = variant
+        self.name = "decision-raw" if variant == "raw" else "decision"
         self.api_key: str | None = api_key if api_key is not None else os.environ.get("LLMC_API_KEY")
         self.url = url or os.environ.get(
             "SYSTEMONE_URL", "https://llm-collective.e-gineering.com/v1/systemone"
@@ -67,7 +71,8 @@ class DecisionPolicy:
         self.fallback.reset(seed)
 
     def decide(self, obs: Observation) -> Decision:
-        opts = options(obs)
+        verdicts = self.variant == "guided"
+        opts = options(obs, offer_track=verdicts)
         if not self.api_key:
             return self._fallback_decision(obs, "no_api_key", count_failure=False)
         if self._circuit_remaining > 0:
@@ -76,9 +81,13 @@ class DecisionPolicy:
 
         body = {
             "model": self.model,
-            "state": render_state(obs, opts),
+            "state": render_state(obs, opts, verdicts=verdicts),
             "questions": {
-                "move": {"type": "choice", "instructions": INSTRUCTIONS, "criteria": option_criteria(opts)}
+                "move": {
+                    "type": "choice",
+                    "instructions": INSTRUCTIONS if verdicts else RAW_INSTRUCTIONS,
+                    "criteria": option_criteria(opts, verdicts=verdicts),
+                }
             },
         }
         headers = {"Authorization": f"Bearer {self.api_key}", "Content-Type": "application/json"}
@@ -106,6 +115,7 @@ class DecisionPolicy:
             )
             info: dict[str, Any] = {
                 "policy": self.name,
+                "variant": self.variant,
                 "source": "model",
                 "choice": choice,
                 "probabilities": move.get("probabilities"),
@@ -130,7 +140,12 @@ class DecisionPolicy:
 
     def _fallback_decision(self, obs: Observation, error: str, *, count_failure: bool) -> Decision:
         decision = self.fallback.decide(obs)
-        decision.info = {**decision.info, "source": "fallback", "error": error}
+        decision.info = {
+            **decision.info,
+            "source": "fallback",
+            "error": error,
+            "variant": self.variant,
+        }
         self.stats["fallbacks"] += 1
         if count_failure:
             self._consecutive_failures += 1

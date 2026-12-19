@@ -352,3 +352,61 @@ def test_decision_policy_actions_always_valid() -> None:
 
 def test_default_hold_ticks_constant() -> None:
     assert DEFAULT_HOLD_TICKS == 6
+
+
+# --- Raw decision-policy ablation -------------------------------------------------------------
+
+
+def test_raw_options_omit_track() -> None:
+    obs = make_obs(player_x=0.5, collectible=Collectible(x=0.7, y=1.0))
+    opts = options(obs, offer_track=False)
+    assert set(opts) == set(LANES) | {"stay"}
+    assert "track" not in opts
+
+
+def test_raw_option_criteria_contain_facts_without_verdicts() -> None:
+    obs = make_obs(player_x=0.5, collectible=Collectible(x=0.7, y=1.0))
+    crit = option_criteria(options(obs, offer_track=False), verdicts=False)
+    assert crit["right"] == "Move to x=0.70: arrive in 17 ticks."
+    assert crit["stay"] == "Stay at x=0.50."
+    for line in crit.values():
+        assert "catch" not in line.lower()
+        assert "miss" not in line.lower()
+        assert "lands in" not in line.lower()
+
+
+def test_raw_state_states_catch_radius_without_option_summary() -> None:
+    obs = make_obs(player_x=0.5, collectible=Collectible(x=0.7, y=1.0))
+    text = render_state(obs, options(obs, offer_track=False), verdicts=False)
+    assert "You catch a coin if you are within 0.06 of its x when it lands." in text
+    assert "Options:" not in text
+    assert "=catch" not in text
+    assert "=miss" not in text
+
+
+def test_raw_decision_maps_choice_and_records_variant() -> None:
+    calls: list[tuple[str, dict, dict, float]] = []
+
+    def fake_post(url: str, headers: dict, body: dict, timeout: float) -> dict:
+        calls.append((url, headers, body, timeout))
+        return valid_answer("far_left")
+
+    p = DecisionPolicy(post=fake_post, api_key="***", variant="raw")
+    d = p.decide(make_obs(player_x=0.5, collectible=Collectible(x=0.7, y=0.6)))
+    assert isinstance(d.action, MoveAction)
+    assert d.action.target_x == pytest.approx(0.1)
+    assert d.info["variant"] == "raw"
+    assert p.name == "decision-raw"
+    body = calls[0][2]
+    move = body["questions"]["move"]
+    assert move["instructions"] == "Which move best catches the falling coin?"
+    assert "track" not in move["criteria"]
+    assert "Options:" not in body["state"]
+
+
+def test_decision_policy_defaults_to_guided_variant() -> None:
+    p = DecisionPolicy(post=lambda *a: valid_answer("right"), api_key="***")
+    d = p.decide(make_obs())
+    assert p.variant == "guided"
+    assert p.name == "decision"
+    assert d.info["variant"] == "guided"

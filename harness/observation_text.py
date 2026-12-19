@@ -31,6 +31,7 @@ class OptionInfo:
     ticks_to_reach: int
     ticks_until_landing: int | None  # None when no collectible is visible
     would_catch: bool | None  # None when no collectible is visible
+    player_x: float | None = None  # Current player x, stored on "stay" for raw criteria.
 
 
 def _ticks_to_reach(target_x: float, player_x: float) -> int:
@@ -46,7 +47,7 @@ def _would_catch(
     return bool(in_range and reach <= landing)
 
 
-def options(obs: Observation) -> dict[str, OptionInfo]:
+def options(obs: Observation, offer_track: bool = True) -> dict[str, OptionInfo]:
     """All offered options for this observation, with consequences precomputed."""
     landing: int | None = None
     if obs.collectible is not None:
@@ -56,9 +57,10 @@ def options(obs: Observation) -> dict[str, OptionInfo]:
         reach = _ticks_to_reach(tx, obs.player_x)
         opts[oid] = OptionInfo(oid, tx, reach, landing, _would_catch(tx, obs, landing, reach))
     opts["stay"] = OptionInfo(
-        "stay", None, 0, landing, _would_catch(obs.player_x, obs, landing, 0)
+        "stay", None, 0, landing, _would_catch(obs.player_x, obs, landing, 0),
+        player_x=obs.player_x,
     )
-    if obs.collectible is not None:
+    if offer_track and obs.collectible is not None:
         tx = obs.collectible.x
         reach = _ticks_to_reach(tx, obs.player_x)
         opts["track"] = OptionInfo(
@@ -67,7 +69,9 @@ def options(obs: Observation) -> dict[str, OptionInfo]:
     return opts
 
 
-def render_state(obs: Observation, opts: dict[str, OptionInfo]) -> str:
+def render_state(
+    obs: Observation, opts: dict[str, OptionInfo], verdicts: bool = True
+) -> str:
     """Short plain-English state for the model. Always under 400 characters."""
     pos = f"Player at x={obs.player_x:.2f} (0 left, 1 right)."
     if obs.collectible is None:
@@ -76,16 +80,40 @@ def render_state(obs: Observation, opts: dict[str, OptionInfo]) -> str:
         assert opts["stay"].ticks_until_landing is not None
         coin = f"Coin falling at x={obs.collectible.x:.2f}, lands in {opts['stay'].ticks_until_landing} ticks."
     tally = f"Score {obs.score}, missed {obs.misses}, {obs.remaining} coins left."
+    state = f"Catch game. {pos} {coin} {tally}"
+    if not verdicts:
+        catch_radius = CATCH_RADIUS / WIDTH
+        return (
+            f"{state} You catch a coin if you are within {catch_radius:.2f} of its x "
+            "when it lands."
+        )
     summary = " ".join(
         f"{oid}={'catch' if o.would_catch else 'miss' if o.would_catch is False else 'n/a'}"
         for oid, o in opts.items()
     )
-    return f"Catch game. {pos} {coin} {tally} Options: {summary}"
+    return f"{state} Options: {summary}"
 
 
-def option_criteria(opts: dict[str, OptionInfo]) -> dict[str, str]:
+def option_criteria(
+    opts: dict[str, OptionInfo], verdicts: bool = True
+) -> dict[str, str]:
     """One plain-English consequence line per option id, keyed by option id."""
     out: dict[str, str] = {}
+    if not verdicts:
+        for oid, o in opts.items():
+            if oid == "stay":
+                assert o.player_x is not None
+                out[oid] = f"Stay at x={o.player_x:.2f}."
+            elif oid == "track":
+                out[oid] = (
+                    f"Track the coin at x={o.target_x:.2f}: "
+                    f"arrive in {o.ticks_to_reach} ticks."
+                )
+            else:
+                out[oid] = (
+                    f"Move to x={o.target_x:.2f}: arrive in {o.ticks_to_reach} ticks."
+                )
+        return out
     for oid, o in opts.items():
         if o.ticks_until_landing is None:
             if o.option_id == "stay":
