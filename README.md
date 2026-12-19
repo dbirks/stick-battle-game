@@ -4,7 +4,19 @@ An original, portrait-first stick-figure army survival shooter and a proving gro
 
 ## Project status
 
-**Planning / handoff.** The design has been researched; the game, automation harness, and model integrations have not yet been implemented or verified. Start with the small end-to-end proof of concept in the roadmap, not a full game.
+**Milestone 0 (proof of concept) implemented.** A portrait Godot 4.7.2 catch game (one-finger move, falling collectible, score, restart) runs on a deterministic integer simulation. A Python harness drives it with exact ticks through a dev-only loopback bridge, and random, scripted and LLM decision-model policies play it. Evidence: [docs/evidence/m0-test-report.md](docs/evidence/m0-test-report.md). The combat game (Milestone 1+) is not started.
+
+## Quick start (Linux)
+
+Requires: bash, curl, python3, [uv](https://docs.astral.sh/uv/), xvfb-run (rendered runs only).
+
+```bash
+make setup        # pinned Godot 4.7.2 + web templates into .tools/ (checksum-verified), harness venv
+make check        # GDScript tests, harness tests, scenarios (x2, identical hashes), replay, web export + mobile touch smoke
+make policies     # random vs scripted vs decision-model runs, seeds 1-20 (decision needs LLMC_API_KEY, else falls back and is labelled)
+```
+
+Single commands: `make test-gd`, `make test-py`, `make scenarios`, `make replay-check`, `make export-web`, `make test-web`. Play locally: serve the export with `uv run --project harness python -m harness.web.serve artifacts/web` and open the printed URL. Nothing here needs a model service.
 
 ## The game
 

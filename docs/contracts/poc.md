@@ -1,4 +1,4 @@
-# Milestone 0 POC contract (v1)
+# Milestone 0 POC contract (v1, canonical schema 2)
 
 Shared contract for every worker. Orchestrator owns this file; workers read it and never edit it. Decisions behind it: ADR-0004 (engine pin), ADR-0005 (tests), ADR-0006 (harness protocol), ADR-0007 (decision policy).
 
@@ -43,8 +43,8 @@ func canonical() -> Dictionary                            # see below
 func state_hash() -> String                               # sha256 of JSON.stringify(canonical(), "", true)
 ```
 
-Canonical state (schema 1, keys exactly these):
-`{"schema":1,"tick","seed","rng","player_x","target_x","coll_active","coll_x","coll_y","score","misses","spawned","resolved","gap_remaining","over"}`. Inactive collectible: `coll_active=false, coll_x=-1, coll_y=-1`.
+Canonical state (schema 2, keys exactly these):
+`{"schema":2,"tick","seed","rng","player_x","target_x","coll_active","coll_x","coll_y","score","misses","spawned","resolved","gap_remaining","over","fixture_remaining"}`. `fixture_remaining` is the array of fixture spawn xs not yet used (empty without a fixture), so equal hashes imply equal futures. Inactive collectible: `coll_active=false, coll_x=-1, coll_y=-1`.
 
 Events: `{"type":"spawn"|"collect"|"miss"|"run_over","tick":int, ...}`; `spawn`/`collect`/`miss` also carry `"x":int`.
 
@@ -74,7 +74,7 @@ Normalized player-visible values for observers: `x_norm = x / WIDTH`, `y_norm = 
 
 ## Harness protocol v1 (dev only, `game/dev/harness_server.gd`)
 
-Loaded by `game/boot/dev_loader.gd` (autoload `DevLoader`) only when `--harness-port` is given and `res://dev/harness_server.gd` exists; release exports exclude `dev/`. Enabled only with user args `-- --harness-port=<N> --harness-token=<T>`. Otherwise the autoload frees itself and opens nothing. It listens on `127.0.0.1:<N>` only, one client, newline-delimited UTF-8 JSON. The first message must be `hello` with the right token, or the connection closes. In harness mode the scene does not tick on its own: ticks happen only through `step`.
+Loaded by `game/boot/dev_loader.gd` (autoload `DevLoader`) only when `--harness-port` is given and `res://dev/harness_server.gd` exists; release exports exclude `dev/`. Enabled only with the user arg `-- --harness-port=<N>` and the environment variable `SBG_HARNESS_TOKEN=<T>` (never on the command line, where `ps` shows it). Optional env `SBG_HARNESS_ARTIFACT_DIR=<absolute dir>`: the only directory `screenshot` may write into. Otherwise the bridge opens nothing. It listens on `127.0.0.1:<N>` only, one client, newline-delimited UTF-8 JSON. The first message must be `hello` with the right token within 2 s of connecting, or the connection closes. Any line longer than 65536 bytes closes the connection. A closed client frees the slot for the next one (the server polls client status every frame). In harness mode the scene does not tick on its own: ticks happen only through `step`.
 
 Every request: `{"id": int, "cmd": str, ...}`. Every response: `{"id": same, "ok": bool, ...}` or `{"id", "ok": false, "error": {"kind": "bad_request"|"unsupported"|"internal", "message": str}}`.
 
@@ -85,7 +85,7 @@ Every request: `{"id": int, "cmd": str, ...}`. Every response: `{"id": same, "ok
 | `step` | `action: null \| {"kind":"move","target_x":float 0..1} \| {"kind":"release"}`, `ticks: int 1..600` | `observation`, `events` (all events in those ticks), `state_hash` |
 | `observe` | — | `observation` |
 | `get_state` | — | `state` (canonical), `state_hash` |
-| `screenshot` | `path: str` (absolute, must end `.png`) | `path`, `width`, `height`; `unsupported` when headless |
+| `screenshot` | `path: str` (absolute filesystem path ending `.png`, inside `SBG_HARNESS_ARTIFACT_DIR` after normalization; `res://`, `user://` and anything else → `bad_request`; no artifact dir → `unsupported`) | `path`, `width`, `height`; `unsupported` when headless |
 | `quit` | — | `ok` then the process exits 0 |
 
 `step` delivers the action through the real input path: it builds an `InputEventScreenTouch` (pressed) or `InputEventScreenDrag` at pixel `x = target_x * visible_width`, `y = 0.85 * visible_height`, calls `Input.parse_input_event` then `Input.flush_buffered_events()`, so `InputController` sets the target exactly as a finger would. `release` sends an unpressed `InputEventScreenTouch`. Then it runs `world.step()` `ticks` times. `screenshot` waits for `RenderingServer.frame_post_draw` before reading the viewport texture.
