@@ -1,10 +1,10 @@
 # ADR-0007: Decision policy over the LLM Collective System One endpoint
 
-- Status: Proposed
+- Status: Accepted (2026-12-19)
 - Date: 2026-12-19
 - Owner / reviewers: orchestrator; owner
 - Related: docs/architecture-and-harness.md (model adapter boundary), ADR-0006
-- Implementation verification: Not started
+- Implementation verification: Verified, see [M0 test report](../evidence/m0-test-report.md)
 
 ## Context and problem
 
@@ -28,6 +28,10 @@ Discretize. Policy interface: `decide(observation) -> Action`, with `Action` val
 
 ## Verification and acceptance criteria
 
-- [ ] Unit tests with a fake endpoint: option rendering, action validation, timeout leading to fallback and the label.
-- [ ] With the endpoint down (bad URL), every test and the full POC scenario pass using the fallback.
-- [ ] Live run: success rate (collectibles caught out of 10, over at least 20 seeds) for random, scripted and decision policies, plus decision latency p50/p95, in the committed test report.
+- [x] Unit tests with a fake endpoint (harness/tests/test_policies.py): options, validation, retry, fallback, circuit breaker, missing key, raw variant.
+- [x] Endpoint down: `env -u LLMC_API_KEY make check` exit 0; 20-seed run against a closed port completes with every seed flagged `model_unavailable` and `model_catch_rate` null.
+- [x] Live, seeds 1-20: random 0.175, scripted 1.000, decision (guided) 1.000 with 0 fallbacks, decision-raw ablation 0.920 with 0 fallbacks. Latency p50 277 ms, p95 2350 ms (bimodal; 17% of calls over 1 s).
+
+## Outcome notes (2026-12-19)
+
+The guided prompt's "would catch" labels make it nearly equivalent to the scripted baseline, so an ablation without labels or the `track` option was added (`--policy decision-raw`). It reached 0.920; its misses trace to 2-decimal rounding in the prompt rather than to the model's choices (test report). Every decision now logs `request_sha256`, choice, probabilities, confidence and latency.

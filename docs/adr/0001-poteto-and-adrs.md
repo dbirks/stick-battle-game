@@ -1,9 +1,9 @@
 # ADR-0001: POTETO stack and durable architecture records
 
-- Status: Accepted (owner-selected workflow; tooling setup pending)
+- Status: Accepted (owner-selected workflow; setup completed 2026-12-19, see ADR-0003)
 - Date: 2026-12-19
 - Owner: Project owner / coding agent swarm
-- Implementation verification: Blocked until the owner supplies the repository skills and configuration.
+- Implementation verification: Verified through Milestone 0 (ADR-0003, docs/evidence/swarm-log.md).
 
 > Update 2026-12-19: the owner identified the stack as pstack ([cursor/plugins](https://github.com/cursor/plugins/tree/main/pstack)). It is vendored in `.agents/`. Install and swarm topology are recorded in [ADR-0003](0003-pstack-vendoring-and-swarm.md).
 

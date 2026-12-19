@@ -1,9 +1,9 @@
 # ADR-0002: Godot, deterministic simulation and offline runtime
 
-- Status: Proposed technical baseline (Godot/GDScript and offline runtime preferences confirmed by owner; implementation choices unverified)
+- Status: Accepted (2026-12-19; baseline verified by Milestone 0)
 - Date: 2026-12-19
 - Related: docs/architecture-and-harness.md, docs/roadmap.md
-- Implementation verification: Not started.
+- Implementation verification: Verified for Milestone 0, see [M0 test report](../evidence/m0-test-report.md). Engine pin in ADR-0004.
 
 ## Context
 
@@ -25,4 +25,4 @@ Custom contact and movement rules require explicit implementation and tests. Ren
 
 ## Verification
 
-Milestone 0: minimal movement, collectible, score and restart; exact same seed/actions reproduce canonical checkpoints; rendered native and mobile web tests demonstrate actual input, screenshots, and correct outcomes; game and tests work without local model services. These checks are planned, not completed.
+Milestone 0: minimal movement, collectible, score and restart; exact same seed/actions reproduce canonical checkpoints; rendered native and mobile web tests demonstrate actual input, screenshots, and correct outcomes; game and tests work without local model services. All checked 2026-12-19 on the pinned build (M0 test report); cross-platform repeatability remains unclaimed.

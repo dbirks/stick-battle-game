@@ -1,6 +1,6 @@
 # Implementation roadmap and acceptance criteria
 
-Status: planning only. User's near-term intent is to pass this repository to a coding agent. No game or tested harness currently exists.
+Status: Milestone 0 done (2026-12-19). Milestones 1-5 not started.
 
 ## Before milestone 0 — POTETO skill setup and design records
 
@@ -19,18 +19,20 @@ The owner intends to supply the POTETO stack skills later. Locate and read them 
 
 ### Milestone 0 gates
 
-- [ ] Clean import and no blocking errors.
-- [ ] Native process launches and stops reliably.
-- [ ] Nonblank screenshot and known position/score observable.
-- [ ] Real input moves stickman; boundaries respected; collectible score changes exactly once.
-- [ ] Restart resets tick, score and inputs.
-- [ ] Same pinned seed/action sequence matches canonical checkpoint states on repeated runs.
-- [ ] Intentional regression is detected with evidence and proper status/exit.
-- [ ] Mobile-sized exported web build boots, responds to touch drag, restarts and does not crash.
-- [ ] No model endpoints or debug bridge required for public gameplay; test infrastructure excluded from release where possible.
-- [ ] Reproducible dependency setup, commands and concise evidence report committed.
-- [ ] POTETO skills verified and swarm workflow documented, with isolated task ownership.
-- [ ] Significant architecture choices recorded in ADRs, linked to decisions and verification evidence.
+Status 2026-12-19: all gates passed; evidence per gate in [docs/evidence/m0-test-report.md](evidence/m0-test-report.md). Limits: Chromium mobile emulation only (WebKit and real phones untested).
+
+- [x] Clean import and no blocking errors.
+- [x] Native process launches and stops reliably.
+- [x] Nonblank screenshot and known position/score observable.
+- [x] Real input moves stickman; boundaries respected; collectible score changes exactly once.
+- [x] Restart resets tick, score and inputs.
+- [x] Same pinned seed/action sequence matches canonical checkpoint states on repeated runs.
+- [x] Intentional regression is detected with evidence and proper status/exit.
+- [x] Mobile-sized exported web build boots, responds to touch drag, restarts and does not crash.
+- [x] No model endpoints or debug bridge required for public gameplay; test infrastructure excluded from release where possible.
+- [x] Reproducible dependency setup, commands and concise evidence report committed.
+- [x] POTETO skills verified and swarm workflow documented, with isolated task ownership.
+- [x] Significant architecture choices recorded in ADRs, linked to decisions and verification evidence.
 
 ## Milestone 1 — playable combat sandbox
 

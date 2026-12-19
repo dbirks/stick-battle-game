@@ -1,11 +1,11 @@
 # ADR-0003: Vendor pstack in the repo and run a Claude Code orchestrator over local pi workers
 
-- Status: Proposed (pstack source confirmed by owner; vendoring done; swarm topology unexercised)
+- Status: Accepted (2026-12-19; exercised through Milestone 0)
 - Date: 2026-12-19
 - Owner / reviewers: Claude Code orchestrator; owner reviews
 - Related: [ADR-0001](0001-poteto-and-adrs.md), [.agents/VENDORED.md](../../.agents/VENDORED.md), pi-orch skill (`~/.agents/skills/pi-orch`, user-level, not in this repo)
 - Supersedes / superseded by: none. Resolves the "setup pending" part of ADR-0001.
-- Implementation verification: In progress (skills installed and discoverable; models answer; no worker task run yet)
+- Implementation verification: Verified, see [swarm log](../evidence/swarm-log.md) and [M0 test report](../evidence/m0-test-report.md)
 
 ## Context and problem
 
@@ -50,6 +50,6 @@ Concurrency starts around `PIORCH_MAX=5` (owner allows more) and goes up or down
 - [x] Vendored tree byte-identical to upstream `harness/pstack/claude-code/` at `37a77f7` (`diff -r`, empty apart from `VENDORED.md`).
 - [x] `.claude/skills` lists 60 skills through the symlink.
 - [x] Each fleet model answered a one-line `pi -p` prompt (2026-12-19: Mistral 3 s, Muse 3 s, Qwen 13 s).
-- [ ] Dispatch log shows the Mistral-majority mix held across the milestone.
-- [ ] First milestone-0 wave: at least one brief per fleet model completed through pi-orch, reviewed, and committed, with the report blocks kept as evidence.
-- [ ] Decision on whether workers keep the vendored skills in context, based on that wave.
+- [x] Dispatch log shows the Mistral-majority mix: Mistral 9, Qwen 4, Glimmer 1 of 14 dispatches (64% / 29% / 7%) (docs/evidence/swarm-log.md).
+- [x] Every fleet model completed at least one brief through pi-orch that was reviewed and committed (commits listed in the swarm log).
+- [x] Workers run with `pi --no-skills` (`tools/pi-worker`) and get pstack's `worker.md` through the brief rules. No worker needed a pstack skill; small-model prompts stay on the brief.

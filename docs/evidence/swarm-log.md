@@ -17,15 +17,18 @@ Orchestrator: Claude Code running pstack `/pstack:poteto-mode` (multi-phase plan
 | 2 | scenario runner + fixtures | qwen4-35b-a3b | done | 5719fd6 |
 | 2 | visual review of screenshots | muse-glimmer-1-5-30b | done; found a misleading duplicate screenshot, fixed | 03c7dd7 |
 | 3 | decision-raw ablation | mistral-5-nano-95b-a7b | done | 1c716d8 |
+| 4 | harden-bridge: review findings 1-4 | mistral-5-nano-95b-a7b | done | cc55944 |
+| 4 | runner-honesty: review findings 5, 6 | mistral-5-nano-95b-a7b | done | c7a5062 |
+| 4 | sim-schema2: fixture in hash, pinned values | qwen4-35b-a3b | done | 6b7fb35 |
 
-Mix: Mistral Nano 7 of 11 (64%), Qwen 4 3 of 11 (27%), Muse Glimmer 1 of 11 (9%), matching ADR-0003's target. Peak concurrency was 6 workers, on a shared 8-core host whose load average reached 38 from other projects.
+Mix: Mistral Nano 9 of 14 (64%), Qwen 4 4 of 14 (29%), Muse Glimmer 1 of 14 (7%), matching ADR-0003's target. Wave 4 came from an independent read-only Claude reviewer's findings (see ADR-0006). Peak concurrency was 6 workers, on a shared 8-core host whose load average reached 38 from other projects.
 
 ## What the orchestrator did itself, and why
 
 - Contract, shared Python types (`harness/protocol.py`), project skeleton, test runner, Makefile, ADRs: pivotal glue that every worker imports.
 - Runner hardening (commit 78ab81e): tests ran in `_init` with no live tree, and a runtime script error left a test passing. Found while reviewing the scene worker's workaround.
 - `boot/dev_loader.gd`: release exports must exclude `dev/`, which a static autoload would break.
-- Two one-line fixes after review: a headless viewport note, and the web test's duplicate `catch.png`.
+- Small fixes after review: a headless viewport note, the web test's duplicate `catch.png`, the web catch check flaking under host load (61f26a6), recording the git SHA at run start instead of the end (65dde69), and logging the decision request digest ADR-0007 promised.
 
 ## Lessons
 
