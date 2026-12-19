@@ -56,6 +56,20 @@ Events: `{"type":"spawn"|"collect"|"miss"|"run_over","tick":int, ...}`; `spawn`/
 
 Portrait base viewport 540×960, stretch mode `canvas_items`, aspect `expand`. `main.gd` owns one `PocWorld` and one `InputController`. Outside harness mode it runs `world.step()` in `_physics_process` (60 ticks per second). It draws with `_draw()`: background, a stick figure at the player x near the bottom, the falling collectible, a score label `"Score N / 10"`, and a Restart button top right. Restart calls `world.reset(seed)` with the next seed, clears the held input, and redraws. A run-over overlay shows `"Run over: N / 10"` with Restart. Node names, used by tests: `World` is not a node; the UI nodes are `ScoreLabel` (Label), `RestartButton` (Button), `GameOverLabel` (Label).
 
+`main.gd` public API (the bridge and tests call these; nothing else reaches into the scene):
+
+```gdscript
+var world: PocWorld
+var input_controller: InputController      # child node named "InputController"
+var harness_mode: bool = false             # true: _physics_process does not step; ticks only via advance_ticks
+var seed: int                              # seed of the current run; first run uses 1
+func advance_ticks(n: int) -> Array[Dictionary]   # world.step() n times, returns all events, refreshes labels and redraws
+func restart(new_seed: int = -1) -> void   # -1 → seed + 1; resets world, sets target -1, hides GameOverLabel
+func observation() -> Dictionary           # the player-visible observation defined under "Harness protocol"
+```
+
+`InputController` also exposes `func process_event(event: InputEvent, visible_size: Vector2) -> void` (pure mapping, emits `target_changed`). Its `_input` calls it with `get_viewport().get_visible_rect().size`. `main.gd` connects `target_changed` to `world.set_target_x`.
+
 Normalized player-visible values for observers: `x_norm = x / WIDTH`, `y_norm = y / HEIGHT`.
 
 ## Harness protocol v1 (dev only, `game/dev/harness_server.gd`)
@@ -84,9 +98,10 @@ Observation (player-visible only): `{"tick", "viewport": [w, h], "player_x": x_n
 |---|---|
 | `game/project.godot`, `game/tests/run_tests.gd`, `docs/**`, `Makefile` | orchestrator |
 | `game/simulation/**`, `game/tests/test_poc_world.gd` | worker `sim` |
-| `game/input/**`, `game/scenes/**`, `game/tests/test_input_controller.gd` | worker `scene` |
+| `game/input/**`, `game/scenes/**`, `game/tests/test_input_controller.gd`, `game/tests/test_main_scene.gd` | worker `scene` |
 | `game/dev/**` | worker `bridge` |
-| `harness/adapters/**`, `harness/protocol.py`, `harness/tests/test_protocol.py` | worker `adapter` |
+| `harness/protocol.py` | orchestrator |
+| `harness/adapters/**`, `harness/tests/test_godot_native.py` | worker `adapter` |
 | `harness/policies/**`, `harness/observation_text.py`, `harness/tests/test_policies.py` | worker `policies` |
 
 ## Commands

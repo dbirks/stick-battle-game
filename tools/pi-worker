@@ -1,0 +1,4 @@
+#!/usr/bin/env bash
+# pi launcher for pi-orch workers (ADR-0003): no skill discovery, so small models do not carry
+# 60 vendored pstack skill descriptions. Worker rules arrive in the brief instead.
+exec pi --no-skills "$@"
