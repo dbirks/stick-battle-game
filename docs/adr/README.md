@@ -1,0 +1,19 @@
+# Architecture decision records
+
+Record consequential decisions incrementally as the POTETO-coordinated development swarm works. The goal is a durable, readable history that another agent or human can audit, not a bureaucratic checklist for every code edit.
+
+## Workflow
+
+1. Before a significant change, copy the template into the next available numbered file: NNNN-short-title.md. Coordinate ownership and independent review through POTETO once its skills are configured.
+2. Start as Proposed. Establish constraints, alternatives, rationale, expected consequences and how the decision will be verified; distinguish user requirements from assumptions.
+3. When a choice is approved, mark Accepted, link issue/task and relevant checks/commits. Record whether implementation and verification are still outstanding. Rejected choices stay documented when valuable. 
+4. If a decision changes, write a new ADR and mark the earlier record Superseded, linking both. Do not silently rewrite accepted history.
+5. Keep the index current. Link ADRs from affected docs and implementation tasks.
+
+Record choices such as engine/version/renderer, deterministic simulation and tick semantics, shared gate behavior, test and MCP tools, harness protocol, model boundary, input/observation policies, storage/export and performance architecture. Routine bug fixes and obvious local implementation details do not require ADRs unless they change these commitments.
+
+## Index
+
+- [0001 – POTETO stack and durable architecture records](0001-poteto-and-adrs.md) — Accepted process requirement; setup pending.
+- [0002 – Godot, deterministic simulation and offline runtime](0002-web-game-and-simulation-boundary.md) — Proposed technical baseline; validate in proof of concept.
+- [ADR template](template.md).

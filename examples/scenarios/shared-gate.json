@@ -1,0 +1,59 @@
+{
+  "schema_version": "0.1-proposal",
+  "name": "shared_divide_gate",
+  "description": "Illustrative fixture for independent enemy and friendly gate crossings. Not a supported runner format until implemented.",
+  "seed": 4872,
+  "requires": [
+    "exact_step",
+    "state"
+  ],
+  "initial": {
+    "player_count": 10,
+    "enemy_count": 40,
+    "gate": {
+      "id": "g1",
+      "operation": "divide",
+      "operand": 2
+    },
+    "layout": "enemy_then_player_crossing"
+  },
+  "steps": [
+    {
+      "action": {
+        "kind": "hold_position",
+        "ticks": 120
+      },
+      "wait_for": {
+        "event": "gate_applied",
+        "group": "enemy",
+        "gate": "g1"
+      },
+      "expect": {
+        "enemy_count": 20,
+        "application_count": 1
+      }
+    },
+    {
+      "action": {
+        "kind": "move",
+        "target_x": 0.5,
+        "hold_ticks": 120
+      },
+      "wait_for": {
+        "event": "gate_applied",
+        "group": "player",
+        "gate": "g1"
+      },
+      "expect": {
+        "player_count": 5,
+        "application_count": 1
+      }
+    }
+  ],
+  "invariants": [
+    "nonnegative_troop_counts",
+    "one_gate_effect_per_group_crossing",
+    "observed_counts_equal_simulated_counts"
+  ],
+  "timeout_ticks": 600
+}
