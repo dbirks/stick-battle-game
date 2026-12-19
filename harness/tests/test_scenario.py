@@ -459,6 +459,34 @@ def test_main_detects_nondeterminism(
     assert any(f["check"] == "determinism" for f in result["failures"])
 
 
+def test_main_reports_nondeterminism_with_assertion_failure(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    original_step = GodotSession.step
+    calls = {"count": 0}
+
+    def flaky_step(
+        self: GodotSession, action: Any, ticks: int
+    ) -> StepResult:
+        result = original_step(self, action, ticks)
+        calls["count"] += 1
+        fake_hash = "a" * 64 if calls["count"] == 1 else "b" * 64
+        return StepResult(result.observation, result.events, fake_hash)
+
+    monkeypatch.setattr(GodotSession, "step", flaky_step)
+    with FakeGameServer() as server:
+        _patch_launcher(monkeypatch, server)
+        path = _write_scenario(tmp_path, _fake_scenario_raw(expect_score=5))
+        out_dir = tmp_path / "out"
+        code = main([str(path), "--out", str(out_dir), "--repeat", "2"])
+    assert code == 1
+    result = json.loads((out_dir / "fake_run" / "result.json").read_text(encoding="utf-8"))
+    assert result["outcome"] == "assertion_failed"
+    checks = {failure["check"] for failure in result["failures"]}
+    assert "obs" in checks
+    assert "determinism" in checks
+
+
 # ---------------------------------------------------------------------------
 # Real headless Godot: the four Milestone 0 scenarios, repeated twice
 # ---------------------------------------------------------------------------

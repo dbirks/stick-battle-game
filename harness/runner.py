@@ -1,4 +1,13 @@
-"""Deterministic policy runs and auditable traces for the native game adapter."""
+"""Deterministic policy runs and auditable traces for the native game adapter.
+
+Exit codes:
+
+| Code | Meaning |
+| --- | --- |
+| 0 | every seed completed |
+| 1 | a seed timed out, failed an assertion, or failed its policy |
+| 2 | infrastructure or summary failure |
+"""
 
 from __future__ import annotations
 
@@ -119,7 +128,7 @@ def _make_result(
         ticks=observation.tick,
         decisions=decisions,
         fallback_decisions=fallbacks,
-        model_unavailable=policy_name == "decision" and fallbacks > 0,
+        model_unavailable=policy_name.startswith("decision") and fallbacks > 0,
         details=details,
     )
 
@@ -309,18 +318,35 @@ def build_summary(
         "git_sha": git_sha,
         "wall_time_s": wall_time_s,
     }
-    if policy_name == "decision":
+    if policy_name.startswith("decision"):
         stats = policy_stats or {}
         latencies = [
             float(value) for value in stats.get("latencies", [])
             if isinstance(value, (int, float)) and not isinstance(value, bool)
         ]
+        model_rows = [
+            row for row in rows if int(row.get("fallback_decisions", 0)) == 0
+        ]
+        model_unavailable_seeds = sum(
+            1
+            for row in rows
+            if row.get("model_unavailable", False)
+            or int(row.get("fallback_decisions", 0)) > 0
+        )
+        model_catch_rate = (
+            sum(int(row["score"]) for row in model_rows)
+            / (len(model_rows) * COLLECTIBLES_PER_RUN)
+            if model_rows
+            else None
+        )
         summary.update({
             "calls": int(stats.get("calls", 0)),
             "failures": int(stats.get("failures", 0)),
             "fallbacks": int(stats.get("fallbacks", 0)),
             "latency_p50_ms": _percentile(latencies, 50),
             "latency_p95_ms": _percentile(latencies, 95),
+            "model_unavailable_seeds": model_unavailable_seeds,
+            "model_catch_rate": model_catch_rate,
         })
     return summary
 
@@ -369,7 +395,10 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--out", required=True)
     parser.add_argument("--rendered", action="store_true")
     parser.add_argument("--screenshot-every-decisions", type=int, default=0)
-    parser.add_argument("--max-ticks", type=int, default=3000)
+    parser.add_argument(
+        "--max-ticks", type=int, default=3000,
+        help="bound each seed; reaching it is a timeout and exits 1",
+    )
     return parser
 
 
@@ -444,18 +473,27 @@ def main(argv: list[str] | None = None) -> int:
             (out / "summary.json").write_text(
                 json.dumps(summary, indent=2, sort_keys=True) + "\n", encoding="utf-8"
             )
+            model_summary = ""
+            if args.policy.startswith("decision"):
+                model_catch_rate = summary["model_catch_rate"]
+                model_catch_rate_text = (
+                    "null" if model_catch_rate is None else f"{model_catch_rate:.6f}"
+                )
+                model_summary = (
+                    f" model_unavailable_seeds={summary['model_unavailable_seeds']}"
+                    f" model_catch_rate={model_catch_rate_text}"
+                )
             print(
                 f"SUMMARY policy={args.policy} seeds={len(seeds)} "
                 f"catch_rate={summary['catch_rate']:.6f} mean_score={summary['mean_score']:.3f} "
-                f"outcomes={json.dumps(summary['outcomes'], sort_keys=True)} "
+                f"outcomes={json.dumps(summary['outcomes'], sort_keys=True)}"
+                f"{model_summary} "
                 f"wall_time_s={summary['wall_time_s']:.3f}"
             )
         except Exception as exc:
             print(f"INFRASTRUCTURE could not write summary: {exc}", file=sys.stderr)
             exit_code = 2
-    if exit_code == 0 and any(result.outcome == "assertion_failed" for result in results):
-        exit_code = 1
-    elif exit_code == 0 and any(result.outcome not in {"completed", "timeout"} for result in results):
+    if exit_code == 0 and any(result.outcome != "completed" for result in results):
         exit_code = 1
     return exit_code
 

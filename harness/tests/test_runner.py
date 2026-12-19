@@ -8,11 +8,18 @@ from typing import Any
 import pytest
 
 from harness.adapters.fake_server import FakeGameServer
-from harness.adapters.godot_native import GodotSession
+from harness.adapters.godot_native import GodotSession, LaunchConfig
 from harness.policies.scripted import ScriptedPolicy
-from harness.protocol import Action, StepResult
+from harness.protocol import Action, Observation, StepResult
 from harness.replay import main as replay_main
-from harness.runner import SeedResult, build_summary, main as runner_main, parse_seeds, run_seed
+from harness.runner import (
+    SeedResult,
+    _make_result,
+    build_summary,
+    main as runner_main,
+    parse_seeds,
+    run_seed,
+)
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 GODOT_BIN = _REPO_ROOT / ".tools/godot/4.7.2/godot"
@@ -92,6 +99,58 @@ def test_summary_math_and_decision_latency() -> None:
     assert decision["calls"] == 4 and decision["failures"] == 1
     assert decision["latency_p50_ms"] == 25.0
     assert decision["latency_p95_ms"] == pytest.approx(38.5)
+
+
+def test_decision_raw_fallback_is_model_unavailable() -> None:
+    observation = Observation(
+        tick=12, viewport=(540, 960), player_x=0.5, collectible=None,
+        score=0, misses=0, remaining=10, over=False,
+    )
+    result = _make_result("decision-raw", 7, observation, "timeout", 2, 2)
+    assert result.outcome == "timeout"
+    assert result.fallback_decisions == 2
+    assert result.model_unavailable
+    assert result.to_dict()["model_unavailable"] is True
+    summary = build_summary(
+        "decision-raw", [7], [result],
+        policy_stats={"calls": 0, "failures": 0, "fallbacks": 2, "latencies": []},
+    )
+    assert summary["calls"] == 0
+    assert summary["failures"] == 0
+    assert summary["fallbacks"] == 2
+    assert summary["model_unavailable_seeds"] == 1
+    assert summary["model_catch_rate"] is None
+
+
+def test_decision_summary_model_catch_rate_excludes_fallback_seeds() -> None:
+    results = [
+        SeedResult(1, 10, 0, "completed", 100, 10, 0),
+        SeedResult(2, 5, 5, "timeout", 100, 10, 2, model_unavailable=True),
+        SeedResult(3, 10, 0, "completed", 100, 10, 0),
+    ]
+    summary = build_summary("decision-raw", [1, 2, 3], results)
+    assert summary["model_unavailable_seeds"] == 1
+    assert summary["model_catch_rate"] == 1.0
+
+
+def test_runner_main_timeout_exits_1(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    with FakeGameServer() as server:
+        def fake_launch(config: LaunchConfig) -> GodotSession:
+            return GodotSession.connect(
+                server.host, server.port, "test-token", config.run_dir, 5.0
+            )
+
+        monkeypatch.setattr("harness.runner.launch", fake_launch)
+        out = tmp_path / "timeout"
+        code = runner_main([
+            "--policy", "scripted", "--seeds", "7", "--out", str(out),
+            "--max-ticks", "1",
+        ])
+    assert code == 1
+    summary = json.loads((out / "summary.json").read_text(encoding="utf-8"))
+    assert summary["outcomes"] == {"timeout": 1}
 
 
 def test_parse_seeds_ranges_and_deduplication() -> None:

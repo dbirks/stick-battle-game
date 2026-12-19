@@ -756,15 +756,19 @@ def run_scenario(
     if infra_error is not None:
         outcome = "infrastructure_error"
         failures.append({"check": "infrastructure", "message": infra_error})
-    elif failures:
-        outcome = "assertion_failed"
-    elif not _hash_sequences_deterministic(hash_sequences):
-        outcome = "nondeterministic"
-        difference = _first_difference(hash_sequences)
-        failures.append({"check": "determinism", "message": "state_hash sequences differ",
-                         "detail": difference})
     else:
-        outcome = "passed"
+        has_assertion_failures = bool(failures)
+        nondeterministic = not _hash_sequences_deterministic(hash_sequences)
+        if nondeterministic:
+            difference = _first_difference(hash_sequences)
+            failures.append({"check": "determinism", "message": "state_hash sequences differ",
+                             "detail": difference})
+        if has_assertion_failures:
+            outcome = "assertion_failed"
+        elif nondeterministic:
+            outcome = "nondeterministic"
+        else:
+            outcome = "passed"
     result = ScenarioResult(
         name=scenario.name, source=scenario.source, outcome=outcome, failures=failures,
         steps=len(scenario.steps), final_hash=final_hash, engine=engine,
