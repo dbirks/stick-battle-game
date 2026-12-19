@@ -25,7 +25,7 @@ Tick order inside `step()`:
 1. If `over`, do nothing except `tick += 1`.
 2. Apply the latest command: `target_x` (int units or `-1` for none). Move `player_x` toward it by at most `PLAYER_SPEED`, clamped to `[0, WIDTH]`.
 3. If a collectible is active: `y -= FALL_SPEED`. If `y <= 0`, resolve it: caught → `score += 1`, event `collect`; else `misses += 1`, event `miss`. Deactivate it, `resolved += 1`, set `gap_remaining = SPAWN_GAP`. If `resolved == COLLECTIBLES_PER_RUN`, `over = true`, event `run_over`.
-4. Else, if not over: if `gap_remaining > 0` decrement it; when it is 0, spawn: x from the fixture list if one is given (index `spawned`), else `SPAWN_MIN_X + rng.next() % (SPAWN_MAX_X - SPAWN_MIN_X + 1)`; `y = HEIGHT`; `spawned += 1`; event `spawn`.
+4. Else, if not over: if `gap_remaining > 0` decrement it; when it is 0, spawn: x from the fixture list if one is given (index `spawned`; once the list is used up, fall back to the RNG), else `SPAWN_MIN_X + rng.next() % (SPAWN_MAX_X - SPAWN_MIN_X + 1)`; `y = HEIGHT`; `spawned += 1`; event `spawn`.
 5. `tick += 1`.
 
 After `reset`, `gap_remaining = 0`, so the first spawn happens on the first tick.
