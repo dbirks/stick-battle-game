@@ -74,7 +74,7 @@ Normalized player-visible values for observers: `x_norm = x / WIDTH`, `y_norm = 
 
 ## Harness protocol v1 (dev only, `game/dev/harness_server.gd`)
 
-Enabled only with user args `-- --harness-port=<N> --harness-token=<T>`. Otherwise the autoload frees itself and opens nothing. It listens on `127.0.0.1:<N>` only, one client, newline-delimited UTF-8 JSON. The first message must be `hello` with the right token, or the connection closes. In harness mode the scene does not tick on its own: ticks happen only through `step`.
+Loaded by `game/boot/dev_loader.gd` (autoload `DevLoader`) only when `--harness-port` is given and `res://dev/harness_server.gd` exists; release exports exclude `dev/`. Enabled only with user args `-- --harness-port=<N> --harness-token=<T>`. Otherwise the autoload frees itself and opens nothing. It listens on `127.0.0.1:<N>` only, one client, newline-delimited UTF-8 JSON. The first message must be `hello` with the right token, or the connection closes. In harness mode the scene does not tick on its own: ticks happen only through `step`.
 
 Every request: `{"id": int, "cmd": str, ...}`. Every response: `{"id": same, "ok": bool, ...}` or `{"id", "ok": false, "error": {"kind": "bad_request"|"unsupported"|"internal", "message": str}}`.
 
@@ -90,7 +90,7 @@ Every request: `{"id": int, "cmd": str, ...}`. Every response: `{"id": same, "ok
 
 `step` delivers the action through the real input path: it builds an `InputEventScreenTouch` (pressed) or `InputEventScreenDrag` at pixel `x = target_x * visible_width`, `y = 0.85 * visible_height`, calls `Input.parse_input_event` then `Input.flush_buffered_events()`, so `InputController` sets the target exactly as a finger would. `release` sends an unpressed `InputEventScreenTouch`. Then it runs `world.step()` `ticks` times. `screenshot` waits for `RenderingServer.frame_post_draw` before reading the viewport texture.
 
-Observation (player-visible only): `{"tick", "viewport": [w, h], "player_x": x_norm, "collectible": null | {"x": x_norm, "y": y_norm}, "score", "misses", "remaining": COLLECTIBLES_PER_RUN - resolved, "over": bool}`. Floats rounded to 4 decimals.
+Observation (player-visible only): `{"tick", "viewport": [w, h], "player_x": x_norm, "collectible": null | {"x": x_norm, "y": y_norm}, "score", "misses", "remaining": COLLECTIBLES_PER_RUN - resolved, "over": bool}`. Floats rounded to 4 decimals. Under `--headless` the visible rect is 960×960 (the headless display server ignores `--resolution`); all gameplay values are normalized, so this does not change behaviour.
 
 ## File ownership (wave 1)
 

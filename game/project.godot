@@ -9,7 +9,7 @@ config/features=PackedStringArray("4.7", "GL Compatibility")
 
 [autoload]
 
-HarnessServer="*res://dev/harness_server.gd"
+DevLoader="*res://boot/dev_loader.gd"
 
 [display]
 

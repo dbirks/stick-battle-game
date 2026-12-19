@@ -46,7 +46,7 @@ class LaunchConfig:
     port: int | None = None
     startup_timeout_s: float = 20.0
     request_timeout_s: float = 30.0
-    extra_args: tuple[str, ...] = ()
+    extra_args: tuple[str, ...] = ("--resolution", "540x960")  # portrait window for rendered runs; headless ignores it (reports 960x960)
 
 
 class GodotSession:
