@@ -232,8 +232,6 @@ class GodotSession:
         return state, state_hash
 
     def screenshot(self, path: Path) -> Path:
-        if not self.capabilities.pixels:
-            raise ProtocolError("unsupported", "screenshot requires the pixels capability")
         response = self._request("screenshot", path=str(path))
         response_path = response.get("path")
         if not isinstance(response_path, str):
@@ -321,7 +319,7 @@ def _has_ready(path: Path, port: int) -> bool:
 
 def launch(config: LaunchConfig) -> GodotSession:
     """Launch an isolated Godot process and connect to its harness server."""
-    run_dir = Path(config.run_dir)
+    run_dir = Path(config.run_dir).resolve()
     run_dir.mkdir(parents=True, exist_ok=True)
     (run_dir / "user-data").mkdir(parents=True, exist_ok=True)
     log_path = run_dir / "godot.log"
@@ -337,7 +335,10 @@ def launch(config: LaunchConfig) -> GodotSession:
     if config.headless:
         command.append("--headless")
     command.extend(config.extra_args)
-    command.extend(["--", f"--harness-port={port}", f"--harness-token={token}"])
+    command.extend(["--", f"--harness-port={port}"])
+    env: dict[str, str] = os.environ.copy()
+    env["SBG_HARNESS_TOKEN"] = token
+    env["SBG_HARNESS_ARTIFACT_DIR"] = str(run_dir)
     process: subprocess.Popen[bytes] | None = None
     try:
         try:
@@ -347,6 +348,7 @@ def launch(config: LaunchConfig) -> GodotSession:
                     stdout=log,
                     stderr=subprocess.STDOUT,
                     start_new_session=True,
+                    env=env,
                 )
         except OSError as exc:
             raise ProtocolError(

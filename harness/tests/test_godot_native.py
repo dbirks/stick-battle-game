@@ -1,17 +1,64 @@
 from __future__ import annotations
 
 import json
+import socket
+import time
 from pathlib import Path
 
 import pytest
 
 from harness.adapters.fake_server import FakeGameServer
-from harness.adapters.godot_native import GodotSession, LaunchConfig, launch
+from harness.adapters.godot_native import GodotSession, LaunchConfig, _kill_process, launch
 from harness.protocol import Capabilities, MoveAction, Observation, ProtocolError, StepResult
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 GODOT_BIN = _REPO_ROOT / ".tools/godot/4.7.2/godot"
 MAIN_SCENE = _REPO_ROOT / "game/scenes/main.tscn"
+requires_real_godot = pytest.mark.skipif(
+    not GODOT_BIN.exists() or not MAIN_SCENE.exists(), reason="real Godot scene not ready"
+)
+
+
+@pytest.fixture
+def real_token(monkeypatch: pytest.MonkeyPatch) -> str:
+    token = "real-godot-test-token"
+
+    def token_hex(_size: int) -> str:
+        return token
+
+    monkeypatch.setattr("harness.adapters.godot_native.secrets.token_hex", token_hex)
+    return token
+
+
+def _real_config(tmp_path: Path, name: str) -> LaunchConfig:
+    return LaunchConfig(
+        run_dir=tmp_path / name,
+        startup_timeout_s=10.0,
+        request_timeout_s=2.0,
+    )
+
+
+def _detach_client(session: GodotSession) -> None:
+    session._sock.close()
+    session._closed = True
+
+
+def _connect_real(port: int, token: str, run_dir: Path) -> GodotSession:
+    deadline = time.monotonic() + 5.0
+    while True:
+        try:
+            return GodotSession.connect("127.0.0.1", port, token, run_dir, 2.0)
+        except ProtocolError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(0.05)
+
+
+def _cleanup_launch(session: GodotSession) -> None:
+    process = session._process
+    if process is not None and process.poll() is None:
+        _kill_process(process)
+    session._sock.close()
 
 
 def _connect(server: FakeGameServer, run_dir: Path, timeout: float = 1.0) -> GodotSession:
@@ -113,7 +160,7 @@ def test_protocol_log_has_one_entry_per_request(tmp_path: Path) -> None:
         finally:
             session.close()
         entries = [json.loads(line) for line in (tmp_path / "protocol.jsonl").read_text().splitlines()]
-        assert len(entries) == 6  # hello, reset, observe, step, get_state, quit
+        assert len(entries) == 7  # hello, reset, observe, step, get_state, screenshot, quit
         assert all({"t", "req", "resp"} <= entry.keys() for entry in entries)
 
 
@@ -129,3 +176,106 @@ def test_real_godot_launch(tmp_path: Path) -> None:
         assert isinstance(observation, Observation)
         result = session.step(MoveAction(0.25), 1)
         assert isinstance(result, StepResult)
+
+
+@requires_real_godot
+def test_real_godot_reconnects_after_client_closes(tmp_path: Path, real_token: str) -> None:
+    session = launch(_real_config(tmp_path, "reconnect"))
+    process = session._process
+    assert process is not None
+    second: GodotSession | None = None
+    try:
+        port = int(session._sock.getpeername()[1])
+        _detach_client(session)
+        second = _connect_real(port, real_token, session._run_dir)
+        second._process = process
+        second.observe()
+    finally:
+        if second is not None:
+            second.close()
+        _cleanup_launch(session)
+
+
+@requires_real_godot
+def test_real_godot_closes_silent_client_and_accepts_next(
+    tmp_path: Path, real_token: str
+) -> None:
+    session = launch(_real_config(tmp_path, "silent-client"))
+    process = session._process
+    assert process is not None
+    second: GodotSession | None = None
+    try:
+        port = int(session._sock.getpeername()[1])
+        _detach_client(session)
+        with socket.create_connection(("127.0.0.1", port), timeout=3.0) as raw:
+            raw.settimeout(3.0)
+            started = time.monotonic()
+            assert raw.recv(1) == b""
+            assert time.monotonic() - started < 3.0
+        second = _connect_real(port, real_token, session._run_dir)
+        second._process = process
+        second.observe()
+    finally:
+        if second is not None:
+            second.close()
+        _cleanup_launch(session)
+
+
+@requires_real_godot
+def test_real_godot_rejects_oversized_line_and_accepts_next(
+    tmp_path: Path, real_token: str
+) -> None:
+    session = launch(_real_config(tmp_path, "oversized-line"))
+    process = session._process
+    assert process is not None
+    second: GodotSession | None = None
+    try:
+        port = int(session._sock.getpeername()[1])
+        _detach_client(session)
+        with socket.create_connection(("127.0.0.1", port), timeout=3.0) as raw:
+            raw.settimeout(3.0)
+            stream = raw.makefile("rwb")
+            stream.write(b"x" * 70000)
+            stream.flush()
+            response = json.loads(stream.readline())
+            assert response["id"] is None
+            assert response["ok"] is False
+            assert response["error"]["kind"] == "bad_request"
+            try:
+                assert stream.read() == b""
+            except ConnectionResetError:
+                # Closing with unread request bytes can be reported as a TCP reset.
+                pass
+            stream.close()
+        assert process.poll() is None
+        second = _connect_real(port, real_token, session._run_dir)
+        second._process = process
+        second.observe()
+    finally:
+        if second is not None:
+            second.close()
+        _cleanup_launch(session)
+
+
+@requires_real_godot
+def test_real_godot_token_is_not_in_process_argv(
+    tmp_path: Path, real_token: str
+) -> None:
+    with launch(_real_config(tmp_path, "argv-token")) as session:
+        process = session._process
+        assert process is not None
+        cmdline = Path(f"/proc/{process.pid}/cmdline").read_bytes()
+        assert real_token.encode("utf-8") not in cmdline
+        assert b"--harness-token" not in cmdline
+
+
+@requires_real_godot
+def test_real_godot_screenshot_path_validation_headless(tmp_path: Path) -> None:
+    with launch(_real_config(tmp_path, "screenshot-paths")) as session:
+        for path in ("res://x.png", "user://x.png", "/etc/x.png"):
+            with pytest.raises(ProtocolError) as caught:
+                session._request("screenshot", path=path)
+            assert caught.value.kind == "bad_request"
+        with pytest.raises(ProtocolError) as caught:
+            session.screenshot(session._run_dir / "inside.png")
+        assert caught.value.kind == "unsupported"

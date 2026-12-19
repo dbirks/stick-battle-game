@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import json
+import os
 import socket
 import sys
 from typing import BinaryIO
@@ -37,12 +38,12 @@ def expect_error(response: dict[str, object], kind: str) -> None:
 
 
 def main(argv: list[str]) -> int:
-    if len(argv) != 3:
-        print(f"usage: {argv[0]} PORT TOKEN", file=sys.stderr)
+    if len(argv) != 2:
+        print(f"usage: {argv[0]} PORT (set SBG_HARNESS_TOKEN)", file=sys.stderr)
         return 2
     try:
         port = int(argv[1])
-        token = argv[2]
+        token = os.environ.get("SBG_HARNESS_TOKEN", "")
         check(1024 <= port <= 65535 and bool(token), "invalid port or token")
         with socket.create_connection(("127.0.0.1", port), timeout=5.0) as sock:
             sock.settimeout(5.0)

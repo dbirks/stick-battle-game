@@ -1,5 +1,8 @@
 extends Node
 
+const MAX_BUFFER_BYTES: int = 65536
+const HELLO_TIMEOUT_MS: int = 2000
+
 var _server: TCPServer
 var _client: StreamPeerTCP
 var _token: String = ""
@@ -10,16 +13,15 @@ var _processing: bool = false
 var _touch_down: bool = false
 var _touch_position: Vector2 = Vector2.ZERO
 var _quit_requested: bool = false
+var _connected_at_ms: int = 0
 
 
 func _ready() -> void:
 	var port_text: String = ""
-	var token: String = ""
 	for argument: String in OS.get_cmdline_user_args():
 		if argument.begins_with("--harness-port="):
 			port_text = argument.substr("--harness-port=".length())
-		elif argument.begins_with("--harness-token="):
-			token = argument.substr("--harness-token=".length())
+	var token: String = OS.get_environment("SBG_HARNESS_TOKEN")
 	if not port_text.is_valid_int() or token.is_empty():
 		queue_free()
 		return
@@ -44,17 +46,24 @@ func _ready() -> void:
 func _process(_delta: float) -> void:
 	if not _enabled:
 		return
+	_poll_client()
+	if _processing:
+		return
 	_accept_clients()
+	if _client != null and not _client_connected():
+		_close_client()
 	if not _client_connected():
-		_client = null
 		_buffer.clear()
 		_authenticated = false
 		return
-	if _processing:
+	if not _authenticated and Time.get_ticks_msec() - _connected_at_ms >= HELLO_TIMEOUT_MS:
+		_close_client()
 		return
 	var available: int = _client.get_available_bytes()
 	if available > 0:
-		var read_result: Array = _client.get_partial_data(available)
+		# Read only enough to detect an overlong line; never buffer a large client write.
+		var read_limit: int = mini(available, MAX_BUFFER_BYTES + 1 - _buffer.size())
+		var read_result: Array = _client.get_partial_data(read_limit)
 		if read_result.size() != 2 or read_result[0] != OK:
 			_close_client()
 			return
@@ -66,11 +75,28 @@ func _process(_delta: float) -> void:
 	while _client_connected() and not _quit_requested:
 		var newline: int = _buffer.find(10)
 		if newline < 0:
+			if _buffer.size() > MAX_BUFFER_BYTES:
+				await _reject_and_close(null, "Request line exceeds 65536 bytes")
+				_processing = false
+				return
 			break
+		if newline > MAX_BUFFER_BYTES:
+			await _reject_and_close(null, "Request line exceeds 65536 bytes")
+			_processing = false
+			return
 		var line_bytes: PackedByteArray = _buffer.slice(0, newline)
 		_buffer = _buffer.slice(newline + 1)
 		await _handle_line(line_bytes.get_string_from_utf8())
 	_processing = false
+
+
+func _poll_client() -> void:
+	if _client == null:
+		return
+	_client.poll()
+	var status: int = _client.get_status()
+	if status == StreamPeerTCP.STATUS_NONE or status == StreamPeerTCP.STATUS_ERROR:
+		_close_client()
 
 
 func _accept_clients() -> void:
@@ -80,9 +106,11 @@ func _accept_clients() -> void:
 			candidate.disconnect_from_host()
 		else:
 			_client = candidate
+			_connected_at_ms = Time.get_ticks_msec()
 			_buffer.clear()
 			_authenticated = false
 			_touch_down = false
+			_touch_position = Vector2.ZERO
 
 
 func _client_connected() -> bool:
@@ -93,8 +121,11 @@ func _close_client() -> void:
 	if _client != null:
 		_client.disconnect_from_host()
 	_client = null
+	_connected_at_ms = 0
 	_buffer.clear()
 	_authenticated = false
+	_touch_down = false
+	_touch_position = Vector2.ZERO
 
 
 func _handle_line(line: String) -> void:
@@ -115,7 +146,7 @@ func _handle_line(line: String) -> void:
 		return
 	var cmd: String = request["cmd"]
 	if not _authenticated:
-		if cmd != "hello" or typeof(request.get("token")) != TYPE_STRING or request["token"] != _token:
+		if cmd != "hello" or typeof(request.get("token")) != TYPE_STRING or not _tokens_equal(request["token"], _token):
 			await _reject_and_close(id, "Hello authentication failed")
 			return
 		_authenticated = true
@@ -133,7 +164,7 @@ func _reject_and_close(id: Variant, message: String) -> void:
 func _handle_command(request: Dictionary, id: Variant, cmd: String) -> void:
 	match cmd:
 		"hello":
-			if typeof(request.get("token")) != TYPE_STRING or request["token"] != _token:
+			if typeof(request.get("token")) != TYPE_STRING or not _tokens_equal(request["token"], _token):
 				_send_error(id, "bad_request", "Hello authentication failed")
 			else:
 				_send_hello(id)
@@ -252,19 +283,29 @@ func _make_input_event(action: Variant, visible_size: Vector2) -> InputEvent:
 func _screenshot(request: Dictionary, id: Variant) -> void:
 	var path_value: Variant = request.get("path")
 	if typeof(path_value) != TYPE_STRING or not _valid_path(path_value):
-		_send_error(id, "bad_request", "path must be an absolute .png path without ..")
+		_send_error(id, "bad_request", "path must be an absolute filesystem .png path")
+		return
+	var artifact_dir: String = OS.get_environment("SBG_HARNESS_ARTIFACT_DIR")
+	if artifact_dir.is_empty():
+		_send_error(id, "unsupported", "Screenshot artifact directory is not configured")
+		return
+	var path: String = path_value
+	var normalized_path: String = path.simplify_path()
+	var normalized_dir: String = artifact_dir.simplify_path()
+	var prefix: String = normalized_dir.trim_suffix("/") + "/"
+	if not normalized_dir.is_absolute_path() or normalized_dir.contains("://") or not normalized_path.begins_with(prefix):
+		_send_error(id, "bad_request", "path must be inside SBG_HARNESS_ARTIFACT_DIR")
 		return
 	if DisplayServer.get_name() == "headless":
 		_send_error(id, "unsupported", "Screenshots are unavailable in headless mode")
 		return
-	var path: String = path_value
 	await RenderingServer.frame_post_draw
 	var image: Image = get_viewport().get_texture().get_image()
-	var save_error: Error = image.save_png(path)
+	var save_error: Error = image.save_png(normalized_path)
 	if save_error != OK:
 		_send_error(id, "internal", "Could not save screenshot")
 	else:
-		_send_ok(id, {"path": path, "width": image.get_width(), "height": image.get_height()})
+		_send_ok(id, {"path": normalized_path, "width": image.get_width(), "height": image.get_height()})
 
 
 func _send_hello(id: Variant) -> void:
@@ -290,6 +331,17 @@ func _request_id(request: Dictionary) -> Variant:
 	if _valid_int(request.get("id")):
 		return int(request["id"])
 	return null
+
+
+func _tokens_equal(candidate: String, expected: String) -> bool:
+	var candidate_bytes: PackedByteArray = candidate.to_utf8_buffer()
+	var expected_bytes: PackedByteArray = expected.to_utf8_buffer()
+	if candidate_bytes.size() != expected_bytes.size():
+		return false
+	var difference: int = 0
+	for index: int in candidate_bytes.size():
+		difference |= candidate_bytes[index] ^ expected_bytes[index]
+	return difference == 0
 
 
 func _valid_int(value: Variant) -> bool:
@@ -365,8 +417,10 @@ func _normalize_fixture(value: Variant) -> Dictionary:
 
 
 func _valid_path(value: Variant) -> bool:
+	if typeof(value) != TYPE_STRING:
+		return false
 	var path: String = value
-	return path.is_absolute_path() and path.ends_with(".png") and not path.contains("..")
+	return path.is_absolute_path() and not path.contains("://") and path.ends_with(".png")
 
 
 func _send_ok(id: Variant, fields: Dictionary) -> void:
