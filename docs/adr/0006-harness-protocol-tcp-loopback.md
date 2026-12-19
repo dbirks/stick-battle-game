@@ -32,4 +32,4 @@ Choose the loopback server as the baseline bridge (protocol v1 in the contract).
 - [ ] The same seed and action trace gives identical state hashes on repeated runs.
 - [ ] Rendered run gives a nonblank screenshot showing the player at the observed x.
 - [ ] Without harness args, no port opens (checked with `ss -ltn`).
-- [ ] MCP comparison result recorded (separate task).
+- [x] MCP comparison recorded: [docs/evidence/mcp-bakeoff.md](../evidence/mcp-bakeoff.md). OREBRON@ff65bf1 fails to connect on 4.7.2 without a shim; Stagehand@a7c8a7a passes screenshot/touch/isolation but has no exact step; Satellite needs the editor. No MCP adopted for Milestone 0.
