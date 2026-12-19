@@ -4,7 +4,7 @@ extends GdTest
 const CANONICAL_KEYS := [
 	"schema", "tick", "seed", "rng", "player_x", "target_x", "coll_active",
 	"coll_x", "coll_y", "score", "misses", "spawned", "resolved",
-	"gap_remaining", "over"]
+	"gap_remaining", "over", "fixture_remaining"]
 
 func _world(reset_seed: int, fixture: Dictionary = {}) -> PocWorld:
 	var w := PocWorld.new()
@@ -182,7 +182,60 @@ func test_state_hash_and_canonical_shape() -> void:
 	var re := RegEx.create_from_string("^[0-9a-f]{64}$")
 	assert_true(re.search(h) != null, "state_hash is 64 lowercase hex chars")
 	var c: Dictionary = w.canonical()
-	assert_eq(c.size(), 15, "canonical has exactly 15 keys")
+	assert_eq(c.size(), 16, "canonical has exactly 16 keys")
 	for key: String in CANONICAL_KEYS:
 		assert_true(c.has(key), "canonical has key " + key)
-	assert_eq(c["schema"], 1, "schema is 1")
+	assert_eq(c["schema"], 2, "schema is 2")
+	assert_eq((c["fixture_remaining"] as Array).size(), 0,
+		"no fixture gives an empty fixture_remaining")
+
+func test_pinned_rng_values() -> void:
+	# First five Xorshift32.new(1).next() values, computed by hand from the
+	# contract formula (x ^= x << 13; x ^= x >> 17; x ^= x << 5, mask 0xFFFFFFFF).
+	# Pins the PRNG: any change to shifts, mask or zero-seed mapping fails here.
+	var rng := Xorshift32.new(1)
+	assert_eq(rng.next(), 270369, "xorshift32 seed 1 first next()")
+	assert_eq(rng.next(), 67634689, "xorshift32 seed 1 second next()")
+	assert_eq(rng.next(), 2647435461, "xorshift32 seed 1 third next()")
+	assert_eq(rng.next(), 307599695, "xorshift32 seed 1 fourth next()")
+	assert_eq(rng.next(), 2398689233, "xorshift32 seed 1 fifth next()")
+
+func test_pinned_spawn_xs_seed_1() -> void:
+	# First three spawn xs for seed 1 (no fixture), confirmed independently
+	# against a recorded game trace.
+	var w := _world(1)
+	var spawn_xs: Array[int] = []
+	for i: int in range(300):
+		for ev: Dictionary in w.step():
+			if ev["type"] == "spawn" and spawn_xs.size() < 3:
+				spawn_xs.append(int(ev["x"]))
+	assert_eq(spawn_xs, [839, 1675, 7835], "seed 1 first three spawn xs")
+
+func test_pinned_state_hash_schema2() -> void:
+	# Pins canonical schema 2: the hash below was computed once from the
+	# authoritative implementation after reset(42) + the 1500-tick target
+	# schedule below, and includes the schema and fixture_remaining keys.
+	# Any silent change to the rules, RNG or canonical shape fails here.
+	const schedule: Array[int] = [0, 10000, 3000, 7000, 5000, -1, 9999, 123]
+	const PINNED_HASH := "428fcc2d7ee127b8c3255b6495e33d10e2693a2b6516c301677c22e792013b80"
+	var w := _world(42)
+	for t: int in range(1, 1501):
+		if t % 37 == 0:
+			w.set_target_x(schedule[(t / 37) % schedule.size()])
+		w.step()
+	assert_eq(w.state_hash(), PINNED_HASH, "pinned state_hash at tick 1500")
+
+func test_fixture_remaining_changes_hash() -> void:
+	# Two worlds identical except for unused fixture spawns: before schema 2
+	# they had equal canonical state (and hash); now they must hash differently.
+	var w1 := _world(1, {"spawn_xs": [5000]})
+	var w2 := _world(1, {"spawn_xs": [5000, 7000]})
+	w1.step()
+	w2.step()
+	var c1: Dictionary = w1.canonical()
+	var c2: Dictionary = w2.canonical()
+	assert_eq(c1["fixture_remaining"], [], "world 1 has no remaining fixtures")
+	assert_eq(c2["fixture_remaining"], [7000],
+		"world 2 keeps the unused fixture spawn x")
+	assert_true(w1.state_hash() != w2.state_hash(),
+		"different remaining fixtures give different state_hash")

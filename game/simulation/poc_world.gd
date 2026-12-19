@@ -111,8 +111,9 @@ func step() -> Array[Dictionary]:
 	return events
 
 func canonical() -> Dictionary:
+	var fixture_remaining: Array = _fixture_spawn_xs.slice(spawned)
 	return {
-		"schema": 1,
+		"schema": 2,
 		"tick": tick,
 		"seed": seed,
 		"rng": rng.state,
@@ -127,6 +128,7 @@ func canonical() -> Dictionary:
 		"resolved": resolved,
 		"gap_remaining": gap_remaining,
 		"over": over,
+		"fixture_remaining": fixture_remaining,
 	}
 
 func state_hash() -> String:
