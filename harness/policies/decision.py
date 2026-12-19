@@ -8,6 +8,7 @@ The API key is never logged.
 
 from __future__ import annotations
 
+import hashlib
 import json
 import os
 import time
@@ -121,6 +122,7 @@ class DecisionPolicy:
                 "probabilities": move.get("probabilities"),
                 "confidence": move.get("confidence"),
                 "latency_ms": round(latency_ms, 1),
+                "request_sha256": hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest(),
             }
             return Decision(action=action, hold_ticks=DEFAULT_HOLD_TICKS, info=info)
         return self._fallback_decision(obs, last_error, count_failure=True)

@@ -1,7 +1,7 @@
 {
   "schema_version": "poc-1",
   "name": "poc_bounds",
-  "description": "Movement clamps at both arena bounds: from START_X 5000, reaching x=0 takes 42 ticks (120/tick); from 0, reaching x=10000 (normalized 1.0) takes 84 ticks. Releasing holds position with canonical target_x -1. The RNG collectible spawned at tick 1 resolves at tick 101 inside step 2; its outcome is not asserted here.",
+  "description": "Movement clamps at both arena bounds: from START_X 5000, reaching x=0 takes 42 ticks (120/tick); from 0, reaching x=10000 (normalized 1.0) takes 84 ticks. Releasing holds position with canonical target_x -1. The RNG collectible spawned at tick 0 resolves at tick 100 inside step 2; its outcome is not asserted here.",
   "seed": 5,
   "requires": ["exact_step", "state"],
   "steps": [
