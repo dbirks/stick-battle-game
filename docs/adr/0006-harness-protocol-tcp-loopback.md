@@ -1,10 +1,10 @@
 # ADR-0006: Harness bridge is an in-game loopback JSON-lines server, not an MCP
 
-- Status: Proposed
+- Status: Accepted (2026-12-19)
 - Date: 2026-12-19
-- Owner / reviewers: orchestrator; independent reviewer before Accepted
+- Owner / reviewers: orchestrator; independent read-only Claude reviewer (2026-12-19)
 - Related: `docs/contracts/poc.md` (protocol v1), docs/research.md (MCP candidates), ADR-0002
-- Implementation verification: Not started
+- Implementation verification: Verified, see [M0 test report](../evidence/m0-test-report.md)
 
 ## Context and problem
 
@@ -22,14 +22,18 @@ Choose the loopback server as the baseline bridge (protocol v1 in the contract).
 
 ## Consequences and risks
 
-- A debug port exists in dev builds. Mitigations: loopback bind only, random per-run token, disabled unless both args are given, and the release export excludes `dev/` (to verify in the web export task).
+- A debug port exists in dev builds. Mitigations: loopback bind only; per-run random token passed by environment (not argv); 2 s hello timeout; 64 KiB line cap; screenshots only inside the run's artifact dir; the release export excludes `dev/`.
 - We own ~200 lines of bridge code and its tests.
 - Rendered-mode screenshots need a display. Xvfb or the host Wayland session must be validated.
 
 ## Verification and acceptance criteria
 
-- [ ] Python adapter drives a headless instance: hello, reset, step, observe, get_state, quit, with bad token, out-of-range ticks and an unknown cmd rejected.
-- [ ] The same seed and action trace gives identical state hashes on repeated runs.
-- [ ] Rendered run gives a nonblank screenshot showing the player at the observed x.
-- [ ] Without harness args, no port opens (checked with `ss -ltn`).
+- [x] Python adapter drives a headless instance (hello/reset/step/observe/get_state/quit); ticks 0 → `bad_request`, unknown cmd → `unsupported`, wrong token closes (bridge smoke + `harness/tests/test_godot_native.py`).
+- [x] Identical state hashes on repeat: `make replay-check` (3 seeds × 212 steps identical), `make scenarios` (`--repeat 2`).
+- [x] Rendered run (Xvfb, llvmpipe) screenshots match recorded `player_x` within 1 px (independent review: docs/evidence/visual-review.md).
+- [x] Without harness args no listening socket (`ss -ltnp` for the Godot pid empty). The bridge loads through `boot/dev_loader.gd` only with args and only if `dev/` exists; the release pck has 0 hits for `harness_server`.
 - [x] MCP comparison recorded: [docs/evidence/mcp-bakeoff.md](../evidence/mcp-bakeoff.md). OREBRON@ff65bf1 fails to connect on 4.7.2 without a shim; Stagehand@a7c8a7a passes screenshot/touch/isolation but has no exact step; Satellite needs the editor. No MCP adopted for Milestone 0.
+
+## Independent review (2026-12-19)
+
+A read-only reviewer found no blocker and six should-fix issues, each with a reproduction: the bridge stopped accepting clients after the first disconnect (no `poll()`), an idle client blocked everyone, the pre-hello buffer was unbounded (256 MB grew memory to 383 MB), the token was visible in `ps`, screenshot paths accepted `res://`, `user://` and `/etc`, and fallback-only `decision-raw` runs and timeouts were not labelled as failures. All were fixed with tests in cc55944 and c7a5062; the canonical-state gap (remaining fixture spawns not hashed) in 6b7fb35. Verified: the same 89 harness tests pass twice in a row, including real-Godot reconnect, idle-timeout, oversize-line and `/proc/<pid>/cmdline` checks.

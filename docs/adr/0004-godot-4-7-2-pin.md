@@ -1,10 +1,10 @@
 # ADR-0004: Pin Godot 4.7.2-stable with web nothreads templates
 
-- Status: Proposed
+- Status: Accepted (2026-12-19)
 - Date: 2026-12-19
 - Owner / reviewers: orchestrator; owner
 - Related: ADR-0002, `tools/install-godot.sh`, `docs/contracts/poc.md`
-- Implementation verification: In progress (installed and checksum-verified; web export not yet run)
+- Implementation verification: Verified, see [M0 test report](../evidence/m0-test-report.md)
 
 ## Context and problem
 
@@ -30,4 +30,4 @@ Pin 4.7.2-stable, official Linux x86_64 build, installed into the git-ignored `.
 
 - [x] `godot --version` prints `4.7.2.stable.official.ed1daf0bf`; checksums verified; rerun is a no-op (0.4 s).
 - [x] `make test-gd` runs headless and exits 0; a deliberately failing test exits 1.
-- [ ] Web export with these templates boots in mobile Chromium (Milestone 0 gate).
+- [x] Web export with these templates boots in mobile Chromium: `make test-web`, console "Godot Engine v4.7.2.stable.official.ed1daf0bf ... Emscripten 4.0.20, single-threaded". Required enabling `import_etc2_astc` for the mobile preset.
