@@ -165,7 +165,9 @@ def _wait_coin(page: Page) -> tuple[tuple[int, int, int, list[bytearray]], float
 
 def _catch_coin(page: Page, cdp: CDPSession, boot_score: bytes, right_data: bytes) -> None:
     if _score_signature(_png(right_data)) != boot_score:
-        (_SHOTS / "catch.png").write_bytes(right_data)
+        # A coin was already caught during the drags: the score label changed in drag-left/right.png.
+        # No separate catch.png, so no screenshot claims to show a moment it does not.
+        (_SHOTS / "catch.png").unlink(missing_ok=True)
         return
     for _ in range(3):
         image, coin_x = _wait_coin(page)
