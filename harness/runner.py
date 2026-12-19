@@ -352,14 +352,17 @@ def build_summary(
 
 
 def _git_sha() -> str:
+    """HEAD at the time of the call, suffixed -dirty when tracked files under game/ or harness/ differ."""
     try:
-        completed = subprocess.run(
-            ["git", "rev-parse", "HEAD"], cwd=_REPO_ROOT,
-            capture_output=True, text=True, timeout=5, check=False,
-        )
+        head = subprocess.run(["git", "rev-parse", "HEAD"], cwd=_REPO_ROOT,
+                              capture_output=True, text=True, timeout=5, check=False)
+        dirty = subprocess.run(["git", "status", "--porcelain", "--untracked-files=no", "--", "game", "harness"],
+                               cwd=_REPO_ROOT, capture_output=True, text=True, timeout=5, check=False)
     except (OSError, subprocess.TimeoutExpired):
         return "unknown"
-    return completed.stdout.strip() if completed.returncode == 0 else "unknown"
+    if head.returncode != 0:
+        return "unknown"
+    return head.stdout.strip() + ("-dirty" if dirty.stdout.strip() else "")
 
 
 def _make_policy(name: str, seeds: list[int]) -> Policy:
@@ -443,6 +446,7 @@ def main(argv: list[str] | None = None) -> int:
         )
     shots_dir = out / "shots" if args.rendered and args.screenshot_every_decisions else None
     started = time.perf_counter()
+    git_sha_at_start = _git_sha()  # the code that runs is the code at launch, not at the end
     session: GodotSession | None = None
     results: list[SeedResult] = []
     exit_code = 0
@@ -467,7 +471,7 @@ def main(argv: list[str] | None = None) -> int:
         try:
             summary = build_summary(
                 args.policy, seeds, results, engine=getattr(session, "engine", "") if session else "",
-                git_sha=_git_sha(), wall_time_s=time.perf_counter() - started,
+                git_sha=git_sha_at_start, wall_time_s=time.perf_counter() - started,
                 policy_stats=getattr(policy, "stats", None),
             )
             (out / "summary.json").write_text(
