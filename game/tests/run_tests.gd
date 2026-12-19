@@ -1,12 +1,31 @@
 extends SceneTree
-## Headless test runner (ADR-0005). Runs every test_* method of every res://tests/test_*.gd.
+
+## Counts engine and script errors so a test that hits a runtime error fails instead of passing silently.
+class ErrorCounter extends Logger:
+	var count: int = 0
+	var last: String = ""
+	func _log_error(function: String, file: String, line: int, code: String, rationale: String,
+			editor_notify: bool, error_type: int, script_backtrace: Array[ScriptBacktrace]) -> void:
+		count += 1
+		last = "%s (%s:%d) %s" % [code, file, line, rationale]
+## Headless test runner (ADR-0005). Runs on the first process frame, so tests get a live tree via Engine.get_main_loop().
 ## Optional user arg: -- --filter=<substring of "file:method">. Exit code 0 only if all ran and passed.
 
-func _init() -> void:
+var _ran: bool = false
+
+func _process(_delta: float) -> bool:
+	if not _ran:
+		_ran = true
+		_run_all()
+	return false
+
+func _run_all() -> void:
 	var filter := ""
 	for arg in OS.get_cmdline_user_args():
 		if arg.begins_with("--filter="):
 			filter = arg.trim_prefix("--filter=")
+	var errors := ErrorCounter.new()
+	OS.add_logger(errors)
 	var passed := 0
 	var failed := 0
 	var files := Array(DirAccess.get_files_at("res://tests")).filter(
@@ -23,7 +42,10 @@ func _init() -> void:
 			if not name.begins_with("test_") or (filter != "" and not (file + ":" + name).contains(filter)):
 				continue
 			var t: GdTest = script.new()
+			var errors_before: int = errors.count
 			t.call(name)
+			if errors.count != errors_before:
+				t.failures.append("engine/script error: " + errors.last)
 			if t.failures.is_empty():
 				passed += 1
 				print("PASS %s:%s" % [file, name])
