@@ -1,0 +1,33 @@
+{
+  "schema_version": "poc-1",
+  "name": "poc_restart",
+  "description": "Restart models the in-game Restart button: after playing 150 ticks, a reset step with seed 3 returns to tick 0, score 0, misses 0, target_x -1 and player_x 0.5 (START_X). Repeating the original first step after the reset must produce the same state_hash as the first run (hash_equals_step 0), proving post-restart runs match.",
+  "seed": 3,
+  "requires": ["exact_step", "state", "reset"],
+  "steps": [
+    {
+      "action": {"kind": "move", "target_x": 0.25},
+      "ticks": 150,
+      "expect": {
+        "obs": {"tick": 150}
+      }
+    },
+    {
+      "reset": {"seed": 3},
+      "expect": {
+        "obs": {"tick": 0, "score": 0, "misses": 0, "player_x": 0.5},
+        "state": {"target_x": -1, "player_x": 5000}
+      }
+    },
+    {
+      "action": {"kind": "move", "target_x": 0.25},
+      "ticks": 150,
+      "expect": {
+        "obs": {"tick": 150},
+        "hash_equals_step": 0
+      }
+    }
+  ],
+  "invariants": ["nonnegative_counts", "score_monotonic", "tick_advances_exactly"],
+  "timeout_ticks": 1000
+}

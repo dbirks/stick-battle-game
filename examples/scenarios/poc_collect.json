@@ -1,0 +1,23 @@
+{
+  "schema_version": "poc-1",
+  "name": "poc_collect",
+  "description": "Player moves to the fixture collectible at x=2500 and catches it: after 120 ticks score is 1, exactly one collect event fired and player_x is 0.25. Spawn at tick 1, landing resolves at tick 101 (fall from 10000 at 100/tick); the next spawn (tick 131) is outside the step.",
+  "seed": 3,
+  "fixture": {
+    "spawn_xs": [2500]
+  },
+  "requires": ["exact_step", "state"],
+  "steps": [
+    {
+      "action": {"kind": "move", "target_x": 0.25},
+      "ticks": 120,
+      "expect": {
+        "obs": {"score": 1, "player_x": 0.25},
+        "state": {"target_x": 2500},
+        "events_count": {"collect": 1}
+      }
+    }
+  ],
+  "invariants": ["nonnegative_counts", "score_monotonic", "tick_advances_exactly"],
+  "timeout_ticks": 2000
+}

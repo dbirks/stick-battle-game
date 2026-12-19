@@ -1,0 +1,23 @@
+{
+  "schema_version": "poc-1",
+  "name": "poc_miss",
+  "description": "No input for 101 ticks: the fixture collectible at x=9500 lands while the player is still at START_X 5000, which is farther than CATCH_RADIUS 600 away, so it misses. Score stays 0 and misses becomes 1.",
+  "seed": 1,
+  "fixture": {
+    "spawn_xs": [9500]
+  },
+  "requires": ["exact_step", "state"],
+  "steps": [
+    {
+      "action": null,
+      "ticks": 101,
+      "expect": {
+        "obs": {"score": 0, "misses": 1, "player_x": 0.5},
+        "state": {"score": 0, "misses": 1},
+        "events_count": {"spawn": 1, "miss": 1}
+      }
+    }
+  ],
+  "invariants": ["nonnegative_counts", "score_monotonic", "tick_advances_exactly"],
+  "timeout_ticks": 200
+}
