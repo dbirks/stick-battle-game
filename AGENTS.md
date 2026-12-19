@@ -14,6 +14,7 @@ Build an original challenging portrait mobile-browser stick-figure army shooter 
 
 Use the **POTETO stack** (spelled P-O-T-E-T-O; also referred to by the owner as Pystack) to drive the agent swarm's design, planning, implementation, testing, review and coordination throughout the project. The owner will set up the corresponding agent skills in this repository later. Their source, exact commands, and configuration are not yet known; do not invent a package, skill syntax, or installation instructions.
 
+- **Installed:** pstack v0.15.51, vendored in `.agents/` (see `.agents/VENDORED.md`), also reachable through `.claude/skills`. Entry point `.agents/skills/poteto-mode/SKILL.md`; in Claude Code read `.agents/docs/harness/claude-code.md` first. Orchestrator and pi worker fleet: [ADR-0003](docs/adr/0003-pstack-vendoring-and-swarm.md).
 - Before work, discover and read the installed POTETO skills and follow their workflow. If absent, report which setup information/skills are missing. Keep this handoff ready; do not silently replace POTETO with a different orchestration stack or claim it has been configured.
 - Use the stack to decompose each milestone into bounded design tasks and acceptance criteria, assign non-conflicting ownership to agents, coordinate dependencies, integrate changes, and arrange independent review and playtesting.
 - Keep each implementation agent's scope, branch/worktree (as appropriate), test worker, artifacts and state isolated; do not concurrently edit the same scenes or drive the same game instance.

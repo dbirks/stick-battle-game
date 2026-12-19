@@ -14,6 +14,7 @@ Record choices such as engine/version/renderer, deterministic simulation and tic
 
 ## Index
 
-- [0001 – POTETO stack and durable architecture records](0001-poteto-and-adrs.md) — Accepted process requirement; setup pending.
+- [0001 – POTETO stack and durable architecture records](0001-poteto-and-adrs.md) — Accepted process requirement; source and install settled in 0003.
 - [0002 – Godot, deterministic simulation and offline runtime](0002-web-game-and-simulation-boundary.md) — Proposed technical baseline; validate in proof of concept.
+- [0003 – Vendor pstack and run a Claude Code orchestrator over local pi workers](0003-pstack-vendoring-and-swarm.md) — Proposed; skills installed, first worker wave pending.
 - [ADR template](template.md).

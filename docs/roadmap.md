@@ -58,4 +58,4 @@ No custom engine, large-scale RL training, arbitrary autonomous code execution a
 
 ## Unresolved information
 
-POTETO skill source, configuration and invocation (owner will supply); exact Godot/version availability and Linux graphics setup; preferred MCP after bake-off; shape of existing self-hosted decision model (pixels + goal? action format? endpoint?), hardware/model latency, preferred static hosting and target phone. Default to mocks and incremental evidence. These are not prerequisites to milestone 0 if basic dependencies can be detected.
+POTETO skill source is settled (pstack, ADR-0003), but the swarm is not yet exercised; exact Godot/version availability and Linux graphics setup; preferred MCP after bake-off; shape of existing self-hosted decision model (pixels + goal? action format? endpoint?), hardware/model latency, preferred static hosting and target phone. Default to mocks and incremental evidence. These are not prerequisites to milestone 0 if basic dependencies can be detected.

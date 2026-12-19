@@ -5,6 +5,8 @@
 - Owner: Project owner / coding agent swarm
 - Implementation verification: Blocked until the owner supplies the repository skills and configuration.
 
+> Update 2026-12-19: the owner identified the stack as pstack ([cursor/plugins](https://github.com/cursor/plugins/tree/main/pstack)). It is vendored in `.agents/`. Install and swarm topology are recorded in [ADR-0003](0003-pstack-vendoring-and-swarm.md).
+
 ## Context
 
 The long-term goal is to use this small game to develop a reusable agentic game-development workflow. The owner explicitly wants the POTETO stack (P-O-T-E-T-O, also referred to as Pystack) driving the development-agent swarm, and architecture decision records created as work proceeds.
