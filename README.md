@@ -1,0 +1,34 @@
+# Stick Battle Game
+
+An original, portrait-first stick-figure army survival shooter and a proving ground for an agentic game-development workflow.
+
+## Project status
+
+**Planning / handoff.** The design has been researched; the game, automation harness, and model integrations have not yet been implemented or verified. Start with the small end-to-end proof of concept in the roadmap, not a full game.
+
+## The game
+
+- One-finger horizontal movement near the bottom of the arena; automatic shooting.
+- Opposing stick-figure armies march toward the player, physically clash, and lose individual soldiers according to combat strength.
+- Shared positive and negative mathematical gates affect both armies. Positioning and enemy routing, not shooting or reversing gates, are the main choices.
+- Challenging, fair roguelite runs: survival, meaningful losses, clever decisions, expressive weapon choices and balanced upgrade stacking rather than effortless power fantasy.
+- A mobile-friendly browser game built with Godot 4 and typed GDScript; original art, rules, levels, and identity.
+
+## The other goal: reusable agentic development
+
+Build the game and a thin external playtesting harness together. Use deterministic simulation and scripted tests for correctness, native Godot automation for development, and real browser automation for delivery. Optional, self-hosted planning and decision models are development tools only; the shipped game and deterministic regression tests never require an AI service.
+
+The development-agent swarm should use the owner's **POTETO stack** for design, coordination, and execution once its repository skills are installed. Keep architectural decision records (ADRs) as significant choices are made. POTETO and any AI provider are development-side dependencies, never game runtime requirements.
+
+## Start here
+
+1. [AGENTS.md](AGENTS.md) — instructions and definition of done for coding agents.
+2. [Game design](docs/game-design.md) — agreed mechanics, proposed defaults, and unresolved design decisions.
+3. [Architecture and harness contract](docs/architecture-and-harness.md) — deterministic simulation, adapter interfaces, split between the game and testing tools.
+4. [Testing and agent workflow](docs/testing-and-agent-workflow.md) — model hierarchy, scenarios, replay, coverage, performance and evidence.
+5. [Research and tool evaluation](docs/research.md) — research links, candidate Godot MCP servers, trade-offs and verification plan.
+6. [Implementation roadmap](docs/roadmap.md) — milestone order and acceptance tests.
+7. [Architecture decision records](docs/adr/README.md) — decision log, status conventions and template.
+8. [Illustrative scenario](examples/scenarios/shared-gate.json) — proposed declarative test fixture, not an implemented runner format.
+
+Do not assume any third-party tool is installed or tested. The first engineering milestone establishes a reproducible local Linux workflow and validates a minimal Godot game in a phone-sized browser before choosing additional infrastructure.
