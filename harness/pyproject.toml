@@ -1,0 +1,13 @@
+[project]
+name = "stick-battle-harness"
+version = "0.1.0"
+description = "Dev-only playtesting harness for Stick Battle Game (never shipped)"
+requires-python = ">=3.12"
+dependencies = []
+
+[dependency-groups]
+dev = ["pytest>=8"]
+
+[tool.pytest.ini_options]
+pythonpath = [".."]
+testpaths = ["tests"]

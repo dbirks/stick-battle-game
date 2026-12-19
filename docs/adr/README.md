@@ -17,4 +17,8 @@ Record choices such as engine/version/renderer, deterministic simulation and tic
 - [0001 – POTETO stack and durable architecture records](0001-poteto-and-adrs.md) — Accepted process requirement; source and install settled in 0003.
 - [0002 – Godot, deterministic simulation and offline runtime](0002-web-game-and-simulation-boundary.md) — Proposed technical baseline; validate in proof of concept.
 - [0003 – Vendor pstack and run a Claude Code orchestrator over local pi workers](0003-pstack-vendoring-and-swarm.md) — Proposed; skills installed, first worker wave pending.
+- [0004 – Pin Godot 4.7.2-stable](0004-godot-4-7-2-pin.md) — Proposed; installed, web export pending.
+- [0005 – Minimal in-repo GDScript test runner](0005-in-repo-gdscript-test-runner.md) — Proposed.
+- [0006 – Loopback JSON-lines harness bridge](0006-harness-protocol-tcp-loopback.md) — Proposed.
+- [0007 – Decision policy over System One](0007-decision-policy-systemone.md) — Proposed.
 - [ADR template](template.md).
