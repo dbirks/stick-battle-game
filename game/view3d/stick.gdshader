@@ -177,10 +177,18 @@ void fragment() {
 	vec3 rim_color = mix(vec3(0.490, 0.827, 0.988), vec3(0.984, 0.573, 0.235), enemy);
 	color += rim_color * fresnel;
 	color = mix(color, vec3(0.490, 0.827, 0.988), v_pop * 0.25);
-	color = mix(color, vec3(1.0), clamp(v_flash, 0.0, 1.0));
+	if (part == 7.0) {
+		// A tighter warm edge keeps horns and helmet plates distinct at range.
+		float armor_rim = pow(1.0 - max(dot(normalize(NORMAL), normalize(VIEW)), 0.0), 5.0);
+		color += vec3(0.96, 0.72, 0.18) * armor_rim * 0.28;
+	}
+	color = mix(color, vec3(1.0), clamp(v_flash, 0.0, 1.0) * 0.45);
 	vec3 emission = rim_color * fresnel * 0.25;
 	if (part > 4.5 && part < 5.5) {
 		emission += base * mix(0.18, 0.42, enemy);
+	}
+	if (part == 7.0 && v_uv.y > 0.67) {
+		emission += vec3(0.96, 0.72, 0.18) * 0.45;
 	}
 	ALBEDO = color;
 	EMISSION = emission * (1.0 - clamp(v_flash, 0.0, 1.0));

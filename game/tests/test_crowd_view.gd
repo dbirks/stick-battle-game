@@ -112,6 +112,9 @@ func test_health_bars_scale_and_count() -> void:
 	world.reset(19, {"allies": 5})
 	var view := CrowdView.new()
 	view.bind(world)
+	assert_true(absf(CrowdView.HEALTH_BAR_WIDTH - 0.78) < 0.0001, "big-enemy bars are wider")
+	assert_true(absf(CrowdView.HEALTH_BAR_HEIGHT - 0.16) < 0.0001, "big-enemy bars are taller")
+	assert_true(absf(CrowdView.HEALTH_BAR_GAP - 0.32) < 0.0001, "big-enemy bars clear the crown")
 	# One grunt (no bar) plus brute/giant/boss at known hp fractions.
 	var specs: Array = [
 		[BattleRules.GRUNT, 30, 4000, 9000],
@@ -484,6 +487,9 @@ func test_shadow_count_tracks_living_soldiers() -> void:
 	world.reset(31, {"allies": 6})
 	var view: CrowdView = CrowdView.new()
 	view.bind(world)
+	assert_true(absf(CrowdView.SHADOW_COLOR.a - 0.42) < 0.0001, "contact shadows are readable")
+	assert_true(absf(CrowdView.SHADOW_WIDTH - 0.56) < 0.0001, "contact shadow width")
+	assert_true(absf(CrowdView.SHADOW_DEPTH - 0.40) < 0.0001, "contact shadow depth")
 	assert_eq(view.shadow_mm.visible_instance_count, 6, "one shadow per starting ally")
 	var group: EnemyGroup = EnemyGroup.new(world.state.new_id(), 5000, 8000, 0, 0, BattleRules.BOSS)
 	group.soldiers.add(world.state.new_id(), 5000, 8000, BattleRules.KIND_HP[BattleRules.BOSS], BattleRules.BOSS)

@@ -56,21 +56,23 @@ const ENEMY_GATE_FLOAT_FONT_SIZE: int = 48
 const GATE_FLOAT_PIXEL_SIZE: float = 0.007
 const GATE_FLOAT_OUTLINE_SIZE: int = 10
 const PICKUP_DEPTH: float = 2.5
-const PICKUP_LABEL_Y: float = 1.85
+const PICKUP_LABEL_Y: float = 1.45
 const PICKUP_BEACON_Y: float = 1.05
 const PICKUP_BEACON_BOB: float = 0.16
 const PICKUP_BEACON_SPEED: float = 4.0
 const PICKUP_ICON_FONT_SIZE: int = 128
 const PICKUP_NAME_FONT_SIZE: int = 80
-# fixed_size uses a one-metre reference distance. These small pixel sizes
-# keep the labels roughly 45–50 px (icon) and 30 px (name) on a portrait view.
-const PICKUP_ICON_PIXEL_SIZE: float = 0.00042
-const PICKUP_NAME_PIXEL_SIZE: float = 0.00040
-const PICKUP_ICON_OFFSET_Y: float = 84.0
+# World-sized labels shrink naturally with distance instead of covering nearer gates.
+const PICKUP_ICON_PIXEL_SIZE: float = 0.009
+const PICKUP_NAME_PIXEL_SIZE: float = 0.008
+const PICKUP_ICON_OFFSET_Y: float = 62.0
 const STICK_GLYPH: String = "♟"
-const WEAPON_ICONS: Array[String] = ["•", "»", "⋔", "●"]
+const WEAPON_ICONS: Array[String] = ["•", "»", "⋔", "◆"]
 const MAX_GATE_BURSTS: int = 48
 const GATE_SPARKLE_FRAMES: int = 20
+const GATE_SPARKLE_TEXTURE_SIZE: int = 32
+const GATE_SPARKLE_ALLY_SIZE: float = 0.20
+const GATE_SPARKLE_ENEMY_SIZE: float = 0.14
 const GATE_SPARKLE_ALLY_COUNT: int = 10
 const GATE_SPARKLE_BAD_COUNT: int = 8
 const GATE_SPARKLE_ENEMY_COUNT: int = 4
@@ -111,7 +113,6 @@ var _sparkle_velocity: PackedFloat32Array = PackedFloat32Array()
 var _sparkle_age: PackedFloat32Array = PackedFloat32Array()
 var _sparkle_life: PackedFloat32Array = PackedFloat32Array()
 var _sparkle_size: PackedFloat32Array = PackedFloat32Array()
-var _sparkle_bad: PackedByteArray = PackedByteArray()
 var _sparkle_strip: PackedInt32Array = PackedInt32Array()
 var _sparkle_colors: Array[Color] = []
 var _next_sparkle: int = 0
@@ -123,6 +124,7 @@ var _feedback_strip: int = -1
 var _live: Dictionary = {}
 var _expired_ids: Array[int] = []
 static var _badge_texture_cache: ImageTexture
+static var _sparkle_texture_cache: ImageTexture
 static var _depth_occluder_material_cache: ShaderMaterial
 
 
@@ -939,11 +941,33 @@ static func _make_pickup_label(label_name: String, text: String, font_size: int,
 	label.outline_modulate = Color("#101522")
 	label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	label.no_depth_test = false
-	label.fixed_size = true
+	label.fixed_size = false
 	label.render_priority = 5
 	label.outline_render_priority = 4
 	label.position = at
 	return label
+
+static func _sparkle_texture() -> ImageTexture:
+	if _sparkle_texture_cache != null:
+		return _sparkle_texture_cache
+	var image: Image = Image.create(GATE_SPARKLE_TEXTURE_SIZE, GATE_SPARKLE_TEXTURE_SIZE,
+			false, Image.FORMAT_RGBA8)
+	image.fill(Color(1.0, 1.0, 1.0, 0.0))
+	var center: float = (float(GATE_SPARKLE_TEXTURE_SIZE) - 1.0) * 0.5
+	for y: int in GATE_SPARKLE_TEXTURE_SIZE:
+		for x: int in GATE_SPARKLE_TEXTURE_SIZE:
+			var nx: float = (float(x) - center) / center
+			var ny: float = (float(y) - center) / center
+			var diamond: float = absf(nx) + absf(ny)
+			var soft: float = clampf(1.0 - diamond, 0.0, 1.0)
+			soft = soft * soft * (3.0 - 2.0 * soft)
+			var core: float = clampf(1.0 - diamond * 2.5, 0.0, 1.0)
+			core = core * core * (3.0 - 2.0 * core)
+			var alpha: float = maxf(core, soft * 0.70)
+			image.set_pixel(x, y, Color(1.0, 1.0, 1.0, alpha))
+	_sparkle_texture_cache = ImageTexture.create_from_image(image)
+	return _sparkle_texture_cache
+
 
 func _ensure_sparkle_pool() -> void:
 	if _sparkle_instance != null and is_instance_valid(_sparkle_instance):
@@ -957,7 +981,8 @@ func _ensure_sparkle_pool() -> void:
 	material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	material.vertex_color_use_as_albedo = true
 	material.albedo_color = Color.WHITE
-	material.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+	material.albedo_texture = _sparkle_texture()
+	material.billboard_mode = BaseMaterial3D.BILLBOARD_DISABLED
 	material.cull_mode = BaseMaterial3D.CULL_DISABLED
 	material.no_depth_test = false
 	material.disable_fog = true
@@ -979,7 +1004,6 @@ func _ensure_sparkle_pool() -> void:
 	_sparkle_age.resize(MAX_GATE_BURSTS)
 	_sparkle_life.resize(MAX_GATE_BURSTS)
 	_sparkle_size.resize(MAX_GATE_BURSTS)
-	_sparkle_bad.resize(MAX_GATE_BURSTS)
 	_sparkle_strip.resize(MAX_GATE_BURSTS)
 	_sparkle_colors.resize(MAX_GATE_BURSTS)
 	for i: int in MAX_GATE_BURSTS:
@@ -999,7 +1023,6 @@ func _clear_sparkles() -> void:
 	_sparkle_age.clear()
 	_sparkle_life.clear()
 	_sparkle_size.clear()
-	_sparkle_bad.clear()
 	_sparkle_strip.clear()
 	_sparkle_colors.clear()
 	_next_sparkle = 0
@@ -1071,10 +1094,9 @@ func _spawn_gate_sparkles(ev: Dictionary) -> void:
 		_sparkle_velocity[offset + 2] = sin(angle) * spread * 0.45
 		_sparkle_age[slot] = 0.0
 		_sparkle_life[slot] = float(GATE_SPARKLE_FRAMES)
-		_sparkle_size[slot] = 0.12 if enemy else 0.16
+		_sparkle_size[slot] = GATE_SPARKLE_ENEMY_SIZE if enemy else GATE_SPARKLE_ALLY_SIZE
 		if bad:
 			_sparkle_size[slot] *= 1.15
-		_sparkle_bad[slot] = 1 if bad else 0
 		_sparkle_strip[slot] = strip_id
 		var color: Color = base_color
 		if not enemy and not bad and i % 4 == 0:
@@ -1106,8 +1128,8 @@ func _write_sparkles() -> void:
 		var rotation: float = PI * 0.25 + age * 0.08 * (1.0 if i % 2 == 0 else -1.0)
 		var c: float = cos(rotation)
 		var s: float = sin(rotation)
-		var size: float = _sparkle_size[i] * (1.0 - 0.35 * progress)
-		var tall: float = size * (1.8 if _sparkle_bad[i] == 1 else 1.0)
+		var size: float = _sparkle_size[i]
+		var tall: float = size
 		_sparkle_buffer[offset + 0] = c * size
 		_sparkle_buffer[offset + 1] = -s * tall
 		_sparkle_buffer[offset + 2] = 0.0

@@ -433,10 +433,12 @@ func test_pickups_move_show_weapon_and_leave_with_state() -> void:
 				"pickup shows the weapon icon")
 		assert_true(weapon_name != null and weapon_name.text == "rapid",
 				"pickup shows the weapon name")
-		assert_true(icon != null and icon.fixed_size and not icon.no_depth_test,
-				"pickup icon stays fixed-size and is depth tested")
-		assert_true(weapon_name != null and weapon_name.fixed_size and not weapon_name.no_depth_test,
-				"pickup name stays fixed-size and is depth tested")
+		assert_true(icon != null and not icon.fixed_size and not icon.no_depth_test,
+				"pickup icon scales with distance and is depth tested")
+		assert_true(weapon_name != null and not weapon_name.fixed_size and not weapon_name.no_depth_test,
+				"pickup name scales with distance and is depth tested")
+		assert_eq(GateView.WEAPON_ICONS[BattleRules.HEAVY], "◆",
+				"heavy pickup uses a crisp diamond instead of a circle")
 		pickup.z = 11000
 		view.refresh([])
 		assert_eq(node.position.z, -11.0, "pickup moves with state z")
@@ -532,7 +534,7 @@ func test_passed_strip_shrinks_and_fades_to_a_ground_line() -> void:
 	view.free()
 
 
-func test_pickup_pad_uses_full_lane_width_and_large_overlay_labels() -> void:
+func test_pickup_pad_uses_full_lane_width_and_world_sized_labels() -> void:
 	var world: BattleWorld = _make_world()
 	var pickup: Pickup = Pickup.new(world.state.new_id(), 12000, 5000, BattleRules.RAPID)
 	pickup.x0 = 1000
@@ -560,10 +562,10 @@ func test_pickup_pad_uses_full_lane_width_and_large_overlay_labels() -> void:
 				"weapon icon is large")
 		assert_true(weapon_name != null and weapon_name.font_size >= GateView.PICKUP_NAME_FONT_SIZE,
 				"weapon name is large")
-		assert_true(icon != null and not icon.no_depth_test and icon.fixed_size and icon.render_priority == 5,
-				"pickup icon is fixed-size and depth tested")
-		assert_true(weapon_name != null and not weapon_name.no_depth_test and weapon_name.fixed_size
-				and weapon_name.render_priority == 5, "pickup name is fixed-size and depth tested")
+		assert_true(icon != null and not icon.no_depth_test and not icon.fixed_size and icon.render_priority == 5,
+				"pickup icon is world-sized, depth tested, and below gate labels")
+		assert_true(weapon_name != null and not weapon_name.no_depth_test and not weapon_name.fixed_size
+				and weapon_name.render_priority == 5, "pickup name is world-sized, depth tested, and below gate labels")
 		assert_true(icon != null and icon.offset.y > 0.0, "pickup icon is offset above its name")
 		assert_true(weapon_name != null and absf(weapon_name.position.y - GateView.PICKUP_LABEL_Y) < 0.0001,
 				"weapon name sits cleanly above the beacon")
@@ -668,6 +670,28 @@ func test_gate_sparkles_are_capped_and_restartable() -> void:
 				"pool has exactly 48 quad slots")
 		assert_eq(sparkles.multimesh.visible_instance_count, GateView.MAX_GATE_BURSTS,
 				"repeated bursts never exceed the quad cap")
+		var material: StandardMaterial3D = sparkles.material_override as StandardMaterial3D
+		assert_true(material != null, "sparkles have a standard material")
+		if material != null:
+			assert_true(material.billboard_mode != BaseMaterial3D.BILLBOARD_PARTICLES,
+					"particle billboarding cannot override sparkle instance scales")
+			assert_eq(material.billboard_mode, BaseMaterial3D.BILLBOARD_DISABLED,
+					"sparkles keep their authored camera-facing quad transforms")
+			assert_true(material.albedo_texture != null, "sparkles have a soft star texture")
+			assert_true(material.transparency == BaseMaterial3D.TRANSPARENCY_ALPHA
+					and material.vertex_color_use_as_albedo and not material.no_depth_test
+					and material.cull_mode == BaseMaterial3D.CULL_DISABLED,
+					"sparkle material preserves alpha, vertex colour, and depth testing")
+			if material.albedo_texture != null:
+				assert_eq(material.albedo_texture.get_width(), GateView.GATE_SPARKLE_TEXTURE_SIZE,
+						"sparkle texture is 32 pixels wide")
+				assert_eq(material.albedo_texture.get_height(), GateView.GATE_SPARKLE_TEXTURE_SIZE,
+						"sparkle texture is 32 pixels tall")
+				var image: Image = material.albedo_texture.get_image()
+				assert_eq(image.get_pixel(0, 0).a, 0.0, "sparkle texture corners are transparent")
+				assert_true(image.get_pixel(15, 15).a > 0.8, "sparkle texture has a white core")
+				assert_true(GateView._sparkle_texture() == material.albedo_texture,
+						"sparkle texture is cached and reused")
 	view.on_restart()
 	if sparkles != null:
 		assert_eq(sparkles.multimesh.visible_instance_count, 0, "restart clears active sparkles")
