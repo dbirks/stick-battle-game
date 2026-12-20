@@ -2,7 +2,7 @@ extends Node3D
 ## Composes the authoritative BattleWorld, the shared InputController and the view3d parts
 ## (docs/contracts/battle.md "Scene API"). The view never writes game state.
 
-const PARTS: Array[String] = ["res://view3d/arena_view.gd", "res://view3d/crowd_view.gd", "res://view3d/gate_view.gd", "res://view3d/hud.gd"]
+const PARTS: Array[String] = ["res://view3d/arena_view.gd", "res://view3d/crowd_view.gd", "res://view3d/gate_view.gd", "res://view3d/hud.gd", "res://audio/battle_audio.gd"]
 ## Fixed fixtures selectable by `?scenario=` (web) or `--scenario=` (native).
 ## heavy (v2): 1000 allies under a sustained stream of 200-soldier groups, held at the
 ## alive-enemy cap, plus brutes and giants (ADR-0011 perf, ADR-0015 target).

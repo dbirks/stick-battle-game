@@ -25,6 +25,7 @@ const GATE_PIXEL_SIZE: float = 0.009
 const GATE_OUTLINE_SIZE: int = 18
 const BADGE_FONT_SIZE: int = 96
 const BADGE_PIXEL_SIZE: float = 0.00032
+const ENEMY_BADGE_PIXEL_SIZE: float = 0.00025
 const BADGE_OUTLINE_SIZE: int = 12
 const BADGE_OUTLINE_COLOR: Color = Color("#101522")
 const BADGE_BACKING_COLOR: Color = Color("#101522")
@@ -36,7 +37,13 @@ const BADGE_SCREEN_MARGIN: float = 120.0
 const BADGE_MIN_PROJECT_DEPTH: float = 14.0
 const BADGE_MAX_SCREEN_Y: float = 0.90
 const ALLY_BADGE_Y: float = 0.35
-const ENEMY_BADGE_Y: float = 3.0
+# The far gate labels share the badges' screen space. Ease the badge upward as
+# a group approaches that range, and give bosses extra crown clearance.
+const ENEMY_BADGE_Y: float = 3.3
+const ENEMY_BADGE_FAR_Y: float = 5.0
+const ENEMY_BADGE_FAR_Z: int = 18000
+const ENEMY_BADGE_FAR_FULL_Z: int = 26000
+const ENEMY_BADGE_BOSS_LIFT: float = 1.5
 const ENEMY_BADGE_MAX_Z: int = 40000
 const GATE_FLOAT_POOL_SIZE: int = 3
 const GATE_FLOAT_LIFE_FRAMES: int = 48
@@ -579,6 +586,10 @@ func _make_strip(strip: GateStrip) -> Node3D:
 		label.billboard = BaseMaterial3D.BILLBOARD_DISABLED
 		label.rotation_degrees = Vector3(-17.0, 0.0, 0.0)
 		label.no_depth_test = false
+		# Keep gate operations legible over pickup overlay labels; badges and
+		# floating feedback still render above this layer.
+		label.render_priority = 6
+		label.outline_render_priority = 5
 		label.position = Vector3(_panel_center_x(p), PANEL_HEIGHT * 0.52, PANEL_DEPTH)
 		node.add_child(label)
 		strip_labels.append(label)
@@ -595,7 +606,7 @@ func _sync_badges(s: BattleState) -> void:
 			_ally_badge = null
 	else:
 		if _ally_badge == null:
-			_ally_badge = _make_badge("AllyBadge", ALLY_COLOR)
+			_ally_badge = _make_badge("AllyBadge", ALLY_COLOR, BADGE_PIXEL_SIZE)
 		var ally_text: String = str(s.allies.size())
 		if _ally_badge.text != ally_text:
 			_ally_badge.text = ally_text
@@ -609,7 +620,7 @@ func _sync_badges(s: BattleState) -> void:
 		_live[g.id] = true
 		var badge: Label3D = _group_badges.get(g.id)
 		if badge == null:
-			badge = _make_badge("GroupBadge_%d" % g.id, ENEMY_COLOR)
+			badge = _make_badge("GroupBadge_%d" % g.id, ENEMY_COLOR, ENEMY_BADGE_PIXEL_SIZE)
 			_group_badges[g.id] = badge
 		var group_text: String = str(g.soldiers.size())
 		if badge.text != group_text:
@@ -626,12 +637,12 @@ func _sync_badges(s: BattleState) -> void:
 		_group_badges.erase(id)
 
 
-func _make_badge(badge_name: String, color: Color) -> Label3D:
+func _make_badge(badge_name: String, color: Color, pixel_size: float = BADGE_PIXEL_SIZE) -> Label3D:
 	var label: Label3D = Label3D.new()
 	label.name = badge_name
 	label.text = "0"
 	label.font_size = BADGE_FONT_SIZE
-	label.pixel_size = BADGE_PIXEL_SIZE
+	label.pixel_size = pixel_size
 	label.fixed_size = true
 	label.outline_size = BADGE_OUTLINE_SIZE
 	label.modulate = color
@@ -646,7 +657,7 @@ func _make_badge(badge_name: String, color: Color) -> Label3D:
 	var backing: Sprite3D = Sprite3D.new()
 	backing.name = "BadgeBacking"
 	backing.texture = _badge_texture()
-	backing.pixel_size = BADGE_PIXEL_SIZE
+	backing.pixel_size = pixel_size
 	backing.fixed_size = true
 	backing.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	backing.no_depth_test = true
@@ -659,7 +670,7 @@ func _make_badge(badge_name: String, color: Color) -> Label3D:
 	# A chess-pawn silhouette is a compact stick-figure glyph at phone size.
 	glyph.text = STICK_GLYPH
 	glyph.font_size = BADGE_FONT_SIZE
-	glyph.pixel_size = BADGE_PIXEL_SIZE
+	glyph.pixel_size = pixel_size
 	glyph.fixed_size = true
 	glyph.outline_size = BADGE_OUTLINE_SIZE
 	glyph.modulate = color
@@ -684,19 +695,24 @@ func _layout_badge(label: Label3D) -> void:
 		return
 	# These are reference-distance metres. fixed_size scales the geometry, while
 	# _fit_badge_to_camera scales the glyph's local offset with camera depth.
-	var unit: float = float(BADGE_FONT_SIZE) * BADGE_PIXEL_SIZE
+	# Use the badge's own metrics: enemy badges are compact without changing the
+	# ally badge, and the backing must scale with the same units as the text.
+	var pixel_size: float = label.pixel_size
+	backing.pixel_size = pixel_size
+	glyph.pixel_size = pixel_size
+	var unit: float = float(label.font_size) * pixel_size
 	var count_width: float = float(label.text.length()) * unit * 0.56
 	var glyph_width: float = unit * 0.62
 	var gap: float = unit * 0.12
 	var padding: float = unit * 0.18
 	var width: float = count_width + glyph_width + gap + 2.0 * padding
-	var height: float = unit * 1.35 + float(BADGE_OUTLINE_SIZE) * BADGE_PIXEL_SIZE
-	var texture_extent: float = float(BADGE_BACKING_TEXTURE_SIZE) * BADGE_PIXEL_SIZE
+	var height: float = unit * 1.35 + float(label.outline_size) * pixel_size
+	var texture_extent: float = float(BADGE_BACKING_TEXTURE_SIZE) * pixel_size
 	backing.scale = Vector3(width / texture_extent, height / texture_extent, 1.0)
 	# Centre the combined pawn-and-count content inside the rounded plate.
 	var count_center: float = (glyph_width + gap) * 0.5
 	var glyph_center: float = -(count_width + gap) * 0.5
-	label.offset = Vector2(count_center / BADGE_PIXEL_SIZE, 0.0)
+	label.offset = Vector2(count_center / pixel_size, 0.0)
 	label.set_meta("glyph_reference_x", glyph_center)
 	glyph.position.x = glyph_center
 
@@ -796,7 +812,12 @@ func _clamp_badge_to_view(at: Vector3) -> Vector3:
 
 
 static func _enemy_badge_position(g: EnemyGroup) -> Vector3:
-	return Vector3((float(g.x) - 5000.0) / 1000.0, ENEMY_BADGE_Y, -float(g.z) / 1000.0)
+	var far_t: float = clampf((float(g.z) - float(ENEMY_BADGE_FAR_Z)) /
+			float(ENEMY_BADGE_FAR_FULL_Z - ENEMY_BADGE_FAR_Z), 0.0, 1.0)
+	var badge_y: float = lerpf(ENEMY_BADGE_Y, ENEMY_BADGE_FAR_Y, far_t)
+	if g.kind == BattleRules.BOSS:
+		badge_y += ENEMY_BADGE_BOSS_LIFT
+	return Vector3((float(g.x) - 5000.0) / 1000.0, badge_y, -float(g.z) / 1000.0)
 
 
 func _sync_pickups(s: BattleState) -> void:

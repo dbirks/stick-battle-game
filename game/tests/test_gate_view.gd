@@ -41,6 +41,38 @@ func _active_floats(view: GateView) -> Array[Label3D]:
 	return result
 
 
+func _assert_badge_layout(badge: Label3D, pixel_size: float) -> void:
+	assert_true(absf(badge.pixel_size - pixel_size) < 0.0000001,
+			"badge uses its team's pixel size")
+	var backing: Sprite3D = badge.get_node_or_null("BadgeBacking") as Sprite3D
+	var glyph: Label3D = badge.get_node_or_null("BadgeGlyph") as Label3D
+	assert_true(backing != null and glyph != null, "badge has backing and glyph")
+	if backing == null or glyph == null:
+		return
+	assert_true(absf(backing.pixel_size - pixel_size) < 0.0000001,
+			"backing shares the badge pixel size")
+	assert_true(absf(glyph.pixel_size - pixel_size) < 0.0000001,
+			"glyph shares the badge pixel size")
+	var unit: float = float(badge.font_size) * pixel_size
+	var count_width: float = float(badge.text.length()) * unit * 0.56
+	var glyph_width: float = unit * 0.62
+	var gap: float = unit * 0.12
+	var padding: float = unit * 0.18
+	var width: float = count_width + glyph_width + gap + 2.0 * padding
+	var height: float = unit * 1.35 + float(badge.outline_size) * pixel_size
+	var texture_extent: float = float(GateView.BADGE_BACKING_TEXTURE_SIZE) * pixel_size
+	assert_true(absf(backing.scale.x - width / texture_extent) < 0.0001,
+			"backing width keeps pawn and count inside the plate")
+	assert_true(absf(backing.scale.y - height / texture_extent) < 0.0001,
+			"backing height keeps pawn and count inside the plate")
+	var count_center: float = (glyph_width + gap) * 0.5
+	var glyph_center: float = -(count_width + gap) * 0.5
+	assert_true(absf(badge.offset.x - count_center / pixel_size) < 0.0001,
+			"count is centred to the right of the glyph")
+	assert_true(absf(float(badge.get_meta("glyph_reference_x")) - glyph_center) < 0.0001,
+			"glyph reference keeps the combined content centred")
+
+
 func test_badges_match_state_and_have_dark_backings() -> void:
 	var world: BattleWorld = _make_world()
 	var view: GateView = _make_view(world)
@@ -55,6 +87,7 @@ func test_badges_match_state_and_have_dark_backings() -> void:
 		assert_true(ally.outline_size > 0 and ally.outline_modulate == GateView.BADGE_OUTLINE_COLOR,
 				"ally badge has a dark outline for contrast over blue soldiers")
 		assert_true(ally.fixed_size, "ally badge keeps a constant screen size")
+		_assert_badge_layout(ally, GateView.BADGE_PIXEL_SIZE)
 		var ally_backing: Sprite3D = ally.get_node_or_null("BadgeBacking") as Sprite3D
 		assert_true(ally_backing != null and ally_backing.visible, "ally badge has a visible backing")
 		if ally_backing != null:
@@ -79,6 +112,8 @@ func test_badges_match_state_and_have_dark_backings() -> void:
 		assert_eq(enemy.modulate, GateView.ENEMY_COLOR, "enemy badge is team coloured")
 		assert_true(enemy.no_depth_test, "enemy badge draws over strip panels")
 		assert_true(enemy.fixed_size, "enemy badge has a constant screen size")
+		assert_true(enemy.pixel_size < ally.pixel_size, "enemy badge is more compact than ally badge")
+		_assert_badge_layout(enemy, GateView.ENEMY_BADGE_PIXEL_SIZE)
 		var enemy_backing: Sprite3D = enemy.get_node_or_null("BadgeBacking") as Sprite3D
 		assert_true(enemy_backing != null and enemy_backing.visible, "enemy badge has a visible backing")
 		if enemy_backing != null:
@@ -93,6 +128,54 @@ func test_badges_match_state_and_have_dark_backings() -> void:
 	assert_true(view.find_child("CountPlate", true, false) == null, "no old count plate is created")
 	assert_eq(world.state_hash(), before, "refresh does not mutate simulation state")
 	view.free()
+
+
+func test_badge_glyph_follows_camera_depth() -> void:
+	var world: BattleWorld = _make_world()
+	var tree: SceneTree = Engine.get_main_loop() as SceneTree
+	var camera: Camera3D = Camera3D.new()
+	tree.root.add_child(camera)
+	camera.position = Vector3(0.0, 12.5, 22.0)
+	camera.rotation_degrees = Vector3(-15.0, 0.0, 0.0)
+	camera.current = true
+	var view: GateView = _make_view(world)
+	view.refresh([])
+	var group: EnemyGroup = world.state.groups[0]
+	var badge: Label3D = view.get_node_or_null("GroupBadge_%d" % group.id) as Label3D
+	assert_true(badge != null, "camera fixture has an enemy badge")
+	if badge != null:
+		var glyph: Label3D = badge.get_node_or_null("BadgeGlyph") as Label3D
+		assert_true(glyph != null, "camera fixture has a badge glyph")
+		if glyph != null:
+			var reference_x: float = float(badge.get_meta("glyph_reference_x"))
+			var depth: float = (badge.global_position - camera.global_position).dot(
+					-camera.global_transform.basis.z)
+			assert_true(absf(glyph.position.x - reference_x * depth) < 0.0001,
+					"glyph offset follows camera depth")
+			camera.position.z += 5.0
+			view.refresh([])
+			depth = (badge.global_position - camera.global_position).dot(
+					-camera.global_transform.basis.z)
+			assert_true(absf(glyph.position.x - reference_x * depth) < 0.0001,
+					"glyph stays centred after camera moves")
+	view.free()
+	camera.free()
+
+
+func test_enemy_badge_height_clears_far_gate_and_boss_crown() -> void:
+	var group: EnemyGroup = EnemyGroup.new(1, 5000, 18000, 100, 0)
+	var near_y: float = GateView._enemy_badge_position(group).y
+	group.z = 26000
+	var far_y: float = GateView._enemy_badge_position(group).y
+	assert_true(far_y > near_y, "far badge eases above the gate-label screen band")
+	group.z = 24000
+	group.kind = BattleRules.BOSS
+	var boss_y: float = GateView._enemy_badge_position(group).y
+	assert_true(boss_y > far_y, "boss badge has additional crown clearance")
+	group.z = BattleRules.CONTACT_Z
+	var engaged_boss_y: float = GateView._enemy_badge_position(group).y
+	assert_true(engaged_boss_y > GateView.ENEMY_BADGE_Y + 1.0,
+			"engaged boss badge stays above its crown")
 
 
 func test_enemy_badges_only_show_near_groups() -> void:

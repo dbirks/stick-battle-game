@@ -47,13 +47,16 @@ static func solid_material(color: Color) -> StandardMaterial3D:
 
 
 static func terrain_height(x: float) -> float:
-	var distance: float = maxf(absf(x) - 5.0, 0.0)
-	return -0.12 - 0.16 * distance - 0.003 * distance * distance
+	# The road bed stays just below the road; only the outer valley rises.
+	var distance: float = absf(x)
+	var foothill: float = smoothstep(18.0, 90.0, distance)
+	var roll: float = 0.42 * sin((distance - 18.0) * 0.17) + 0.18 * sin(distance * 0.41)
+	return -0.12 + foothill * (3.6 + roll)
 
 
 static func terrain_mesh() -> ArrayMesh:
-	var xs: PackedFloat32Array = PackedFloat32Array([-45.0, -28.0, -18.0, -12.0, -8.0, -5.0, 5.0, 8.0, 12.0, 18.0, 28.0, 45.0])
-	var zs: PackedFloat32Array = PackedFloat32Array([35.0, 15.0, -5.0, -25.0, -45.0, -65.0, -85.0, -105.0, -125.0, -145.0, -165.0, -185.0])
+	var xs: PackedFloat32Array = PackedFloat32Array([-90.0, -78.0, -64.0, -50.0, -38.0, -28.0, -18.0, -12.0, -8.0, -5.2, 5.2, 8.0, 12.0, 18.0, 28.0, 38.0, 50.0, 64.0, 78.0, 90.0])
+	var zs: PackedFloat32Array = PackedFloat32Array([35.0, 15.0, -5.0, -25.0, -45.0, -65.0, -85.0, -105.0, -125.0, -145.0, -165.0, -185.0, -205.0, -225.0, -235.0])
 	var st: SurfaceTool = SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	for row: int in range(zs.size() - 1):
@@ -70,8 +73,8 @@ static func terrain_mesh() -> ArrayMesh:
 static func ridge_mesh() -> ArrayMesh:
 	var st: SurfaceTool = SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	# An open U-shaped ridge wraps the far valley; the near center stays open
-	# so the road can vanish into the horizon instead of hitting a wall.
+	# The ridge wraps the far valley, with a low central pass for the road.
+	# Its feet follow the terrain so no sky-colored strip can show underneath.
 	var segments: int = 28
 	var previous_base: Vector3 = Vector3.ZERO
 	var previous_peak: Vector3 = Vector3.ZERO
@@ -80,8 +83,11 @@ static func ridge_mesh() -> ArrayMesh:
 		var x: float = cos(angle) * 78.0
 		var z: float = -187.5 + sin(angle) * 17.5
 		var height: float = 7.0 + 6.0 * (0.5 + 0.5 * sin(float(i) * 1.37)) + 3.0 * (0.5 + 0.5 * cos(float(i) * 0.61))
-		var base: Vector3 = Vector3(x, -5.0, z)
-		var peak: Vector3 = Vector3(x, height, z)
+		var base_y: float = terrain_height(x) - 4.0
+		var pass_mask: float = smoothstep(9.0, 30.0, absf(x))
+		var peak_y: float = lerpf(terrain_height(x) - 1.0, height, pass_mask)
+		var base: Vector3 = Vector3(x, base_y, z)
+		var peak: Vector3 = Vector3(x, peak_y, z)
 		if i > 0:
 			var tint: float = 0.5 + 0.5 * sin(float(i) * 0.43)
 			var color: Color = Color("#7385b5").lerp(Color("#c18e96"), tint * 0.55)
@@ -89,10 +95,10 @@ static func ridge_mesh() -> ArrayMesh:
 		previous_base = base
 		previous_peak = peak
 	for side: float in [-1.0, 1.0]:
-		var end_base: Vector3 = Vector3(side * 78.0, -5.0, -187.5)
-		var end_peak: Vector3 = Vector3(side * 78.0, 10.0, -187.5)
-		var near_base: Vector3 = Vector3(side * 78.0, -5.0, -170.0)
-		var near_peak: Vector3 = Vector3(side * 78.0, 6.0, -170.0)
+		var end_base: Vector3 = Vector3(side * 78.0, terrain_height(side * 78.0) - 4.0, -187.5)
+		var end_peak: Vector3 = Vector3(side * 78.0, 13.0, -187.5)
+		var near_base: Vector3 = Vector3(side * 78.0, terrain_height(side * 78.0) - 4.0, -170.0)
+		var near_peak: Vector3 = Vector3(side * 78.0, 10.0, -170.0)
 		_ridge_segment(st, end_base, end_peak, near_base, near_peak, Color("#9a88ad"))
 	return st.commit()
 

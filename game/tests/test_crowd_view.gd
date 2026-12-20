@@ -1,7 +1,6 @@
 extends GdTest
 ## CrowdView consumes BattleWorld snapshots without changing them, and draws
-## the v2 additions: per-kind enemy scale/tint, big-enemy health bars,
-## damage-coloured tracers and capped impact sparks.
+## v3 character meshes, grounded shadows, weapon effects and kinetic deaths.
 
 
 func test_crowd_counts_and_mapping() -> void:
@@ -152,40 +151,34 @@ func test_health_bars_scale_and_count() -> void:
 	view.free()
 
 
-## `hit` events spawn impact sparks at the target's cached position; the pool
-## never exceeds MAX_SPARKS and drops the oldest when full.
+## `hit` events spawn 2-3 directional streaks at cached target positions; the
+## pool never exceeds MAX_SPARKS and drops the oldest when full.
 func test_spark_pool_cap_and_position() -> void:
 	var world := BattleWorld.new()
 	world.reset(23, {"allies": 120})
 	var view := CrowdView.new()
 	view.bind(world)
-	var events: Array[Dictionary] = []
-	view.refresh(events) # caches this frame's soldiers for hit resolution
 	var ids: PackedInt32Array = world.state.allies.id
-	events = []
+	var events: Array[Dictionary] = []
 	for i: int in 120:
 		events.append({"type": "hit", "target": ids[i]})
 	view.refresh(events)
-	assert_eq(view.spark_effects.size(), CrowdView.MAX_SPARKS, "spark pool capped at 96")
+	assert_eq(view.spark_effects.size(), CrowdView.MAX_SPARKS, "spark pool capped at 128")
 	assert_eq(view.spark_mm.visible_instance_count, CrowdView.MAX_SPARKS, "spark MultiMesh count")
 	assert_eq(view.spark_mm.buffer.size(), CrowdView.MAX_SPARKS * CrowdView.QUAD_FLOATS,
-			"16 floats per spark")
-	# The oldest 24 hits were dropped; the first spark sits on ids[24]'s position.
-	var first_position: Vector3 = view.spark_effects[0]["position"]
-	var expected := Vector3(
-		float(world.state.allies.x[24] - BattleRules.START_X) / 1000.0,
-		CrowdView.SPARK_HEIGHT,
-		-float(world.state.allies.z[24]) / 1000.0)
-	assert_true(first_position.is_equal_approx(expected), "spark at the target position")
-	# Unknown targets spawn nothing.
-	events = [{"type": "hit", "target": 999999}]
-	view.refresh(events)
-	assert_eq(view.spark_effects.size(), CrowdView.MAX_SPARKS, "unknown target spawns no spark")
+			"16 floats per spark streak")
+	assert_true(view.spark_effects[0].has("basis"), "each spark is a directional streak")
+	assert_true(view.spark_effects[0]["position"] != view.spark_effects[1]["position"],
+			"streaks have deterministic directional offsets")
+	# Unknown targets do not create a new burst.
+	var before: int = view.spark_effects.size()
+	view.refresh([{"type": "hit", "target": 999999}])
+	assert_eq(view.spark_effects.size(), before, "unknown target spawns no spark")
 	view.free()
 
 
-## Tracers are coloured by the Shots dmg column: dmg 10 yellow-white at unit
-## scale, dmg >= 40 orange and BULLET_HEAVY_SCALE times bigger.
+## Light tracers use the active weapon's shape/color; dmg >= 40 always selects
+## the larger orange heavy round.
 func test_bullet_color_and_size_by_damage() -> void:
 	var world := BattleWorld.new()
 	world.reset(29, {"allies": 10})
@@ -284,7 +277,7 @@ func test_refresh_buffers_match_reference() -> void:
 			"health buffer float-exact")
 	assert_eq(view.bullet_mm.buffer, _reference_bullet_buffer(world.state.bullets),
 			"bullet buffer float-exact")
-	assert_eq(view.death_mm.buffer, _reference_death_buffer(kill_events, world, 1),
+	assert_eq(view.death_mm.buffer, _reference_death_buffer(kill_events, world, 0),
 			"death buffer float-exact")
 	assert_eq(view.death_effects.size(), 3, "unknown-id kill spawns no death")
 	# Frame 3: counts shrink (remove_dead-style) and flashes/deaths age once more.
@@ -309,7 +302,7 @@ func test_refresh_buffers_match_reference() -> void:
 			"health buffer float-exact after shrink")
 	assert_eq(view.bullet_mm.buffer, _reference_bullet_buffer(world.state.bullets),
 			"bullet buffer float-exact after shrink")
-	assert_eq(view.death_mm.buffer, _reference_death_buffer(kill_events, world, 2),
+	assert_eq(view.death_mm.buffer, _reference_death_buffer(kill_events, world, 1),
 			"death buffer float-exact after shrink")
 	view.free()
 
@@ -368,7 +361,7 @@ func _reference_soldier_buffer(armies: Array, team: int, flashes: Dictionary) ->
 				float((id * 37) % 100) / 100.0,
 				1.0 if foes[i] >= 0 else 0.0,
 				float(int(flashes.get(id, 0))) / float(CrowdView.HIT_FLASH_FRAMES),
-				0.0,
+				float(kind) / 3.0 if team == BattleRules.ENEMY else 0.0,
 			]))
 	return buffer
 
@@ -428,11 +421,8 @@ func _reference_bullet_buffer(bullets: Shots) -> PackedFloat32Array:
 	return buffer
 
 
-## Old _write_deaths over the old _positions cache. The world does not move
-## between refreshes, so the cache holds each killed soldier's current x/z.
-## Deaths spawned on an earlier frame age once per later refresh; views built
-## outside the SceneTree get delta 0.0, so CrowdView falls back to exactly
-## 1/60 per frame. `age_frames` is how many refreshes the deaths have lived.
+## Independent reference for the ballistic death arc. Views outside the SceneTree
+## use the same 1/60 fallback delta as CrowdView; age_frames counts later refreshes.
 func _reference_death_buffer(kills: Array[Dictionary], world: BattleWorld, age_frames: int) -> PackedFloat32Array:
 	var buffer: PackedFloat32Array = PackedFloat32Array()
 	for event: Dictionary in kills:
@@ -441,14 +431,26 @@ func _reference_death_buffer(kills: Array[Dictionary], world: BattleWorld, age_f
 		if position.is_empty():
 			continue
 		var team: int = int(event.get("team", BattleRules.ALLY))
+		var kind: int = int(position["kind"])
 		var progress: float = clampf((float(age_frames) / 60.0) / CrowdView.DEATH_LIFETIME, 0.0, 1.0)
-		var yaw: float = 0.0 if team == BattleRules.ALLY else PI
-		var fall: Basis = Basis(Vector3.RIGHT, progress * PI * 0.5)
-		var basis: Basis = (Basis(Vector3.UP, yaw) * fall).scaled(
-			Vector3.ONE * CrowdView.FIGURE_SCALE * (1.0 - 0.15 * progress))
+		var side: float = -1.0 if id % 2 == 0 else 1.0
+		var kick: float = 0.45 + float((id * 13) % 7) * 0.08
+		var peak_h: float = 0.85 + float((id * 17) % 11) * 0.05
+		var direction: float = 1.0 if team == BattleRules.ALLY else -1.0
+		var drift: float = (0.35 + float((id * 7) % 5) * 0.1) * direction
+		var pitch_direction: float = 1.0 if id % 2 == 0 else -1.0
+		var pitch: float = (1.2 + float((id * 11) % 5) * 0.3) * pitch_direction
+		var roll: float = (0.9 + float((id * 19) % 5) * 0.25) * -pitch_direction
 		var origin: Vector3 = Vector3(
 			float(int(position["x"]) - BattleRules.START_X) / 1000.0, 0.0,
 			-float(int(position["z"])) / 1000.0)
+		origin.x += side * kick * progress
+		origin.z += drift * progress
+		origin.y += 4.0 * progress * (1.0 - progress) * peak_h
+		var yaw: float = 0.0 if team == BattleRules.ALLY else PI
+		var tumble: Basis = Basis.from_euler(Vector3(pitch * progress, yaw, roll * progress))
+		var size: float = CrowdView.FIGURE_SCALE * float(BattleRules.KIND_SIZE[kind]) * (1.0 - 0.18 * progress)
+		var basis: Basis = tumble.scaled(Vector3.ONE * size)
 		buffer.append_array(PackedFloat32Array([
 			basis.x.x, basis.y.x, basis.z.x, origin.x,
 			basis.x.y, basis.y.y, basis.z.y, origin.y,
@@ -458,7 +460,8 @@ func _reference_death_buffer(kills: Array[Dictionary], world: BattleWorld, age_f
 		color.a = 1.0 - progress
 		buffer.append_array(PackedFloat32Array([color.r, color.g, color.b, color.a]))
 		buffer.append_array(PackedFloat32Array([
-			float((id * 37) % 100) / 100.0, 0.0, 0.0, 0.0,
+			float((id * 37) % 100) / 100.0, 0.0, 0.0,
+			float(kind) / 3.0 if team == BattleRules.ENEMY else 0.0,
 		]))
 	return buffer
 
@@ -466,9 +469,212 @@ func _reference_death_buffer(kills: Array[Dictionary], world: BattleWorld, age_f
 func _reference_find(world: BattleWorld, id: int) -> Dictionary:
 	var ally_index: int = world.state.allies.index_of(id)
 	if ally_index >= 0:
-		return {"x": world.state.allies.x[ally_index], "z": world.state.allies.z[ally_index]}
+		return {"x": world.state.allies.x[ally_index], "z": world.state.allies.z[ally_index],
+				"kind": BattleRules.GRUNT}
 	for group: EnemyGroup in world.state.groups:
 		var index: int = group.soldiers.index_of(id)
 		if index >= 0:
-			return {"x": group.soldiers.x[index], "z": group.soldiers.z[index]}
+			return {"x": group.soldiers.x[index], "z": group.soldiers.z[index],
+					"kind": group.soldiers.kind[index]}
 	return {}
+
+
+func test_shadow_count_tracks_living_soldiers() -> void:
+	var world: BattleWorld = BattleWorld.new()
+	world.reset(31, {"allies": 6})
+	var view: CrowdView = CrowdView.new()
+	view.bind(world)
+	assert_eq(view.shadow_mm.visible_instance_count, 6, "one shadow per starting ally")
+	var group: EnemyGroup = EnemyGroup.new(world.state.new_id(), 5000, 8000, 0, 0, BattleRules.BOSS)
+	group.soldiers.add(world.state.new_id(), 5000, 8000, BattleRules.KIND_HP[BattleRules.BOSS], BattleRules.BOSS)
+	world.state.groups.append(group)
+	var before: String = world.state_hash()
+	view.refresh([])
+	assert_eq(view.shadow_mm.visible_instance_count, 7, "shadow count includes big enemies")
+	assert_eq(world.state_hash(), before, "shadow refresh is read-only")
+	var buffer: PackedFloat32Array = view.shadow_mm.buffer
+	assert_true(absf(buffer[7] - CrowdView.SHADOW_Y) < 0.0001, "shadow sits just above ground")
+	var boss_offset: int = 6 * CrowdView.QUAD_FLOATS
+	assert_true(absf(buffer[boss_offset] - CrowdView.SHADOW_WIDTH * 4.0) < 0.0001,
+			"boss shadow preserves KIND_SIZE")
+	assert_true(absf(buffer[boss_offset + 9] + CrowdView.SHADOW_DEPTH * 4.0) < 0.0001,
+			"shadow is a flat XZ oval")
+	view.free()
+
+
+func test_muzzle_recoil_and_expiry() -> void:
+	var world: BattleWorld = BattleWorld.new()
+	world.reset(37, {"allies": 4})
+	var view: CrowdView = CrowdView.new()
+	view.bind(world)
+	var owner: int = world.state.allies.id[0]
+	world.state.weapon = BattleRules.RAPID
+	var events: Array[Dictionary] = [{"type": "shot", "id": world.state.new_id(), "owner": owner}]
+	view.refresh(events)
+	assert_eq(view.muzzle_mm.visible_instance_count, 1, "shot spawns one muzzle flash")
+	assert_eq(view.muzzle_effects[0]["weapon"], BattleRules.RAPID, "muzzle uses active weapon")
+	var buffer: PackedFloat32Array = view.ally_mm.buffer
+	assert_true(absf(buffer[17] + 1.0) < 0.0001, "shot starts full recoil")
+	buffer = view.muzzle_mm.buffer
+	assert_true(absf(buffer[12] - CrowdView.MUZZLE_RAPID_COLOR.r) < 0.0001, "rapid muzzle color")
+	assert_true(absf(buffer[7] - CrowdView.MUZZLE_HEIGHT) < 0.0001, "muzzle barrel height")
+	var expected_z: float = -float(world.state.allies.z[0]) / 1000.0 - CrowdView.MUZZLE_FORWARD
+	assert_true(absf(buffer[11] - expected_z) < 0.0001, "muzzle barrel forward offset")
+	view.refresh([])
+	view.refresh([])
+	assert_eq(view.muzzle_mm.visible_instance_count, 1, "muzzle lasts three refreshes")
+	view.refresh([])
+	assert_eq(view.muzzle_mm.visible_instance_count, 0, "muzzle expires")
+	for i: int in 3:
+		view.refresh([])
+	buffer = view.ally_mm.buffer
+	assert_true(absf(buffer[17]) < 0.0001, "recoil expires after RECOIL_FRAMES")
+	view.free()
+
+
+func test_gate_loss_spawns_tumble_death() -> void:
+	var world: BattleWorld = BattleWorld.new()
+	world.reset(41, {"allies": 5})
+	var view: CrowdView = CrowdView.new()
+	view.bind(world)
+	var id: int = world.state.allies.id[2]
+	view.refresh([{"type": "gate_loss", "id": id, "team": BattleRules.ALLY}])
+	assert_eq(view.death_effects.size(), 1, "gate loss spawns a death tumble")
+	assert_true(bool(view.death_effects[0]["gate_loss"]), "gate loss uses upward-pop variant")
+	assert_eq(view.death_mm.visible_instance_count, 1, "gate loss death is rendered")
+	view.refresh([])
+	var buffer: PackedFloat32Array = view.death_mm.buffer
+	assert_true(buffer[7] > 0.0, "gate loss death pops upward")
+	assert_true(buffer[15] < 1.0, "death fades while tumbling")
+	view.free()
+
+
+func test_boss_death_preserves_kind_size() -> void:
+	var world: BattleWorld = BattleWorld.new()
+	world.reset(43, {"allies": 5})
+	var view: CrowdView = CrowdView.new()
+	view.bind(world)
+	var group: EnemyGroup = EnemyGroup.new(world.state.new_id(), 5000, 8000, 0, 0, BattleRules.BOSS)
+	var boss_id: int = world.state.new_id()
+	group.soldiers.add(boss_id, 5000, 8000, BattleRules.KIND_HP[BattleRules.BOSS], BattleRules.BOSS)
+	world.state.groups.append(group)
+	view.refresh([])
+	view.refresh([{"type": "kill", "id": boss_id, "team": BattleRules.ENEMY}])
+	assert_eq(view.death_effects.size(), 1, "boss kill spawns one death")
+	assert_eq(view.death_effects[0]["kind"], BattleRules.BOSS, "death retains boss kind")
+	var buffer: PackedFloat32Array = view.death_mm.buffer
+	var scale: float = CrowdView.FIGURE_SCALE * float(BattleRules.KIND_SIZE[BattleRules.BOSS])
+	assert_true(absf(absf(buffer[0]) - scale) < 0.0001, "boss death x scale")
+	assert_true(absf(absf(buffer[5]) - scale) < 0.0001, "boss death y scale")
+	assert_true(absf(absf(buffer[10]) - scale) < 0.0001, "boss death z scale")
+	assert_true(absf(buffer[19] - 1.0) < 0.0001, "boss death armor tier")
+	view.free()
+
+
+func test_squad_lean_clamps_and_restarts() -> void:
+	var world: BattleWorld = BattleWorld.new()
+	world.reset(47, {"allies": 5, "squad_x": 0})
+	var view: CrowdView = CrowdView.new()
+	view.bind(world)
+	var material: ShaderMaterial = view.ally_instance.material_override as ShaderMaterial
+	assert_eq(float(material.get_shader_parameter("squad_lean")), 0.0, "lean starts at zero")
+	for i: int in 10:
+		world.state.squad_x = mini(10000, world.state.squad_x + 1000)
+		view.refresh([])
+	var lean: float = float(material.get_shader_parameter("squad_lean"))
+	assert_true(lean > 0.3 and lean <= 0.35, "positive lean is smoothed and clamped")
+	for i: int in 10:
+		world.state.squad_x = maxi(0, world.state.squad_x - 1000)
+		view.refresh([])
+	lean = float(material.get_shader_parameter("squad_lean"))
+	assert_true(lean < -0.3 and lean >= -0.35, "negative lean is smoothed and clamped")
+	view.on_restart()
+	assert_eq(float(material.get_shader_parameter("squad_lean")), 0.0, "restart clears lean")
+	view.free()
+
+
+func test_spawn_pop_in_and_enemy_armor_custom_data() -> void:
+	var world: BattleWorld = BattleWorld.new()
+	world.reset(53, {"allies": 2})
+	var view: CrowdView = CrowdView.new()
+	view.bind(world)
+	var buffer: PackedFloat32Array = view.ally_mm.buffer
+	assert_true(absf(buffer[19]) < 0.0001, "starting squad does not pop on bind")
+	var new_id: int = world.state.new_id()
+	world.state.allies.add(new_id, 5000, 0, BattleRules.ALLY_HP)
+	view.refresh([])
+	buffer = view.ally_mm.buffer
+	assert_true(absf(buffer[2 * CrowdView.SOLDIER_FLOATS + 19] - 1.0) < 0.0001,
+			"new ally starts at full pop progress")
+	view.refresh([])
+	buffer = view.ally_mm.buffer
+	assert_true(buffer[2 * CrowdView.SOLDIER_FLOATS + 19] < 1.0, "pop progress decays")
+	var group: EnemyGroup = EnemyGroup.new(world.state.new_id(), 5000, 8000, 0, 0, BattleRules.GIANT)
+	group.soldiers.add(world.state.new_id(), 5000, 8000, BattleRules.KIND_HP[BattleRules.GIANT], BattleRules.GIANT)
+	world.state.groups.append(group)
+	view.refresh([])
+	buffer = view.enemy_mm.buffer
+	assert_true(absf(buffer[19] - 2.0 / 3.0) < 0.0001, "enemy custom w is armor tier")
+	view.free()
+
+
+func test_weapon_distinct_tracers() -> void:
+	var world: BattleWorld = BattleWorld.new()
+	world.reset(59, {"allies": 3})
+	var view: CrowdView = CrowdView.new()
+	view.bind(world)
+	var owner: int = world.state.allies.id[0]
+	world.state.bullets.add(world.state.new_id(), 5000, 1000, owner, 10)
+	var weapons: Array[int] = [BattleRules.RIFLE, BattleRules.RAPID, BattleRules.SPREAD]
+	var colors: Array[Color] = [CrowdView.BULLET_COLOR, CrowdView.BULLET_RAPID_COLOR, CrowdView.BULLET_SPREAD_COLOR]
+	var widths: Array[float] = [1.0, 0.45, 1.25]
+	for i: int in 3:
+		world.state.weapon = weapons[i]
+		view.refresh([])
+		var buffer: PackedFloat32Array = view.bullet_mm.buffer
+		assert_true(absf(buffer[12] - colors[i].r) < 0.0001, "weapon tracer color %d" % i)
+		assert_true(absf(buffer[14] - colors[i].b) < 0.0001, "weapon tracer blue %d" % i)
+		assert_true(absf(buffer[0] - widths[i]) < 0.0001, "weapon tracer shape %d" % i)
+	world.state.bullets = Shots.new()
+	world.state.weapon = BattleRules.HEAVY
+	world.state.bullets.add(world.state.new_id(), 5000, 1000, owner, 40)
+	view.refresh([])
+	var heavy_buffer: PackedFloat32Array = view.bullet_mm.buffer
+	assert_true(absf(heavy_buffer[12] - CrowdView.BULLET_HEAVY_COLOR.r) < 0.0001, "heavy tracer color")
+	assert_true(absf(heavy_buffer[0] - CrowdView.BULLET_HEAVY_SCALE) < 0.0001, "heavy tracer scale")
+	view.free()
+
+
+func test_big_enemy_hit_squash() -> void:
+	var world: BattleWorld = BattleWorld.new()
+	world.reset(61, {"allies": 5})
+	var group: EnemyGroup = EnemyGroup.new(world.state.new_id(), 5000, 8000, 0, 0, BattleRules.BOSS)
+	var boss_id: int = world.state.new_id()
+	group.soldiers.add(boss_id, 5000, 8000, BattleRules.KIND_HP[BattleRules.BOSS], BattleRules.BOSS)
+	world.state.groups.append(group)
+	var view: CrowdView = CrowdView.new()
+	view.bind(world)
+	view.refresh([{"type": "hit", "target": boss_id}])
+	var buffer: PackedFloat32Array = view.enemy_mm.buffer
+	var scale: float = CrowdView.FIGURE_SCALE * float(BattleRules.KIND_SIZE[BattleRules.BOSS])
+	assert_true(absf(buffer[0] + scale * 1.10) < 0.0001, "hit widens boss X")
+	assert_true(absf(buffer[5] - scale * 0.94) < 0.0001, "hit compresses boss Y")
+	assert_true(absf(buffer[10] + scale * 1.10) < 0.0001, "hit widens boss Z")
+	view.free()
+
+
+func test_marching_dust_emits_and_is_capped() -> void:
+	var world: BattleWorld = BattleWorld.new()
+	world.reset(67, {"allies": 5})
+	var group: EnemyGroup = EnemyGroup.new(world.state.new_id(), 5000, 8000, 0, 0, BattleRules.GIANT)
+	group.soldiers.add(world.state.new_id(), 5000, 8000, BattleRules.KIND_HP[BattleRules.GIANT], BattleRules.GIANT)
+	world.state.groups.append(group)
+	var view: CrowdView = CrowdView.new()
+	view.bind(world)
+	for i: int in 8:
+		view.refresh([])
+	assert_true(view.dust_mm.visible_instance_count > 0, "marching and giant dust emit")
+	assert_true(view.dust_mm.visible_instance_count <= CrowdView.MAX_DUST, "dust pool is capped")
+	var buffer: PackedFloat32Array = view.dust_mm.buffer
+	assert_true(buffer[15] <= CrowdView.DUST_ALPHA, "dust starts subtle")
+	view.free()

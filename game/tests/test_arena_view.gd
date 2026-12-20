@@ -43,6 +43,43 @@ func test_portrait_framing_and_current_camera() -> void:
 	viewport.queue_free()
 
 
+func test_terrain_foothills_and_endless_road() -> void:
+	for x: float in [-5.2, -5.0, 0.0, 5.0, 5.2, 12.0, 18.0]:
+		assert_true(absf(ArenaGeometry.terrain_height(x) + 0.12) < 0.0001,
+				"road bed remains flat at x=%.1f" % x)
+	assert_true(ArenaGeometry.terrain_height(78.0) > 0.0, "outer foothills rise above the old sunken edge")
+	assert_true(ArenaGeometry.terrain_height(90.0) > 1.0, "wide terrain supports the mountain feet")
+	var mesh: ArrayMesh = ArenaGeometry.terrain_mesh()
+	var arrays: Array = mesh.surface_get_arrays(0)
+	var vertices: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+	var min_x: float = 90.0
+	var max_x: float = -90.0
+	var min_z: float = 35.0
+	var max_z: float = -235.0
+	var road_flat: bool = true
+	for vertex: Vector3 in vertices:
+		min_x = minf(min_x, vertex.x)
+		max_x = maxf(max_x, vertex.x)
+		min_z = minf(min_z, vertex.z)
+		max_z = maxf(max_z, vertex.z)
+		if absf(vertex.x) <= 5.2:
+			road_flat = road_flat and absf(vertex.y + 0.12) < 0.0001
+	assert_true(is_equal_approx(min_x, -90.0) and is_equal_approx(max_x, 90.0), "terrain spans the wide valley")
+	assert_true(is_equal_approx(min_z, -235.0) and is_equal_approx(max_z, 35.0), "terrain reaches the distant pass")
+	assert_true(road_flat, "mesh road bed stays below the road")
+	var fixture: Dictionary = _make_view()
+	var arena: ArenaView = fixture["arena"] as ArenaView
+	var viewport: SubViewport = fixture["viewport"] as SubViewport
+	var track: MeshInstance3D = arena.get_node("Track") as MeshInstance3D
+	var plane: PlaneMesh = track.mesh as PlaneMesh
+	assert_true(track.position.z - plane.size.y * 0.5 <= -235.0, "road reaches the distant pass")
+	var world_environment: WorldEnvironment = arena.get_node("BattleEnvironment") as WorldEnvironment
+	assert_true(world_environment.environment.fog_depth_begin > 90.0, "near enemies remain outside distance fog")
+	assert_true(world_environment.environment.fog_mode == Environment.FOG_MODE_DEPTH, "distant road uses depth fog")
+	assert_true(is_equal_approx(world_environment.environment.fog_density, 1.0), "depth fog has a visible strength")
+	viewport.queue_free()
+
+
 func test_follow_and_engage_shake_are_bounded() -> void:
 	var fixture: Dictionary = _make_view()
 	var viewport: SubViewport = fixture["viewport"] as SubViewport

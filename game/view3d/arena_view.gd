@@ -10,8 +10,8 @@ const FOV_MIN: float = 52.0
 const FOV_MAX: float = 60.0
 const FOV_PUNCH: float = 1.6
 const TRACK_WIDTH: float = 10.0
-const TRACK_LENGTH: float = 220.0
-const TRACK_CENTER_Z: float = -75.0
+const TRACK_LENGTH: float = 270.0
+const TRACK_CENTER_Z: float = -100.0
 const FOLLOW_AMOUNT: float = 0.30
 const SHAKE_LIMIT: float = 0.10
 
@@ -216,14 +216,16 @@ func _build_environment() -> void:
 	_environment.ambient_light_source = Environment.AMBIENT_SOURCE_SKY
 	_environment.ambient_light_energy = 0.65
 	_environment.fog_enabled = true
+	_environment.fog_mode = Environment.FOG_MODE_DEPTH
 	# Keep the fog beyond the 60 m enemy visibility line.
 	_environment.fog_light_color = Color("#cfeaff")
 	_environment.fog_light_energy = 0.8
-	_environment.fog_density = 0.0025
-	_environment.fog_aerial_perspective = 0.15
-	_environment.fog_sky_affect = 0.2
-	_environment.fog_depth_begin = 100.0
-	_environment.fog_depth_end = 260.0
+	# Depth fog uses density as its strength multiplier; keep it at full strength.
+	_environment.fog_density = 1.0
+	_environment.fog_aerial_perspective = 0.25
+	_environment.fog_sky_affect = 0.3
+	_environment.fog_depth_begin = 125.0
+	_environment.fog_depth_end = 265.0
 	world_environment.environment = _environment
 	add_child(world_environment)
 	_sun = DirectionalLight3D.new()
@@ -271,7 +273,7 @@ func _build_camera() -> void:
 	_camera.fov = CAMERA_FOV
 	_camera.keep_aspect = Camera3D.KEEP_HEIGHT
 	_camera.near = 0.1
-	_camera.far = 240.0
+	_camera.far = 320.0
 	_camera.rotation_degrees = Vector3(CAMERA_PITCH, 0.0, 0.0)
 	add_child(_camera)
 	_update_camera()
