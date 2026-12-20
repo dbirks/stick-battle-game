@@ -3,7 +3,7 @@ UV ?= uv
 PY = $(UV) run --project harness python -m
 SEEDS ?= 1-20
 
-.PHONY: setup import test-gd test-py test scenarios replay-check export-web test-web perf-web policies check
+.PHONY: setup import test-gd test-py test scenarios replay-check export-web test-web perf-web policies battle-policies check
 setup:                ## pinned Godot 4.7.2 + web templates (ADR-0004), harness venv
 	./tools/install-godot.sh
 	$(UV) sync --project harness
@@ -14,11 +14,15 @@ test-gd: import       ## GDScript unit tests (ADR-0005)
 test-py:              ## harness unit + real-Godot integration tests
 	$(UV) run --project harness pytest -q harness/tests
 test: test-gd test-py
-scenarios:            ## M0 scenario fixtures, twice each, identical hashes required
+scenarios:            ## POC and battle scenario fixtures, twice each, identical hashes required
 	$(PY) harness.scenario examples/scenarios/poc_*.json --repeat 2 --out artifacts/scenarios/latest
+	$(PY) harness.battle_scenario examples/scenarios/battle_*.json --repeat 2 --out artifacts/scenarios/battle
 replay-check:         ## record a scripted run and replay it
 	$(PY) harness.runner --policy scripted --seeds 1-3 --out artifacts/runs/replay-check
 	$(PY) harness.replay artifacts/runs/replay-check/trace.jsonl
+	rm -rf artifacts/runs/battle-replay-check
+	$(PY) harness.battle_runner --policy scripted --seeds 1-3 --max-ticks 3000 --out artifacts/runs/battle-replay-check
+	$(PY) harness.battle_replay artifacts/runs/battle-replay-check
 export-web: import    ## single-threaded release export (dev/ and tests/ excluded)
 	mkdir -p artifacts/web
 	$(GODOT) --headless --path game --export-release Web ../artifacts/web/index.html
@@ -26,6 +30,8 @@ test-web: export-web  ## mobile Chromium touch smoke (WebKit when host libs exis
 	$(UV) run --project harness pytest -q -rs harness/web/test_web_smoke.py
 perf-web: export-web  ## heavy scenario FPS in mobile Chromium on the host GPU (ADR-0011); not part of check
 	$(UV) run --project harness python -m harness.web.perf
+battle-policies:      ## 3D battle: random, random-gate, scripted, decision gate-chooser (ADR-0012)
+	for p in random random-gate scripted decision; do $(PY) harness.battle_runner --policy $$p --seeds $(SEEDS) --out artifacts/runs/battle-$$p || exit 1; done
 policies:             ## random vs scripted vs decision (needs LLMC_API_KEY for the model; falls back without)
 	$(PY) harness.runner --policy random --seeds $(SEEDS) --out artifacts/runs/random
 	$(PY) harness.runner --policy scripted --seeds $(SEEDS) --out artifacts/runs/scripted
