@@ -22,4 +22,5 @@ Record choices such as engine/version/renderer, deterministic simulation and tic
 - [0006 – Loopback JSON-lines harness bridge](0006-harness-protocol-tcp-loopback.md) — Accepted; independently reviewed.
 - [0007 – Decision policy over System One](0007-decision-policy-systemone.md) — Accepted; measured.
 - [0008 – Web build as a static nginx image on GHCR](0008-container-image-ghcr.md) — Accepted; deployed on home-k8s.
+- [0009 – 3D presentation over a ground-plane deterministic simulation](0009-3d-presentation.md) — Proposed.
 - [ADR template](template.md).
