@@ -30,4 +30,5 @@ Record choices such as engine/version/renderer, deterministic simulation and tic
 - [0014 – Gates apply per soldier](0014-per-soldier-gates.md) — Proposed.
 - [0015 – Struct-of-arrays soldiers, army cap 1000](0015-soa-simulation.md) — Proposed.
 - [0016 – Enemy types and weapon pickups as data](0016-enemy-types-and-weapons.md) — Proposed.
+- [0017 – Only the front ranks fire](0017-front-ranks-fire.md) — Proposed.
 - [ADR template](template.md).
