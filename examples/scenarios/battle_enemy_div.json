@@ -1,7 +1,7 @@
 {
   "schema": "battle-1",
   "name": "battle_enemy_div",
-  "description": "A 40-soldier group (x=5000, speed 100) marches from SPAWN_Z 60000 toward the allies and passes a 2-panel strip [div 2 | div 2] that spawned at t=0 at z=45000. The group center x=5000 lies in panel 1 [5000, 10000], so div applies: 40 / 2 = 20 (contract 'Gates': div is floor(c / n); one crossing per (strip, group) recorded in strip.crossed). The group catches the strip when 60000 - 100*(t+1) <= 45000 - 50*(t+1), i.e. at tick 299 (observed); it engages (CONTACT_Z 600) only around tick 593, so both steps below observe the count 20 before contact. The far group at t=5000 keeps wave 0 open so no generated wave interferes.",
+  "description": "A 40-soldier group (x=8500, speed 100, off the allies' fire line so only the gate changes its count) marches from SPAWN_Z 60000 toward the allies and passes a 2-panel strip [div 2 | div 2] that spawned at t=0 at z=45000. The group center x=8500 lies in panel 1 [5000, 10000], so div applies: 40 / 2 = 20 (contract 'Gates': div is floor(c / n); one crossing per (strip, group) recorded in strip.crossed). The group catches the strip when 60000 - 100*(t+1) <= 45000 - 50*(t+1), i.e. at tick 299 (observed); it engages (CONTACT_Z 600) only around tick 593, so both steps below observe the count 20 before contact. The far group at t=5000 keeps wave 0 open so no generated wave interferes.",
   "seed": 103,
   "fixture": {
     "allies": 5,
@@ -12,7 +12,7 @@
             "t": 0,
             "kind": "group",
             "count": 40,
-            "x": 5000,
+            "x": 8500,
             "speed": 100
           },
           {

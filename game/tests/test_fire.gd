@@ -125,7 +125,7 @@ func test_nearest_then_lowest_id_is_hit() -> void:
 
 func test_miss_outside_hit_radius_passes_by() -> void:
 	var state := _state()
-	var enemy := _enemy(2, 5221, 1200)
+	var enemy := _enemy(2, 5000 + BattleRules.HIT_RADIUS + 1, 1200)
 	_group(state, 3, 1200, [enemy])
 	state.bullets.append(_bullet(1, 5000, 1000))
 	Fire.update(state)
@@ -178,3 +178,11 @@ func test_fire_performance() -> void:
 	print("PERF fire: 300 allies, 400 enemies, 600 ticks, %.3f ms/tick" % ms_per_tick)
 	assert_eq(state.allies.size(), 300, "performance fixture ally count")
 	assert_eq(state.groups.size(), 2, "performance fixture group count")
+
+func test_hit_at_exact_hit_radius() -> void:
+	var state := _state()
+	var enemy := _enemy(2, 5000 + BattleRules.HIT_RADIUS, 1200)
+	_group(state, 3, 1200, [enemy])
+	state.bullets.append(_bullet(1, 5000, 1000))
+	Fire.update(state)
+	assert_eq(enemy.hp, 30 - BattleRules.BULLET_DAMAGE, "enemy at exactly HIT_RADIUS is hit")

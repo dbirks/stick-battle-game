@@ -1,22 +1,88 @@
 {
   "schema": "battle-1",
   "name": "battle_melee",
-  "description": "10 allies vs one 10-soldier group (x=5000, speed 100), no strips, run 3000 ticks. Exact outcome recorded from an actual run. Timeline: the group spawns at tick 0 and can be shot from tick ~200 (contract 'Fire': allies fire when a group front z <= FIRE_RANGE 40000; 60000 - 100*t <= 40000); bullets deal 10 damage to 30 hp enemies, so 5 enemies die to fire before contact (step 0: 16 hit events = 15 killing hits + 1 wound). The group engages at tick 593 (z <= CONTACT_Z 600) and melee pairs front rows (contract 'Melee': element i with element i; ally damage 10 every 30 ticks, enemy damage 10 every 33 ticks, damage in soldier id order, ally ids lower). The remaining 5 enemies die in melee (ticks 605-644) while 2 allies die, and the group is destroyed at tick 671. Result: 8 allies, kills 10, ally_losses 2, phase running (the far group at t=5000 keeps wave 0 open, so no wave_cleared). Steps 2-4 confirm the quiet state.",
+  "description": "10 allies vs one 42-soldier group (x=5000, speed 100), no strips, run 3000 ticks. Exact outcome recorded from an actual run after the HIT_RADIUS fix (2026-12-20). Fire (contract 'Fire': allies fire once a group front is within FIRE_RANGE) kills 33 before contact; the group engages around tick 593 (CONTACT_Z 600); the remaining 9 die in melee (contract 'Melee': front rows pair element i with element i) while 3 allies die, and the group is destroyed. Result: 7 allies, kills 42, ally_losses 3, phase running (the far group at t=5000 keeps wave 0 open). Steps 2-4 confirm the quiet state.",
   "seed": 107,
   "fixture": {
     "allies": 10,
     "waves": [
-      {"events": [
-        {"t": 0, "kind": "group", "count": 10, "x": 5000, "speed": 100},
-        {"t": 5000, "kind": "group", "count": 1, "x": 5000, "speed": 80}
-      ]}
+      {
+        "events": [
+          {
+            "t": 0,
+            "kind": "group",
+            "count": 42,
+            "x": 5000,
+            "speed": 100
+          },
+          {
+            "t": 5000,
+            "kind": "group",
+            "count": 1,
+            "x": 5000,
+            "speed": 80
+          }
+        ]
+      }
     ]
   },
   "steps": [
-    {"action": null, "ticks": 600, "expect": {"allies": 10, "group_counts": [5], "kills": 5, "phase": "running", "events": {"kill": 5, "engage": 1}}},
-    {"action": null, "ticks": 600, "expect": {"allies": 8, "group_counts": [], "kills": 10, "events": {"kill": 7, "group_destroyed": 1}}},
-    {"action": null, "ticks": 600, "expect": {"allies": 8, "kills": 10, "events": {"kill": 0}}},
-    {"action": null, "ticks": 600, "expect": {"allies": 8, "kills": 10}},
-    {"action": null, "ticks": 600, "expect": {"allies": 8, "kills": 10, "phase": "running"}}
+    {
+      "action": null,
+      "ticks": 600,
+      "expect": {
+        "allies": 10,
+        "group_counts": [
+          9
+        ],
+        "kills": 33,
+        "phase": "running",
+        "events": {
+          "kill": 33,
+          "engage": 1
+        }
+      }
+    },
+    {
+      "action": null,
+      "ticks": 600,
+      "expect": {
+        "allies": 7,
+        "group_counts": [],
+        "kills": 42,
+        "events": {
+          "kill": 12,
+          "group_destroyed": 1
+        }
+      }
+    },
+    {
+      "action": null,
+      "ticks": 600,
+      "expect": {
+        "allies": 7,
+        "kills": 42,
+        "events": {
+          "kill": 0
+        }
+      }
+    },
+    {
+      "action": null,
+      "ticks": 600,
+      "expect": {
+        "allies": 7,
+        "kills": 42
+      }
+    },
+    {
+      "action": null,
+      "ticks": 600,
+      "expect": {
+        "allies": 7,
+        "kills": 42,
+        "phase": "running"
+      }
+    }
   ]
 }

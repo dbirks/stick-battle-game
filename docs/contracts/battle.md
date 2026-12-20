@@ -32,7 +32,7 @@ Shared contract for every worker on the 3D battle (ADR-0009, plan in docs/plan-3
 | `FIRE_INTERVAL` | 40 | an ally fires when `(tick + id * 7) % FIRE_INTERVAL == 0` and some enemy group front is ≤ `FIRE_RANGE` |
 | `FIRE_RANGE` | 40000 | bullets also die after travelling this far |
 | `BULLET_SPEED` | 1200 | bullet z increase per tick |
-| `HIT_RADIUS` | 220 | bullet hits when `abs(dx) <= HIT_RADIUS` and the enemy's z is in `[z_before - ENEMY_MAX_SPEED, z_after]` |
+| `HIT_RADIUS` | 300 | bullet hits when `abs(dx) <= HIT_RADIUS` and the enemy's z is in `[z_before - ENEMY_MAX_SPEED, z_after]`. It must exceed `HALF_SPACING`: at 220, formations of different column parity are offset by exactly 225, and every bullet missed (fixed 2026-12-20). |
 | `ENEMY_MAX_SPEED` | 150 | fastest enemy group |
 | `BULLET_DAMAGE` | 10 | |
 | `ALLY_HP` / `ALLY_DAMAGE` / `ALLY_ATTACK_INTERVAL` | 30 / 10 / 30 | melee stats |

@@ -30,3 +30,19 @@ func test_parse_fixture() -> void:
 	var ok: Dictionary = BattleWorld.parse_fixture({"allies": 10.0, "waves": [{"events": [{"t": 0, "kind": "group", "count": 20, "x": 5000, "speed": 90}, {"t": 30, "kind": "strip", "panels": [["add", 12], ["mul", 2]]}]}]})
 	assert_true(ok.has("fixture"), "valid fixture accepted: %s" % str(ok))
 	assert_eq(ok["fixture"]["allies"], 10, "allies normalized to int")
+
+
+func test_bullets_hit_across_formation_column_parity() -> void:
+	# Regression (2026-12-20): with HIT_RADIUS 220 < HALF_SPACING, 5 allies (3 cols) facing
+	# an even-column group were offset by exactly 225 in x and every bullet missed.
+	for count: int in [17, 18, 30, 31]:
+		var w := BattleWorld.new()
+		w.reset(1, {"allies": 5, "squad_x": 5000, "waves": [{"events": [
+			{"t": 0, "kind": "group", "count": count, "x": 5000, "speed": 100}]}]})
+		w.set_target_x(5000)
+		var hits: int = 0
+		for i: int in 540:
+			for e: Dictionary in w.step():
+				if e["type"] == "hit":
+					hits += 1
+		assert_true(hits > 20, "group of %d (%d cols) is hit by centered fire: %d hits" % [count, Formation.cols_for(count), hits])
