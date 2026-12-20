@@ -89,6 +89,7 @@ For `n` soldiers:
 - Formation half-width: `(cols - 1) * HALF_SPACING`.
 - The squad center is clamped to `[half_w, TRACK_W - half_w]`, or `TRACK_W / 2` if `2 * half_w > TRACK_W`.
 - `Formation.slot_offset(i: int, n: int) -> Vector2i` returns `(off_x, row * SPACING)` for slot `i` of `n`, and `Formation.cols_for(n)` returns `cols`. Waves and Gates use these to place new soldiers directly at their slot target, so nothing else repeats the formula.
+- Order invariant: `allies` and each group's `soldiers` are always in slot order. Removal keeps order, and gate gains append at the end. `assign_slots` relies on this and renumbers by index with no sort.
 - Slots are compact: after any change in membership, a team's soldiers are re-slotted `0..n-1`. Order is kept by the old slot, so survivors step forward and the front row stays full.
 
 ## Gates

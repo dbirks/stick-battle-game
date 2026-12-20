@@ -49,47 +49,39 @@ static func march_groups(state: BattleState) -> void:
 			g.engaged = true
 			state.emit("engage", {"group": g.id})
 
-static func _soldier_before(a: BSoldier, b: BSoldier) -> bool:
-	if a.slot == b.slot:
-		return a.id < b.id
-	return a.slot < b.slot
-
-static func _sort_soldiers(soldiers: Array[BSoldier]) -> void:
-	soldiers.sort_custom(_soldier_before)
-
+## Every mutation keeps each army in slot order (remove_dead and gate losses keep order, gate gains
+## append), so re-slotting is a renumbering by index with no sort. Hot path: no per-soldier calls.
 static func assign_slots(state: BattleState) -> void:
-	_sort_soldiers(state.allies)
-	var ally_count: int = state.allies.size()
-	for i: int in ally_count:
-		var s: BSoldier = state.allies[i]
-		s.slot = i
-		var off: Vector2i = slot_offset(i, ally_count)
-		s.tx = state.squad_x + off.x
-		s.tz = BattleRules.ALLY_FRONT_Z - off.y
+	_assign(state.allies, state.squad_x, BattleRules.ALLY_FRONT_Z, -1)
 	for g: EnemyGroup in state.groups:
-		_sort_soldiers(g.soldiers)
-		var count: int = g.soldiers.size()
-		for i: int in count:
-			var s: BSoldier = g.soldiers[i]
-			s.slot = i
-			var off: Vector2i = slot_offset(i, count)
-			s.tx = g.x + off.x
-			s.tz = g.z + off.y
+		_assign(g.soldiers, g.x, g.z, 1)
 
-static func _move_axis(value: int, target: int) -> int:
-	if target > value:
-		return value + mini(BattleRules.SOLDIER_SPEED, target - value)
-	if target < value:
-		return value - mini(BattleRules.SOLDIER_SPEED, value - target)
-	return value
-
-static func _move_soldier(s: BSoldier) -> void:
-	s.x = _move_axis(s.x, s.tx)
-	s.z = _move_axis(s.z, s.tz)
+static func _assign(soldiers: Array[BSoldier], center_x: int, front_z: int, z_sign: int) -> void:
+	var n: int = soldiers.size()
+	var cols: int = cols_for(n)
+	var hs: int = BattleRules.HALF_SPACING
+	var sp: int = BattleRules.SPACING
+	for i: int in n:
+		var s: BSoldier = soldiers[i]
+		s.slot = i
+		var col: int = i % cols
+		var d: int = 2 * col - (cols - 1)
+		s.tx = center_x + (d * hs if d >= 0 else -((-d) * hs))
+		s.tz = front_z + z_sign * (i / cols) * sp
 
 static func move_soldiers(state: BattleState) -> void:
-	for s: BSoldier in state.allies:
-		_move_soldier(s)
+	_move_all(state.allies)
 	for g: EnemyGroup in state.groups:
-		for s: BSoldier in g.soldiers:
-			_move_soldier(s)
+		_move_all(g.soldiers)
+
+static func _move_all(soldiers: Array[BSoldier]) -> void:
+	var v: int = BattleRules.SOLDIER_SPEED
+	for s: BSoldier in soldiers:
+		var dx: int = s.tx - s.x
+		if dx > v: dx = v
+		elif dx < -v: dx = -v
+		s.x += dx
+		var dz: int = s.tz - s.z
+		if dz > v: dz = v
+		elif dz < -v: dz = -v
+		s.z += dz

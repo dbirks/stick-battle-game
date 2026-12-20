@@ -51,6 +51,8 @@ func find_group(group_id: int) -> EnemyGroup:
 
 ## Tick-order step 10: the only place damaged soldiers leave. Each emits `kill` exactly once.
 func remove_dead() -> void:
+	if not _any_dead():
+		return
 	var dead_ids: Dictionary = {}
 	var survivors: Array[BSoldier] = []
 	for s: BSoldier in allies:
@@ -87,6 +89,16 @@ func remove_dead() -> void:
 					s.foe_id = -1
 	if allies.is_empty():
 		set_defeat()
+
+func _any_dead() -> bool:
+	for s: BSoldier in allies:
+		if s.hp <= 0:
+			return true
+	for g: EnemyGroup in groups:
+		for s: BSoldier in g.soldiers:
+			if s.hp <= 0:
+				return true
+	return false
 
 func canonical() -> Dictionary:
 	var ally_rows: Array = []

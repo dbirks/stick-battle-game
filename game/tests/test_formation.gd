@@ -81,15 +81,29 @@ func test_assign_slots_recompacts_after_removal() -> void:
 	assert_eq(state.allies[2].tz, 0, "third survivor is still front row")
 	assert_eq(state.allies[3].tz, -450, "last survivor moves to second row")
 
-func test_assign_slots_orders_ties_by_id() -> void:
-	var state: BattleState = BattleState.new()
-	_add_ally(state, 30, 2)
-	_add_ally(state, 10, 2)
-	_add_ally(state, 20, 2)
-	Formation.assign_slots(state)
-	assert_eq(state.allies[0].id, 10, "lowest id first for tied slots")
-	assert_eq(state.allies[1].id, 20, "middle id second for tied slots")
-	assert_eq(state.allies[2].id, 30, "highest id last for tied slots")
+## Orchestrator: assign_slots no longer sorts; it relies on every mutation keeping slot order.
+## This proves that invariant over long seeded runs with gates, melee, fire and deaths.
+func test_slot_order_invariant_holds_in_play() -> void:
+	for seed: int in [1, 2, 3, 4]:
+		var w := BattleWorld.new()
+		w.reset(seed, {"allies": 40})
+		for i: int in 2500:
+			if i % 200 == 0:
+				w.set_target_x((i * 53 + seed * 1700) % 10001)
+			w.step()
+			if i % 50 != 0:
+				continue
+			# Between ticks slots may have gaps (the dead left), but order must be strictly increasing.
+			for k: int in range(1, w.state.allies.size()):
+				if w.state.allies[k].slot <= w.state.allies[k - 1].slot:
+					assert_true(false, "seed %d tick %d ally index %d out of slot order" % [seed, i, k])
+					return
+			for g: EnemyGroup in w.state.groups:
+				for k: int in range(1, g.soldiers.size()):
+					if g.soldiers[k].slot <= g.soldiers[k - 1].slot:
+						assert_true(false, "seed %d tick %d group %d index %d out of slot order" % [seed, i, g.id, k])
+						return
+	assert_true(true)
 
 func test_assign_slots_enemy_targets() -> void:
 	var state: BattleState = BattleState.new()

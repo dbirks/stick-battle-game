@@ -11,6 +11,14 @@ const ALLY_FOE_Z: int = CONTACT_MID - BattleRules.MELEE_GAP
 const ENEMY_FOE_Z: int = CONTACT_MID + BattleRules.MELEE_GAP
 
 static func update(state: BattleState) -> void:
+	# Pairs only form and fight against engaged groups; nothing to do before contact.
+	var any_engaged: bool = false
+	for g: EnemyGroup in state.groups:
+		if g.engaged:
+			any_engaged = true
+			break
+	if not any_engaged:
+		return
 	var by_id: Dictionary = _index(state)
 	_hold_pairs(state, by_id)
 	_pair(state, by_id)
