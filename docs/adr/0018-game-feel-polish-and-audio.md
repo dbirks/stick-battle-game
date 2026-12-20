@@ -1,10 +1,10 @@
 # ADR-0018: View-only game-feel overhaul, opaque cel-rim crowd shaders, and procedural PCM audio
 
-- Status: Proposed (2026-12-20)
+- Status: Accepted (2026-12-20)
 - Date: 2026-12-20
 - Owner / reviewers: orchestrator (Gemini Helium); creative brainstorm by Gemini Neon (one-shot); visual review by Muse Glimmer
-- Related tasks, decisions and implementation commits: [plan-v3-feel.md](../plan-v3-feel.md), ADR-0009, ADR-0010, ADR-0011, ADR-0015, ADR-0016, ADR-0017
-- Implementation verification: In progress
+- Related tasks, decisions and implementation commits: [plan-v3-feel.md](../plan-v3-feel.md), ADR-0009, ADR-0010, ADR-0011, ADR-0015, ADR-0016, ADR-0017; commits `ed0179a`, `db0effc`, `8db5d7d`
+- Implementation verification: Verified 2026-12-20 at `8db5d7d` ([v3 report](../evidence/battle-v3-report.md))
 
 ## Context and problem
 
@@ -39,7 +39,7 @@ Battle v2 is functionally complete and deployed, hitting 57.7 fps mean on Intel 
 
 ## Verification and acceptance criteria
 
-- [ ] `env -u LLMC_API_KEY make check` exits 0 with identical simulation hashes to v2.
-- [ ] `make perf-web` (3 runs on Intel HD 630) stays ≥50 fps mean on the 1000-ally heavy scenario.
-- [ ] Live `harness.battle_shots` captures include verified brute/giant/boss/pickup frames with expanded truth JSON, reviewed by Muse Glimmer (no pickup covering closer gate panels; HUD/badges match truth).
-- [ ] Web build smoke passes touch + keyboard checks with no console errors; procedural SFX verified by unit tests and clean browser boot.
+- [x] `env -u LLMC_API_KEY make check` exits 0 at `8db5d7d` with identical simulation hashes to v2 (GD 175/175, pytest 182/182, 13 battle scenarios ×2, replays identical, web smoke 2 passed / 1 WebKit skipped).
+- [x] `make perf-web` (3 runs on Intel HD 630, Chromium ANGLE) stays ≥50 fps mean on the 1000-ally heavy scenario: 53.3 / 53.5 / 53.5 fps mean (p5 43.3 / 44.8 / 43.3).
+- [x] Live `harness.battle_shots` captures include verified brute/giant/boss/pickup frames with expanded truth JSON, reviewed twice by Muse Glimmer ([v3](battle-visual-review-v3.md), [v3.1](../evidence/battle-visual-review-v31.md)): all 3 v3 issues fixed and all truth numbers match.
+- [x] Web build smoke passes touch + keyboard checks with no console errors; procedural SFX verified by 10/10 unit tests (`boot synth 41.6 ms`, 13 clips) and clean browser boot.

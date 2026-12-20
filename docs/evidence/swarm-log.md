@@ -105,3 +105,17 @@ Orchestration: pstack poteto-mode workflow with the orchestrator owning the [v2 
 Found by the orchestrator while integrating: firing by the whole army made a 1000-army invulnerable (ADR-0017 front ranks); per-tick gate labels and toasts flooded the screen (aggregated per strip and panel); each hit copied a whole hp column (fire 2.3 → 1.0 ms). Found by the independent review: a pickup missed after a same-tick removal, big groups standing off the track, and oracle gaps (running `seen`, enemy cap, `before` chaining, stray `gate_loss`). Evidence: [battle-v2-report.md](battle-v2-report.md).
 
 Process gap, recorded honestly: the first independent review ran as a general-purpose subagent rather than a `poteto-agent` with the `worker.md` kickoff. The final done-criteria verification was rerun as a `poteto-agent`.
+
+## Battle v3 game-feel & audio overhaul (2026-12-20)
+
+Orchestrator: Antigravity (`Gemini Helium`) with a one-shot creative brainstorm from a `Gemini Neon (High)` subagent (ADR-0018, [plan-v3-feel.md](../plan-v3-feel.md)). Workers: 13 `pi-orch` dispatches (9 Mistral 5 Nano, 2 Qwen 4, 2 Muse Glimmer). Workers never touched git.
+
+| Wave | Tasks | Models | Commit |
+|---|---|---|---|
+| v3-w1 | v3-characters, v3-gates, v3-arena, v3-hud; v3-audio, v3-truth | mistral ×4; qwen ×2 | ed0179a (includes orchestrator CW winding fix in `stick_mesh.gd`) |
+| v3-w2 | v3-crowd, v3-arena-polish, v3-badge-polish | mistral ×3 | db0effc (includes orchestrator `battle.gd` audio wiring) |
+| v3-w3 review | v3-visual-review (live seed 3 + boss fixture truth JSON) | glimmer | 8db5d7d |
+| v3.1 polish | v31-gates-fx, v31-chars-flash | mistral ×2 | 8db5d7d |
+| v3.1 review | v31-visual-review | glimmer | (pending evidence commit) |
+
+Findings caught by visual inspection & Glimmer: CCW inside-out winding in `stick_mesh.gd` (fixed via `_tri()`), terrain mint gap & hard road end (`v3-arena-polish`), `BILLBOARD_PARTICLES` blowing `GateSparkles` up to 1 m squares (`v31-gates-fx`), distant `fixed_size` pickup ballooning over closer strips/boss (`v31-gates-fx`), and pure-white hit flash washing out armored giants (`v31-chars-flash`). Evidence: [battle-v3-report.md](battle-v3-report.md).
