@@ -4,7 +4,7 @@ An original, portrait-first stick-figure army survival shooter and a proving gro
 
 ## Project status
 
-**Milestone 0 (proof of concept) implemented.** A portrait Godot 4.7.2 catch game (one-finger move, falling collectible, score, restart) runs on a deterministic integer simulation. A Python harness drives it with exact ticks through a dev-only loopback bridge, and random, scripted and LLM decision-model policies play it. Evidence: [docs/evidence/m0-test-report.md](docs/evidence/m0-test-report.md). The combat game (Milestone 1+) is not started.
+**Milestone 0 (proof of concept) implemented.** A portrait Godot 4.7.2 catch game (one-finger move, falling collectible, score, restart) runs on a deterministic integer simulation. A Python harness drives it with exact ticks through a dev-only loopback bridge, and random, scripted and LLM decision-model policies play it. Evidence: [docs/evidence/m0-test-report.md](docs/evidence/m0-test-report.md). Milestones 1 and 2 are built in 3D (2026-12-20, [ADR-0009](docs/adr/0009-3d-presentation.md)): a crowd battle with auto-fire, individual melee losses, waves, defeat/retry and shared +/-/×/÷ gates for both armies, on an integer fixed-tick simulation. Evidence: [docs/evidence/battle-test-report.md](docs/evidence/battle-test-report.md).
 
 ## Quick start (Linux)
 

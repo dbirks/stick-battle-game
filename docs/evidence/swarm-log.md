@@ -54,3 +54,26 @@ The orchestrator wrote the contract (docs/contracts/battle.md), the typed state,
 Orchestrator units in this phase: POC scene rename (e28dc90), foundations (2064928), battle scene (f76fb43), GPU perf harness (955b07e), BattleObservation (harness), and a sim performance pass from 8.9 to 1.6 ms/tick with identical hashes (334b40f).
 
 Lesson: three workers reported `blocked` because the shared `make test-gd` loaded another worker's half-written file. Their own tests passed. Next time, briefs should verify with `--filter` plus import only, and the orchestrator runs the full suite at integration.
+
+| Wave | Task | Model | Outcome | Commit |
+|---|---|---|---|---|
+| 3d-w2 | gate view and HUD | qwen4-35b-a3b | done | c710713 |
+| 3d-w2 | battle scenarios (8 fixtures, invariants) | qwen4-35b-a3b | done | 4ed7588 |
+| 3d-w2 | battle runner and policies | mistral-5-nano-95b-a7b | done | 6c34d53 |
+| 3d-w3 | fire performance | mistral-5-nano-95b-a7b | reported blocked: 1.29x, below its 3x target; hashes identical | decaa41 |
+| 3d-w3 | HUD and gate polish | mistral-5-nano-95b-a7b | done | 4671474 |
+| 3d-w3 | battle replay | qwen4-35b-a3b | done | cbc4c28 |
+| 3d-w3 | web smoke for the battle | mistral-5-nano-95b-a7b | done | 58c7726 |
+| 3d-w3 | crowd view performance (4.15x) | qwen4-35b-a3b | done; buffers checked float-exact against the old method | a2e727a |
+| 3d-w4 | visual review of rendered frames vs sim truth | muse-glimmer-1-5-30b | first try hit the endpoint's 8-image limit by reopening images; brief now says "open each once"; done | 6ca8ec0 |
+| 3d-w4 | count bubbles clear of gate labels | mistral-5-nano-95b-a7b | done; doubled the view cost (found by the orchestrator's view_ms split) | 9a5cb07 |
+| 3d-w4 | gate view performance (2.07 to 0.285 ms) | qwen4-35b-a3b | done | fa78e59 |
+
+Bugs found by the orchestrator while integrating, each with a red/green test:
+- `HIT_RADIUS` 220 was below `HALF_SPACING` 225, so formations of different column parity never hit (an 18-soldier group took 0 hits). Two scenario fixtures had the bug baked into their expected values (9275579).
+- The 20-seed policy comparison showed every policy losing wave 0 on the same 8 seeds: the enemy took the only gate and fought before the allies reached it (6d3533a).
+- After that fix, the scripted policy survived every seed; the wave budget became quadratic (c3c16f2).
+
+Lessons:
+- A rendered frame and a cross-policy comparison found bugs that unit tests could not, because the tests encoded the same wrong assumption as the code.
+- Performance must be split per part (`sim_ms`, `view_ms`, per view): a visual fix can quietly cost more than the whole crowd renderer.

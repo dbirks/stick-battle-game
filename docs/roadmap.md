@@ -1,6 +1,6 @@
 # Implementation roadmap and acceptance criteria
 
-Status: Milestone 0 done (2026-12-19). Milestones 1-5 not started.
+Status: Milestone 0 done (2026-12-19). Milestones 1 and 2 built in 3D ([ADR-0009](adr/0009-3d-presentation.md)) on 2026-12-20, with the gaps listed under each. Milestones 3-5 not started.
 
 ## Before milestone 0 — POTETO skill setup and design records
 
@@ -38,9 +38,13 @@ Status 2026-12-19: all gates passed; evidence per gate in [docs/evidence/m0-test
 
 One-finger horizontal movement with automatic fire. Individual stable-ID soldiers, basic ally/enemy squads, bullets, deterministic health and melee attrition with visible physical contact, waves and defeat/retry. Fixed seeded fixtures for combat, no negative health/count, no ghost actions, no duplicate kills. Clear UI and sound placeholders. First profile and mobile test.
 
+Status 2026-12-20: built in 3D; evidence in [docs/evidence/battle-test-report.md](evidence/battle-test-report.md). Not done: sound placeholders. Mobile testing is Chromium emulation on one Intel GPU, not real phones.
+
 ## Milestone 2 — shared mathematical gates
 
 Implement gate math and single group-cross tracking, telegraphed incoming gates, both armies affected, positive/negative options. Test good/bad routes, fairness and group width. Start with fixed encounters; experiment with enemy baiting as the signature mechanic. No shooting gates. Test zero, floor, cap, repeated-trigger and reset behavior. Render counts and gate labels truthfully.
+
+Status 2026-12-20: gate math, single crossing per (strip, group), both armies, telegraphed strips, and zero/floor/cap/repeat/reset fixtures are built and tested; counts and labels were reviewed against the simulation. Not done: the enemy-baiting experiment and good/bad route fairness tests beyond the policy comparison.
 
 ## Milestone 3 — roguelite run
 
