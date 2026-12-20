@@ -23,7 +23,7 @@ A throwaway script (not committed) runs each plant in a clean worktree at `ac9b0
 | Plant | `make test-gd` | `make scenarios` | First catches |
 |---|---|---|---|
 | Soldier applied twice by one strip (ally `gate` column never updated) | exit 2 | exit 2 | long-run "crossed one strip twice" test; oracle "soldier 1 crossed strip 601 twice" |
-| Negative count (sub subtracts n again in `after`) | exit 2 | exit 2 | "gate never makes a negative count"; oracle `after != before + added - removed` |
+| Negative count (sub subtracts n again from the gate's reported `after`; this corrupts the event, not the stored army, whose size cannot go below 0) | exit 2 | exit 2 | "gate never makes a negative count"; oracle `after != before + added - removed` |
 | Duplicate kill (kill emitted twice) | exit 2 | exit 2 | "no soldier dies twice"; brute and boss kill counts 2 != 1 |
 | Alive cap exceeded (enemy gate ignores `MAX_ALIVE_ENEMIES`) | exit 2 | exit 2 | "peak alive 1198 <= cap"; `battle_alive_cap` groups 200 != 100 |
 
@@ -56,7 +56,7 @@ Run in a clean worktree at `ac9b0ff` with `harness.battle_runner`.
 | Policy | Mean waves cleared | Min / median / max | Reached boss wave 4 | Runs lost |
 |---|---|---|---|---|
 | random | 3.05 | 0 / 1 / 14 | 5 / 20 | 17 / 20 |
-| random-gate | 2.55 | 0 / 2 / 13 | 5 / 20 | 18 / 20 |
+| random-gate | 2.55 | 0 / 1.5 / 13 | 5 / 20 | 18 / 20 |
 | scripted | 12.95 | 12 / 13 / 14 | 20 / 20 | 0 / 20 |
 | decision, offline (key unset, falls back to scripted) | 12.95 | 12 / 13 / 14 | 20 / 20 | 0 / 20 |
 | decision, live Nemotron | 13.00 | 12 / 13 / 14 | 20 / 20 | 0 / 20 |
@@ -72,7 +72,7 @@ Scripted policy, seeds 1–5, up to 60000 ticks. Mean waves cleared: 24.8. Every
 | 1 | 27 | 47505 |
 | 2 | 28 | 53220 |
 | 3 | 23 | 34050 |
-| 4 | 26 | 37350 |
+| 4 | 26 | 45885 |
 | 5 | 20 | 25065 |
 
 Boss waves come at w % 5 == 4. A strong player reaches several of them (waves 4, 9, 14, 19 and, for most seeds, 24) and then loses. Random players usually lose in the first two waves.
@@ -89,6 +89,10 @@ A fresh reviewer read the simulation, contract and oracle without the orchestrat
 6. Doc drift and dead code. Fixed.
 
 It found the gate, fire, wave, melee, compaction and canonical-state logic correct. It found no determinism hazards.
+
+## Verification by the swarm reviewer
+
+A `poteto-agent` verifier (worker.md kickoff, read-only) reran `make check` at `37ec38a` (exit 0, same hashes) and the duplicate-kill plant (exit 2), and checked every other criterion against the raw data. It found two wrong numbers in this report (the random-gate median and seed 4's defeat tick) and an overclaimed plant description; all three are corrected above.
 
 ## Limitations
 

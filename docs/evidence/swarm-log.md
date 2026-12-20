@@ -85,3 +85,23 @@ Lessons:
 | 3d-w5 | simulation performance, bit-identical | qwen4-35b-a3b | stopped after an hour: hashes changed, under 6% gain; reverted. A Godot script with a parse error hung its run; rule added: bound every Godot run with `timeout` and keep stderr | none |
 
 The independent review (a fresh Claude subagent) found that enemy gates could exceed the new alive cap, plus oracle gaps; fixed in 9c4434c. Deployment: sha-09bc7c5 via the home-k8s agent (their commit 8e4b6c49); touch smoke passed on the live URL.
+
+## Battle v2 (2026-12-20)
+
+Orchestration: pstack poteto-mode workflow with the orchestrator owning the [v2 plan](../plan-3d-v2.md), the contract (`docs/contracts/battle.md` v2, ownership tables per wave), briefs, review, ADRs 0014-0017 and every commit. Workers were pi through `pi-orch` with shared preambles (`_rules.md`, `_soa.md`, `_v2.md`, `_v2view.md`); workers never ran git. Up to five ran at once, fewer when host load was high (the host is shared). 27 worker tasks: 19 Mistral Nano, 6 Qwen 4, 2 Muse Glimmer.
+
+| Wave | Tasks | Models | Commit |
+|---|---|---|---|
+| v2-B (struct-of-arrays, rules unchanged) | soa-formation, soa-gates, soa-views; soa-melee, soa-fire | mistral ×3; qwen ×2 | 25abc65 (hash-identical to the object sim) |
+| v2-C (rules) | v2-waves, v2-melee, v2-input, v2-oracle; v2-gates, v2-fire | mistral ×4; qwen ×2 | 6e7c991 |
+| v2-D (views) | v2-arena, v2-gateview, v2-hud; v2-crowd | mistral ×3; qwen | bcdc8e6 |
+| perf, balance | fire-perf; front-ranks | qwen; mistral | 62a3fcf, abc4aa7 |
+| feedback aggregation | gateview-agg, hud-agg | mistral ×2 | 62a3fcf |
+| web keyboard smoke | web-keys | mistral | 374fc19 |
+| visual review 1, fixes | visual-review-v2; gateview-fix2, hud-fix2 | glimmer; mistral ×2 | 374fc19, 7834101 |
+| visual review 2, polish | visual-review-v2b; gateview-polish3 | glimmer; mistral | e16bb53, ac9b0ff |
+| independent review fixes | review-fix-sim; review-fix-oracle | mistral; qwen | ac9b0ff |
+
+Found by the orchestrator while integrating: firing by the whole army made a 1000-army invulnerable (ADR-0017 front ranks); per-tick gate labels and toasts flooded the screen (aggregated per strip and panel); each hit copied a whole hp column (fire 2.3 → 1.0 ms). Found by the independent review: a pickup missed after a same-tick removal, big groups standing off the track, and oracle gaps (running `seen`, enemy cap, `before` chaining, stray `gate_loss`). Evidence: [battle-v2-report.md](battle-v2-report.md).
+
+Process gap, recorded honestly: the first independent review ran as a general-purpose subagent rather than a `poteto-agent` with the `worker.md` kickoff. The final done-criteria verification was rerun as a `poteto-agent`.
