@@ -66,6 +66,7 @@ class GodotSession:
         self.session_id: str = uuid.uuid4().hex
         self.capabilities: Capabilities = Capabilities(False, False, False, False, False)
         self.engine: str = ""
+        self.scene: str = ""  # scene file the bridge reports in hello
         self._sock = sock
         self._run_dir = Path(run_dir)
         self._request_timeout_s = request_timeout_s
@@ -119,6 +120,7 @@ class GodotSession:
         if response.get("protocol") != PROTOCOL_VERSION:
             raise ProtocolError("bad_response", "unsupported protocol version")
         engine = response.get("engine")
+        self.scene = str(response.get("scene", ""))
         raw_caps = response.get("capabilities")
         if not isinstance(engine, str) or not isinstance(raw_caps, dict):
             raise ProtocolError("bad_response", "malformed hello response")
@@ -341,7 +343,8 @@ def launch(config: LaunchConfig) -> GodotSession:
         command.append("--headless")
     command.extend(config.extra_args)
     if config.scene is not None:
-        command.append(config.scene)
+        # A positional scene path is ignored after other options; --scene works anywhere.
+        command.extend(["--scene", config.scene])
     command.extend(["--", f"--harness-port={port}"])
     env: dict[str, str] = os.environ.copy()
     env["SBG_HARNESS_TOKEN"] = token
@@ -378,6 +381,10 @@ def launch(config: LaunchConfig) -> GodotSession:
             "127.0.0.1", port, token, run_dir, config.request_timeout_s
         )
         session._process = process
+        if config.scene is not None and session.scene != config.scene:
+            raise ProtocolError(
+                "infrastructure", f"asked for scene {config.scene} but the game runs {session.scene or '<unknown>'}"
+            )
         if config.scene == BATTLE_SCENE:
             session.observation_parser = BattleObservation.parse
         return session
