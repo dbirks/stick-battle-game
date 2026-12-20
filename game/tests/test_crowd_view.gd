@@ -1,5 +1,7 @@
 extends GdTest
-## CrowdView consumes BattleWorld snapshots without changing them.
+## CrowdView consumes BattleWorld snapshots without changing them, and draws
+## the v2 additions: per-kind enemy scale/tint, big-enemy health bars,
+## damage-coloured tracers and capped impact sparks.
 
 
 func test_crowd_counts_and_mapping() -> void:
@@ -71,15 +73,162 @@ func test_hit_flash_and_death_cap() -> void:
 	view.free()
 
 
+## Each enemy kind is drawn at KIND_SIZE[kind] scale; brute and up use the
+## darker armoured tint. Health bars appear for exactly the big kinds.
+func test_kind_scale_and_tint() -> void:
+	var world := BattleWorld.new()
+	world.reset(17, {"allies": 5})
+	var view := CrowdView.new()
+	view.bind(world)
+	for kind: int in 4:
+		var group := EnemyGroup.new(world.state.new_id(), 2000 + kind * 1000, 8000, 0, 0, kind)
+		group.soldiers.add(world.state.new_id(), 2000 + kind * 1000, 8000,
+				BattleRules.KIND_HP[kind], kind)
+		world.state.groups.append(group)
+	var events: Array[Dictionary] = []
+	view.refresh(events)
+	assert_eq(view.enemy_mm.visible_instance_count, 4, "one instance per kind")
+	var buffer: PackedFloat32Array = view.enemy_mm.buffer
+	for kind: int in 4:
+		var offset: int = kind * CrowdView.SOLDIER_FLOATS
+		var scale: float = CrowdView.FIGURE_SCALE * float(BattleRules.KIND_SIZE[kind])
+		# Enemies face +Z (yaw PI): the x column is -scale, y column +scale, z column -scale.
+		assert_true(absf(buffer[offset + 0] - (-scale)) < 0.0001, "kind %d x scale" % kind)
+		assert_true(absf(buffer[offset + 5] - scale) < 0.0001, "kind %d y scale" % kind)
+		assert_true(absf(buffer[offset + 10] - (-scale)) < 0.0001, "kind %d z scale" % kind)
+		var expected: Color = (CrowdView.ENEMY_COLOR if kind < BattleRules.BRUTE
+				else CrowdView.ENEMY_ARMOR_COLOR)
+		assert_true(absf(buffer[offset + 12] - expected.r) < 0.0001, "kind %d tint r" % kind)
+		assert_true(absf(buffer[offset + 14] - expected.b) < 0.0001, "kind %d tint b" % kind)
+	assert_true(CrowdView.ENEMY_ARMOR_COLOR.r < CrowdView.ENEMY_COLOR.r, "armoured tint is darker")
+	# Only brute and up get a health bar.
+	assert_eq(view.health_mm.visible_instance_count, 3, "health bars equal big-enemy count")
+	view.free()
+
+
+## One left-anchored fill quad per big enemy: width scaled by hp / KIND_HP[kind],
+## raised above the figure by KIND_SIZE, colored red (low) to green (full).
+func test_health_bars_scale_and_count() -> void:
+	var world := BattleWorld.new()
+	world.reset(19, {"allies": 5})
+	var view := CrowdView.new()
+	view.bind(world)
+	# One grunt (no bar) plus brute/giant/boss at known hp fractions.
+	var specs: Array = [
+		[BattleRules.GRUNT, 30, 4000, 9000],
+		[BattleRules.BRUTE, 150, 5000, 9500],
+		[BattleRules.GIANT, 1000, 6000, 10000],
+		[BattleRules.BOSS, 750, 7000, 10500],
+	]
+	for spec: Array in specs:
+		var group := EnemyGroup.new(world.state.new_id(), int(spec[2]), int(spec[3]), 0, 0, int(spec[0]))
+		group.soldiers.add(world.state.new_id(), int(spec[2]), int(spec[3]), int(spec[1]), int(spec[0]))
+		world.state.groups.append(group)
+	var events: Array[Dictionary] = []
+	view.refresh(events)
+	assert_eq(view.health_mm.visible_instance_count, 3, "health bar count equals big-enemy count")
+	var buffer: PackedFloat32Array = view.health_mm.buffer
+	# The brute: hp 150/300 = half a bar.
+	var bar_width: float = CrowdView.HEALTH_BAR_WIDTH * float(BattleRules.KIND_SIZE[BattleRules.BRUTE])
+	var fraction: float = 0.5
+	assert_true(absf(buffer[0] - bar_width * fraction) < 0.0001, "brute bar fill width")
+	assert_true(absf(buffer[3] - (0.0 - bar_width * (1.0 - fraction) * 0.5)) < 0.0001, "brute bar left-anchored")
+	assert_true(absf(buffer[7] - (CrowdView.FIGURE_HEIGHT + CrowdView.HEALTH_BAR_GAP) * 2.0) < 0.0001,
+			"brute bar height above figure")
+	var half: Color = CrowdView.HEALTH_LOW_COLOR.lerp(CrowdView.HEALTH_FULL_COLOR, fraction)
+	assert_true(absf(buffer[12] - half.r) < 0.0001, "brute bar color")
+	# The giant: full hp, full green bar.
+	var giant_offset: int = CrowdView.QUAD_FLOATS
+	assert_true(absf(buffer[giant_offset + 0] - CrowdView.HEALTH_BAR_WIDTH * 3.0) < 0.0001,
+			"giant bar full width")
+	assert_true(absf(buffer[giant_offset + 12] - CrowdView.HEALTH_FULL_COLOR.r) < 0.0001,
+			"giant bar full green")
+	# The boss: 750/3000 = a quarter bar.
+	var boss_offset: int = 2 * CrowdView.QUAD_FLOATS
+	var boss_fraction: float = 0.25
+	assert_true(absf(buffer[boss_offset + 0] - CrowdView.HEALTH_BAR_WIDTH * 4.0 * boss_fraction) < 0.0001,
+			"boss bar fill width")
+	assert_true(buffer[boss_offset + 15] == 1.0, "bar color is opaque")
+	view.free()
+
+
+## `hit` events spawn impact sparks at the target's cached position; the pool
+## never exceeds MAX_SPARKS and drops the oldest when full.
+func test_spark_pool_cap_and_position() -> void:
+	var world := BattleWorld.new()
+	world.reset(23, {"allies": 120})
+	var view := CrowdView.new()
+	view.bind(world)
+	var events: Array[Dictionary] = []
+	view.refresh(events) # caches this frame's soldiers for hit resolution
+	var ids: PackedInt32Array = world.state.allies.id
+	events = []
+	for i: int in 120:
+		events.append({"type": "hit", "target": ids[i]})
+	view.refresh(events)
+	assert_eq(view.spark_effects.size(), CrowdView.MAX_SPARKS, "spark pool capped at 96")
+	assert_eq(view.spark_mm.visible_instance_count, CrowdView.MAX_SPARKS, "spark MultiMesh count")
+	assert_eq(view.spark_mm.buffer.size(), CrowdView.MAX_SPARKS * CrowdView.QUAD_FLOATS,
+			"16 floats per spark")
+	# The oldest 24 hits were dropped; the first spark sits on ids[24]'s position.
+	var first_position: Vector3 = view.spark_effects[0]["position"]
+	var expected := Vector3(
+		float(world.state.allies.x[24] - BattleRules.START_X) / 1000.0,
+		CrowdView.SPARK_HEIGHT,
+		-float(world.state.allies.z[24]) / 1000.0)
+	assert_true(first_position.is_equal_approx(expected), "spark at the target position")
+	# Unknown targets spawn nothing.
+	events = [{"type": "hit", "target": 999999}]
+	view.refresh(events)
+	assert_eq(view.spark_effects.size(), CrowdView.MAX_SPARKS, "unknown target spawns no spark")
+	view.free()
+
+
+## Tracers are coloured by the Shots dmg column: dmg 10 yellow-white at unit
+## scale, dmg >= 40 orange and BULLET_HEAVY_SCALE times bigger.
+func test_bullet_color_and_size_by_damage() -> void:
+	var world := BattleWorld.new()
+	world.reset(29, {"allies": 10})
+	var view := CrowdView.new()
+	view.bind(world)
+	var owner_id: int = world.state.allies.id[0]
+	world.state.bullets.add(world.state.new_id(), 4000, 1000, owner_id, 10)
+	world.state.bullets.add(world.state.new_id(), 5000, 2000, owner_id, 40)
+	world.state.bullets.add(world.state.new_id(), 6000, 3000, owner_id, 100)
+	var events: Array[Dictionary] = []
+	view.refresh(events)
+	assert_eq(view.bullet_mm.visible_instance_count, 3, "three tracers")
+	assert_eq(view.bullet_mm.buffer.size(), 3 * CrowdView.QUAD_FLOATS, "16 floats per tracer")
+	var buffer: PackedFloat32Array = view.bullet_mm.buffer
+	# Rifle tracer: yellow-white, unit scale.
+	var light: Color = CrowdView.BULLET_COLOR
+	assert_true(absf(buffer[12] - light.r) < 0.0001, "rifle tracer r")
+	assert_true(absf(buffer[14] - light.b) < 0.0001, "rifle tracer b")
+	assert_true(absf(buffer[0] - 1.0) < 0.0001, "rifle tracer unit scale")
+	# Heavy (dmg >= 40): orange, bigger.
+	var heavy: Color = CrowdView.BULLET_HEAVY_COLOR
+	var offset: int = CrowdView.QUAD_FLOATS
+	assert_true(absf(buffer[offset + 12] - heavy.r) < 0.0001, "heavy tracer r")
+	assert_true(absf(buffer[offset + 14] - heavy.b) < 0.0001, "heavy tracer b")
+	assert_true(absf(buffer[offset + 0] - CrowdView.BULLET_HEAVY_SCALE) < 0.0001, "heavy tracer scale")
+	# 100 dmg is heavy too.
+	offset = 2 * CrowdView.QUAD_FLOATS
+	assert_true(absf(buffer[offset + 12] - heavy.r) < 0.0001, "100-dmg tracer is orange")
+	assert_true(absf(buffer[offset + 0] - CrowdView.BULLET_HEAVY_SCALE) < 0.0001, "100-dmg tracer scale")
+	view.free()
+
+
 ## The optimized refresh() must write byte-identical MultiMesh buffers to the
-## old straightforward method: per-soldier trig basis, packed-array literals,
-## append_array growth and a flash dictionary lookup, copied below as reference.
+## straightforward method: per-soldier trig basis with per-kind scale/tint,
+## packed-array literals, append_array growth and a flash dictionary lookup,
+## copied below as reference. Health bars and damage-coloured tracers are
+## compared against their own reference builders.
 func test_refresh_buffers_match_reference() -> void:
 	var world := BattleWorld.new()
 	world.reset(13, {"allies": 40})
 	var view := CrowdView.new()
 	view.bind(world)
-	# Two enemy groups; some soldiers engaged (foe set) to exercise custom data.
+	# Two grunt groups; some soldiers engaged (foe set) to exercise custom data.
 	var g1 := EnemyGroup.new(world.state.new_id(), 5200, BattleRules.CONTACT_Z, 90, 0)
 	for i: int in 6:
 		var soldier_index: int = g1.soldiers.add(
@@ -99,9 +248,15 @@ func test_refresh_buffers_match_reference() -> void:
 			BattleRules.ENEMY_HP)
 		g2.soldiers.slot[soldier_index] = i
 	world.state.groups.append(g2)
-	world.state.bullets.add(world.state.new_id(), 5300, 800, world.state.allies.id[0])
-	world.state.bullets.add(world.state.new_id(), 6100, 3000, g1.soldiers.id[0])
-	world.state.bullets.add(world.state.new_id(), 4800, 200, world.state.allies.id[1])
+	# A brute group with known hp fractions exercises the health bars.
+	var g3 := EnemyGroup.new(world.state.new_id(), 9000, 15000, 110, 1, BattleRules.BRUTE)
+	for i: int in 3:
+		g3.soldiers.add(world.state.new_id(), 9000 + i * BattleRules.SPACING,
+				15000 + i * BattleRules.SPACING, [300, 150, 300][i], BattleRules.BRUTE)
+	world.state.groups.append(g3)
+	world.state.bullets.add(world.state.new_id(), 5300, 800, world.state.allies.id[0], 10)
+	world.state.bullets.add(world.state.new_id(), 6100, 3000, g1.soldiers.id[0], 40)
+	world.state.bullets.add(world.state.new_id(), 4800, 200, world.state.allies.id[1], 10)
 	# Frame 1: flashes only. This also caches the previous frame's soldiers.
 	var events: Array[Dictionary] = []
 	events.append({"type": "hit", "target": world.state.allies.id[3]})
@@ -122,8 +277,11 @@ func test_refresh_buffers_match_reference() -> void:
 	}
 	assert_eq(view.ally_mm.buffer, _reference_soldier_buffer([world.state.allies], BattleRules.ALLY, flashes),
 			"ally buffer float-exact")
-	assert_eq(view.enemy_mm.buffer, _reference_soldier_buffer([g1.soldiers, g2.soldiers], BattleRules.ENEMY, flashes),
+	assert_eq(view.enemy_mm.buffer, _reference_soldier_buffer([g1.soldiers, g2.soldiers, g3.soldiers],
+			BattleRules.ENEMY, flashes),
 			"enemy buffer float-exact")
+	assert_eq(view.health_mm.buffer, _reference_health_buffer(world.state.groups),
+			"health buffer float-exact")
 	assert_eq(view.bullet_mm.buffer, _reference_bullet_buffer(world.state.bullets),
 			"bullet buffer float-exact")
 	assert_eq(view.death_mm.buffer, _reference_death_buffer(kill_events, world, 1),
@@ -135,6 +293,7 @@ func test_refresh_buffers_match_reference() -> void:
 	_remove_troop(world.state.allies, 0)
 	_remove_troop(g1.soldiers, 0)
 	_remove_troop(g2.soldiers, 3)
+	_remove_troop(g3.soldiers, 1)
 	_remove_shot(world.state.bullets, 0)
 	view.refresh([])
 	var flashes3: Dictionary = {
@@ -143,8 +302,11 @@ func test_refresh_buffers_match_reference() -> void:
 	}
 	assert_eq(view.ally_mm.buffer, _reference_soldier_buffer([world.state.allies], BattleRules.ALLY, flashes3),
 			"ally buffer float-exact after shrink")
-	assert_eq(view.enemy_mm.buffer, _reference_soldier_buffer([g1.soldiers, g2.soldiers], BattleRules.ENEMY, flashes3),
+	assert_eq(view.enemy_mm.buffer, _reference_soldier_buffer([g1.soldiers, g2.soldiers, g3.soldiers],
+			BattleRules.ENEMY, flashes3),
 			"enemy buffer float-exact after shrink")
+	assert_eq(view.health_mm.buffer, _reference_health_buffer(world.state.groups),
+			"health buffer float-exact after shrink")
 	assert_eq(view.bullet_mm.buffer, _reference_bullet_buffer(world.state.bullets),
 			"bullet buffer float-exact after shrink")
 	assert_eq(view.death_mm.buffer, _reference_death_buffer(kill_events, world, 2),
@@ -171,19 +333,29 @@ func _remove_shot(bullets: Shots, index: int) -> void:
 
 
 ## The old straightforward method, kept as the reference: per-soldier trig
-## basis, PackedFloat32Array literals, append_array growth, flash dict lookup.
+## basis scaled by KIND_SIZE for enemies, per-kind armoured tint, PackedFloat32Array
+## literals, append_array growth, flash dict lookup.
 func _reference_soldier_buffer(armies: Array, team: int, flashes: Dictionary) -> PackedFloat32Array:
-	var color: Color = CrowdView.ALLY_COLOR if team == BattleRules.ALLY else CrowdView.ENEMY_COLOR
 	var buffer: PackedFloat32Array = PackedFloat32Array()
 	for soldiers: Troops in armies:
 		var ids: PackedInt32Array = soldiers.id
 		var xs: PackedInt32Array = soldiers.x
 		var zs: PackedInt32Array = soldiers.z
 		var foes: PackedInt32Array = soldiers.foe
+		var kinds: PackedInt32Array = soldiers.kind
 		for i: int in soldiers.size():
 			var id: int = ids[i]
-			var yaw: float = 0.0 if team == BattleRules.ALLY else PI
-			var basis: Basis = Basis(Vector3.UP, yaw).scaled(Vector3.ONE * CrowdView.FIGURE_SCALE)
+			var kind: int = kinds[i]
+			var basis: Basis
+			var color: Color
+			if team == BattleRules.ALLY:
+				basis = Basis(Vector3.UP, 0.0).scaled(Vector3.ONE * CrowdView.FIGURE_SCALE)
+				color = CrowdView.ALLY_COLOR
+			else:
+				basis = Basis(Vector3.UP, PI).scaled(
+					Vector3.ONE * (CrowdView.FIGURE_SCALE * float(BattleRules.KIND_SIZE[kind])))
+				color = (CrowdView.ENEMY_COLOR if kind < BattleRules.BRUTE
+						else CrowdView.ENEMY_ARMOR_COLOR)
 			var origin: Vector3 = Vector3(
 				float(xs[i] - BattleRules.START_X) / 1000.0, 0.0, -float(zs[i]) / 1000.0)
 			buffer.append_array(PackedFloat32Array([
@@ -201,20 +373,58 @@ func _reference_soldier_buffer(armies: Array, team: int, flashes: Dictionary) ->
 	return buffer
 
 
+## One left-anchored quad per big enemy, in group order.
+func _reference_health_buffer(groups: Array) -> PackedFloat32Array:
+	var buffer: PackedFloat32Array = PackedFloat32Array()
+	for group: EnemyGroup in groups:
+		var soldiers: Troops = group.soldiers
+		var kinds: PackedInt32Array = soldiers.kind
+		var xs: PackedInt32Array = soldiers.x
+		var zs: PackedInt32Array = soldiers.z
+		var hps: PackedInt32Array = soldiers.hp
+		for i: int in soldiers.size():
+			var kind: int = kinds[i]
+			if kind < BattleRules.BRUTE:
+				continue
+			var size: float = float(BattleRules.KIND_SIZE[kind])
+			var fraction: float = clampf(float(hps[i]) / float(BattleRules.KIND_HP[kind]), 0.0, 1.0)
+			var bar_width: float = CrowdView.HEALTH_BAR_WIDTH * size
+			var bar_height: float = CrowdView.HEALTH_BAR_HEIGHT * size
+			var origin: Vector3 = Vector3(
+				float(xs[i] - BattleRules.START_X) / 1000.0 - bar_width * (1.0 - fraction) * 0.5,
+				(CrowdView.FIGURE_HEIGHT + CrowdView.HEALTH_BAR_GAP) * size,
+				-float(zs[i]) / 1000.0)
+			buffer.append_array(PackedFloat32Array([
+				bar_width * fraction, 0.0, 0.0, origin.x,
+				0.0, bar_height, 0.0, origin.y,
+				0.0, 0.0, 1.0, origin.z,
+			]))
+			var color: Color = CrowdView.HEALTH_LOW_COLOR.lerp(CrowdView.HEALTH_FULL_COLOR, fraction)
+			buffer.append_array(PackedFloat32Array([color.r, color.g, color.b, color.a]))
+	return buffer
+
+
+## Tracers: per-dmg basis (heavy is BULLET_HEAVY_SCALE bigger) and color.
 func _reference_bullet_buffer(bullets: Shots) -> PackedFloat32Array:
 	var buffer: PackedFloat32Array = PackedFloat32Array()
 	var basis: Basis = Basis(Vector3.RIGHT, PI * 0.5)
 	var xs: PackedInt32Array = bullets.x
 	var zs: PackedInt32Array = bullets.z
+	var dmgs: PackedInt32Array = bullets.dmg
 	for i: int in bullets.size():
+		var heavy: bool = dmgs[i] >= CrowdView.BULLET_HEAVY_DAMAGE
+		var bullet_basis: Basis = (basis.scaled(Vector3.ONE * CrowdView.BULLET_HEAVY_SCALE)
+				if heavy else basis)
 		var origin: Vector3 = Vector3(
 			float(xs[i] - BattleRules.START_X) / 1000.0, 0.0, -float(zs[i]) / 1000.0)
-		origin.y = 0.55
+		origin.y = CrowdView.BULLET_HEIGHT
 		buffer.append_array(PackedFloat32Array([
-			basis.x.x, basis.y.x, basis.z.x, origin.x,
-			basis.x.y, basis.y.y, basis.z.y, origin.y,
-			basis.x.z, basis.y.z, basis.z.z, origin.z,
+			bullet_basis.x.x, bullet_basis.y.x, bullet_basis.z.x, origin.x,
+			bullet_basis.x.y, bullet_basis.y.y, bullet_basis.z.y, origin.y,
+			bullet_basis.x.z, bullet_basis.y.z, bullet_basis.z.z, origin.z,
 		]))
+		var color: Color = (CrowdView.BULLET_HEAVY_COLOR if heavy else CrowdView.BULLET_COLOR)
+		buffer.append_array(PackedFloat32Array([color.r, color.g, color.b, color.a]))
 	return buffer
 
 
