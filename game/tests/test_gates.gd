@@ -6,19 +6,13 @@ func _make_state(ally_count: int = 5) -> BattleState:
 	state.rng = Xorshift32.new(7)
 	state.squad_x = BattleRules.START_X
 	for i: int in ally_count:
-		var soldier: BSoldier = BSoldier.new(state.new_id(), BattleRules.ALLY,
-			state.squad_x, BattleRules.ALLY_FRONT_Z, BattleRules.ALLY_HP)
-		soldier.slot = i
-		state.allies.append(soldier)
+		state.allies.add(state.new_id(), state.squad_x, BattleRules.ALLY_FRONT_Z, BattleRules.ALLY_HP)
 	return state
 
 func _add_group(state: BattleState, count: int, x: int, z: int) -> EnemyGroup:
 	var group: EnemyGroup = EnemyGroup.new(state.new_id(), x, z, 0, 0)
 	for i: int in count:
-		var soldier: BSoldier = BSoldier.new(state.new_id(), BattleRules.ENEMY,
-			x, z, BattleRules.ENEMY_HP, group.id)
-		soldier.slot = i
-		group.soldiers.append(soldier)
+		group.soldiers.add(state.new_id(), x, z, BattleRules.ENEMY_HP)
 	state.groups.append(group)
 	return group
 
@@ -131,24 +125,23 @@ func test_new_soldiers_and_highest_slot_losses() -> void:
 	var state: BattleState = _make_state(3)
 	state.squad_x = 2500
 	var old_ids: Dictionary = {}
-	for soldier: BSoldier in state.allies:
-		old_ids[soldier.id] = true
+	for id: int in state.allies.id:
+		old_ids[id] = true
 	_add_strip(state, 50, [["add", 12], ["mul", 2]])
 	Gates.update(state)
 	assert_eq(state.allies.size(), 15, "added soldier count")
 	var ids: Dictionary = {}
 	for i: int in state.allies.size():
-		var soldier: BSoldier = state.allies[i]
-		assert_eq(soldier.slot, i, "compact slots")
-		assert_eq(soldier.hp, BattleRules.ALLY_HP, "full hp")
-		assert_true(not ids.has(soldier.id), "unique soldier id")
-		ids[soldier.id] = true
+		assert_eq(state.allies.slot[i], i, "compact slots")
+		assert_eq(state.allies.hp[i], BattleRules.ALLY_HP, "full hp")
+		assert_true(not ids.has(state.allies.id[i]), "unique soldier id")
+		ids[state.allies.id[i]] = true
 	assert_eq(ids.size(), 15, "all ids retained")
 	var removing: BattleState = _make_state(10)
 	removing.squad_x = 2500
 	var removed_ids: Dictionary = {}
 	for i: int in range(7, 10):
-		removed_ids[removing.allies[i].id] = true
+		removed_ids[removing.allies.id[i]] = true
 	_add_strip(removing, 50, [["sub", 3], ["mul", 2]])
 	Gates.update(removing)
 	assert_eq(removing.allies.size(), 7, "removed soldier count")

@@ -18,10 +18,8 @@ func _mk_state(p_seed: int, p_waves: Array = []) -> BattleState:
 	var st := BattleState.new()
 	st.seed = p_seed
 	st.rng = Xorshift32.new(p_seed)
-	for i: int in range(BattleRules.START_ALLIES):
-		var s := BSoldier.new(st.new_id(), BattleRules.ALLY, BattleRules.START_X, BattleRules.ALLY_FRONT_Z, BattleRules.ALLY_HP)
-		s.slot = i
-		st.allies.append(s)
+	for _i: int in range(BattleRules.START_ALLIES):
+		st.allies.add(st.new_id(), BattleRules.START_X, BattleRules.ALLY_FRONT_Z, BattleRules.ALLY_HP)
 	st.fixture_waves = p_waves.duplicate(true)
 	return st
 
@@ -34,8 +32,8 @@ func _tick(st: BattleState) -> void:
 
 func _kill_all(st: BattleState) -> void:
 	for g: EnemyGroup in st.groups:
-		for s: BSoldier in g.soldiers:
-			s.hp = 0
+		for i: int in g.soldiers.size():
+			g.soldiers.hp[i] = 0
 	st.remove_dead()
 	st.events = []
 
@@ -57,15 +55,14 @@ func test_fixture_wave_spawns_on_exact_ticks() -> void:
 	assert_eq(g.id, int(st.events[1]["id"]), "group_spawn id matches")
 	assert_eq(g.soldiers.size(), 3, "soldier count")
 	var ally_ids: Dictionary = {}
-	for s: BSoldier in st.allies:
-		ally_ids[s.id] = true
+	for id: int in st.allies.id:
+		ally_ids[id] = true
 	for i: int in range(g.soldiers.size()):
-		var s: BSoldier = g.soldiers[i]
-		assert_eq(s.team, BattleRules.ENEMY, "enemy team")
-		assert_eq(s.hp, BattleRules.ENEMY_HP, "enemy hp")
-		assert_eq(s.slot, i, "slot index")
-		assert_eq(s.group_id, g.id, "group id link")
-		assert_true(not ally_ids.has(s.id), "fresh unique soldier id")
+		assert_eq(g.soldiers.team, BattleRules.ENEMY, "enemy team")
+		assert_eq(g.soldiers.hp[i], BattleRules.ENEMY_HP, "enemy hp")
+		assert_eq(g.soldiers.slot[i], i, "slot index")
+		assert_eq(g.soldiers.group_id, g.id, "group id link")
+		assert_true(not ally_ids.has(g.soldiers.id[i]), "fresh unique soldier id")
 	assert_eq(int(st.wave_tick), 1, "wave_tick advanced")
 	for i: int in range(29):
 		_tick(st)  # ticks 1..29: nothing due
@@ -191,16 +188,16 @@ func test_wave_clears_only_after_last_group_dies() -> void:
 	assert_eq(st.groups[0].x, 4000, "stable order: first fixture group first")
 	assert_eq(st.groups[1].x, 6000, "stable order: second fixture group second")
 	assert_eq(st.wave_group_ids.size(), 2, "wave group ids tracked")
-	for s: BSoldier in st.groups[0].soldiers:
-		s.hp = 0
+	for i: int in st.groups[0].soldiers.size():
+		st.groups[0].soldiers.hp[i] = 0
 	st.remove_dead()
 	st.events = []
 	Waves.check_clear(st)
 	assert_true(st.events.is_empty(), "no wave_cleared while one group lives")
 	assert_eq(int(st.wave_tick), 1, "wave still running")
 	assert_eq(int(st.wave), 0, "wave not incremented yet")
-	for s: BSoldier in st.groups[0].soldiers:
-		s.hp = 0
+	for i: int in st.groups[0].soldiers.size():
+		st.groups[0].soldiers.hp[i] = 0
 	st.remove_dead()
 	st.events = []
 	Waves.check_clear(st)
@@ -216,8 +213,8 @@ func test_next_wave_starts_exactly_wave_gap_ticks_later() -> void:
 		{"t": 0, "kind": "group", "count": 2, "x": 4000, "speed": 100},
 	]}])
 	_tick(st)  # tick 0: wave 0 starts, group spawns
-	for s: BSoldier in st.groups[0].soldiers:
-		s.hp = 0
+	for i: int in st.groups[0].soldiers.size():
+		st.groups[0].soldiers.hp[i] = 0
 	st.remove_dead()
 	st.events = []
 	_tick(st)  # tick 1: wave_cleared
@@ -243,8 +240,8 @@ func test_fixture_waves_used_before_generated() -> void:
 	assert_eq(st.groups[0].soldiers.size(), 7, "fixture count 7")
 	assert_eq(st.groups[0].x, 3000, "fixture x")
 	assert_eq(int(st.fixture_waves.size()), 1, "one fixture left")
-	for s: BSoldier in st.groups[0].soldiers:
-		s.hp = 0
+	for i: int in st.groups[0].soldiers.size():
+		st.groups[0].soldiers.hp[i] = 0
 	st.remove_dead()
 	st.events = []
 	_tick(st)  # tick 1: wave_cleared

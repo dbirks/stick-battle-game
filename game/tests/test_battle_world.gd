@@ -161,14 +161,12 @@ func test_gate_removing_a_paired_ally_frees_its_partner() -> void:
 	var s: BattleState = w.state
 	var g := EnemyGroup.new(s.new_id(), 5000, BattleRules.CONTACT_Z, 100, 0)
 	g.engaged = true
-	var e := BSoldier.new(s.new_id(), BattleRules.ENEMY, 5000, 600, BattleRules.ENEMY_HP, g.id)
-	g.soldiers.append(e)
+	var e: int = g.soldiers.add(s.new_id(), 5000, 600, BattleRules.ENEMY_HP)
 	s.groups.append(g)
-	var last: BSoldier = s.allies[2]
-	last.foe_id = e.id
-	e.foe_id = last.id
+	s.allies.foe[2] = g.soldiers.id[e]
+	g.soldiers.foe[e] = s.allies.id[2]
 	var strip := GateStrip.make(s.new_id(), BattleRules.ALLY_FRONT_Z, 0, [["sub", 1], ["sub", 1]])
 	s.strips.append(strip)
 	Gates.update(s)
 	assert_eq(s.allies.size(), 2, "sub 1 removed the highest slot")
-	assert_eq(e.foe_id, -1, "the removed ally's partner is free")
+	assert_eq(g.soldiers.foe[e], -1, "the removed ally's partner is free")

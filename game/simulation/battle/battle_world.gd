@@ -15,14 +15,11 @@ func reset(seed: int, fixture: Dictionary = {}) -> void:
 		state.fixture_waves = (fixture["waves"] as Array).duplicate(true)
 	var count: int = int(fixture.get("allies", BattleRules.START_ALLIES))
 	for i: int in count:
-		var s := BSoldier.new(state.new_id(), BattleRules.ALLY, state.squad_x, BattleRules.ALLY_FRONT_Z, BattleRules.ALLY_HP)
-		s.slot = i
-		state.allies.append(s)
+		state.allies.add(state.new_id(), state.squad_x, BattleRules.ALLY_FRONT_Z, BattleRules.ALLY_HP)
 	Formation.move_squad(state)
 	Formation.assign_slots(state)
-	for s: BSoldier in state.allies:
-		s.x = s.tx
-		s.z = s.tz
+	state.allies.x = state.allies.tx.duplicate()
+	state.allies.z = state.allies.tz.duplicate()
 
 func set_target_x(target_x: int) -> void:
 	state.target_x = -1 if target_x < 0 else clampi(target_x, 0, BattleRules.TRACK_W)

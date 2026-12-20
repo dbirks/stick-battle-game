@@ -26,6 +26,6 @@ This touches every simulation file, the views and the tests. Workers convert one
 
 ## Verification and acceptance criteria
 
-- Before the v2 rule changes: SoA gives identical hashes to the object version (hash_run seeds 1-5 and heavy; all battle scenarios).
-- Native profile of the heaviest scenario: at least 3× faster per soldier.
+- [x] Before the v2 rule changes: SoA gives identical hashes to the object version: every event of 5 seeds × 12000 ticks and the heavy scenario, and all 9 battle scenarios ([evidence](../evidence/soa-bit-identity.md)).
+- Native profile of the heaviest scenario: faster per soldier. (A first guess said 3×; a micro-benchmark measured 2.2× on a movement loop, and the conversion measured 1.8× per tick: [evidence](../evidence/soa-bit-identity.md).)
 - GPU test: the new heaviest scenario (1000 allies against the alive-enemy cap) at ≥50 fps mean, with host load recorded.

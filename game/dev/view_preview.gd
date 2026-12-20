@@ -61,32 +61,26 @@ func _process(_delta: float) -> void:
 
 ## A hand-built mid-battle state: a big ally squad, one engaged group in melee, one approaching group, a strip, bullets.
 static func _sample(s: BattleState) -> void:
-	s.allies.clear()
+	s.allies = Troops.new(BattleRules.ALLY, -1)
 	s.squad_x = 5000
 	var cols: int = 12
 	for i: int in 96:
-		var sol := BSoldier.new(s.new_id(), BattleRules.ALLY, 5000 + (2 * (i % cols) - (cols - 1)) * BattleRules.HALF_SPACING, -(i / cols) * BattleRules.SPACING, BattleRules.ALLY_HP)
-		sol.slot = i
-		s.allies.append(sol)
+		s.allies.add(s.new_id(), 5000 + (2 * (i % cols) - (cols - 1)) * BattleRules.HALF_SPACING, -(i / cols) * BattleRules.SPACING, BattleRules.ALLY_HP)
 	var near := EnemyGroup.new(s.new_id(), 5200, BattleRules.CONTACT_Z, 90, 0)
 	near.engaged = true
 	for i: int in 48:
-		var e := BSoldier.new(s.new_id(), BattleRules.ENEMY, 5200 + (2 * (i % 10) - 9) * BattleRules.HALF_SPACING, BattleRules.CONTACT_Z + (i / 10) * BattleRules.SPACING, BattleRules.ENEMY_HP, near.id)
-		e.slot = i
-		near.soldiers.append(e)
+		near.soldiers.add(s.new_id(), 5200 + (2 * (i % 10) - 9) * BattleRules.HALF_SPACING, BattleRules.CONTACT_Z + (i / 10) * BattleRules.SPACING, BattleRules.ENEMY_HP)
 	for i: int in 10:
-		near.soldiers[i].foe_id = s.allies[i + 1].id
-		s.allies[i + 1].foe_id = near.soldiers[i].id
-		near.soldiers[i].z = BattleRules.CONTACT_Z / 2 + BattleRules.MELEE_GAP
-		s.allies[i + 1].z = BattleRules.CONTACT_Z / 2 - BattleRules.MELEE_GAP
+		near.soldiers.foe[i] = s.allies.id[i + 1]
+		s.allies.foe[i + 1] = near.soldiers.id[i]
+		near.soldiers.z[i] = BattleRules.CONTACT_Z / 2 + BattleRules.MELEE_GAP
+		s.allies.z[i + 1] = BattleRules.CONTACT_Z / 2 - BattleRules.MELEE_GAP
 	s.groups.append(near)
 	var far := EnemyGroup.new(s.new_id(), 3000, 26000, 110, 0)
 	for i: int in 80:
-		var e := BSoldier.new(s.new_id(), BattleRules.ENEMY, 3000 + (2 * (i % 11) - 10) * BattleRules.HALF_SPACING, 26000 + (i / 11) * BattleRules.SPACING, BattleRules.ENEMY_HP, far.id)
-		e.slot = i
-		far.soldiers.append(e)
+		far.soldiers.add(s.new_id(), 3000 + (2 * (i % 11) - 10) * BattleRules.HALF_SPACING, 26000 + (i / 11) * BattleRules.SPACING, BattleRules.ENEMY_HP)
 	s.groups.append(far)
 	s.strips.append(GateStrip.make(s.new_id(), 12000, 0, [["add", 12], ["mul", 2]]))
 	s.strips.append(GateStrip.make(s.new_id(), 34000, 0, [["sub", 8], ["div", 2], ["add", 6]]))
 	for i: int in 40:
-		s.bullets.append(Bullet.new(s.new_id(), 3500 + (i * 157) % 3000, 1500 + (i * 997) % 20000, s.allies[i].id))
+		s.bullets.add(s.new_id(), 3500 + (i * 157) % 3000, 1500 + (i * 997) % 20000, s.allies.id[i])

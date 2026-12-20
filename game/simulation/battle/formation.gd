@@ -56,32 +56,44 @@ static func assign_slots(state: BattleState) -> void:
 	for g: EnemyGroup in state.groups:
 		_assign(g.soldiers, g.x, g.z, 1)
 
-static func _assign(soldiers: Array[BSoldier], center_x: int, front_z: int, z_sign: int) -> void:
-	var n: int = soldiers.size()
+static func _assign(t: Troops, center_x: int, front_z: int, z_sign: int) -> void:
+	var n: int = t.size()
 	var cols: int = cols_for(n)
 	var hs: int = BattleRules.HALF_SPACING
 	var sp: int = BattleRules.SPACING
+	var slots: PackedInt32Array = t.slot
+	var txs: PackedInt32Array = t.tx
+	var tzs: PackedInt32Array = t.tz
 	for i: int in n:
-		var s: BSoldier = soldiers[i]
-		s.slot = i
+		slots[i] = i
 		var col: int = i % cols
 		var d: int = 2 * col - (cols - 1)
-		s.tx = center_x + (d * hs if d >= 0 else -((-d) * hs))
-		s.tz = front_z + z_sign * (i / cols) * sp
+		txs[i] = center_x + (d * hs if d >= 0 else -((-d) * hs))
+		tzs[i] = front_z + z_sign * (i / cols) * sp
+	t.slot = slots
+	t.tx = txs
+	t.tz = tzs
 
 static func move_soldiers(state: BattleState) -> void:
 	_move_all(state.allies)
 	for g: EnemyGroup in state.groups:
 		_move_all(g.soldiers)
 
-static func _move_all(soldiers: Array[BSoldier]) -> void:
+static func _move_all(t: Troops) -> void:
 	var v: int = BattleRules.SOLDIER_SPEED
-	for s: BSoldier in soldiers:
-		var dx: int = s.tx - s.x
+	var xs: PackedInt32Array = t.x
+	var zs: PackedInt32Array = t.z
+	var txs: PackedInt32Array = t.tx
+	var tzs: PackedInt32Array = t.tz
+	var n: int = t.size()
+	for i: int in n:
+		var dx: int = txs[i] - xs[i]
 		if dx > v: dx = v
 		elif dx < -v: dx = -v
-		s.x += dx
-		var dz: int = s.tz - s.z
+		xs[i] += dx
+		var dz: int = tzs[i] - zs[i]
 		if dz > v: dz = v
 		elif dz < -v: dz = -v
-		s.z += dz
+		zs[i] += dz
+	t.x = xs
+	t.z = zs

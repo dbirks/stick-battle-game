@@ -45,17 +45,18 @@ Every gate strip can be reached: it takes `(45000 - 0) / 50 = 900` ticks to arri
 
 ## Data (`game/simulation/battle/*.gd`, orchestrator-owned types)
 
-- `BSoldier` holds these fields:
+- **Soldiers are struct-of-arrays (ADR-0015).** `Troops` (`troops.gd`) holds one army: the allies, or one enemy group's soldiers. It has `team`, `group_id` (-1 for allies), and one `PackedInt32Array` per field, all the same length. Index `i` across the arrays is one soldier, and index order is slot order:
   - `id`: unique within the run and never reused
-  - `team`: `ALLY = 0` or `ENEMY = 1`
   - `x`, `z`, `hp`
   - `cd`: melee cooldown ticks
   - `slot`: formation index, where 0 is the front row
   - `tx`, `tz`: movement target
-  - `group_id`: -1 for allies
-  - `foe_id`: melee partner, or -1
-- `EnemyGroup` holds `id`, `x` (fixed center), `z` (front), `speed`, `engaged: bool`, `soldiers: Array[BSoldier]` and `wave`.
-- `Bullet` holds `id`, `x`, `z`, `z0` (spawn z) and `owner_id`.
+  - `foe`: melee partner's id, or -1
+  - Methods: `size()`, `is_empty()`, `add(id, x, z, hp) -> index` (target = position, `cd` 0, `foe` -1, `slot` = index), `truncate(n)` (drop from the end), `compact(keep: PackedByteArray)` (keep in order), `index_of(id)`, `any_dead()`, `row(i)` = `[id, x, z, hp, cd, slot, foe]`, `rows()`.
+- `EnemyGroup` holds `id`, `x` (fixed center), `z` (front), `speed`, `engaged: bool`, `soldiers: Troops` and `wave`.
+- **Bullets** are `Shots` (`shots.gd`): `PackedInt32Array` columns `id`, `x`, `z`, `z0` (spawn z), `owner`, kept in id order. Methods: `size()`, `is_empty()`, `add(id, x, z, owner) -> index` (`z0 = z`), `compact(keep)`, `row(i)` = `[id, x, z, z0, owner]`, `rows()`.
+- **Hot-loop rule (measured: 2.6× faster, and correct).** Packed arrays are copy-on-write values. In a loop, copy each column you use into a typed local (`var xs: PackedInt32Array = t.x`), read and write the local, and assign every written column back (`t.x = xs`) before the function returns and before calling anything that reads that army. Never keep a column local across a call that changes the army's size.
+- The removed `BSoldier` and `Bullet` classes have no replacement: there are no soldier objects. Code that needs "a soldier" uses (army, index), or the id.
 - `GatePanel` holds `x0`, `x1`, `op` (`"add" | "sub" | "mul" | "div"`) and `n` (≥ 1; ≥ 2 for `mul` and `div`).
 - `GateStrip` holds these fields:
   - `id`, `z`, `panels: Array[GatePanel]`
@@ -69,16 +70,16 @@ Every gate strip can be reached: it takes `(45000 - 0) / 50 = 900` ticks to arri
   - `gap_remaining`
   - `next_id`: for soldiers, groups, bullets and strips alike
   - `squad_x`, `target_x`: -1 means none
-  - `allies: Array[BSoldier]`, kept sorted by slot
+  - `allies: Troops`, kept in slot order
   - `groups: Array[EnemyGroup]`, kept sorted by id
-  - `bullets: Array[Bullet]`, kept sorted by id
+  - `bullets: Shots`, kept in id order
   - `strips: Array[GateStrip]`, kept sorted by id
   - `kills`, `ally_losses`
   - `fixture_waves: Array`: fixture waves not yet started
   - `pending: Array[Dictionary]`: the current wave's not-yet-emitted events
   - `wave_group_ids: Array[int]`
   - `events: Array[Dictionary]`: this tick's events, cleared at the start of `step()`
-  - Helpers: `new_id() -> int`, `emit(type, fields)`, `alive_enemy_count()`, `canonical() -> Dictionary`
+  - Helpers: `new_id() -> int`, `emit(type, fields)`, `alive_enemy_count()`, `find_group(id)`, `remove_dead()`, `static clear_foes(t: Troops, gone_ids: Dictionary)` (sets `foe = -1` where the foe id is a key), `canonical() -> Dictionary`
 
 ## Formation
 
@@ -103,8 +104,8 @@ For `n` soldiers:
   - `sub`: `max(0, c - n)`
   - `mul`: `min(cap, c * n)`
   - `div`: `c / n` (floor)
-- New soldiers get new ids and take the next slots. They start at their slot target with full HP, `cd = 0` and `foe_id = -1`.
-- Removed soldiers are the highest slots. They emit `gate_loss` and are not counted as kills or `ally_losses`. Their melee partners get `foe_id = -1`, as in `remove_dead`.
+- New soldiers get new ids and take the next slots. They start at their slot target with full HP, `cd = 0` and `foe = -1`.
+- Removed soldiers are the highest slots. They emit `gate_loss` and are not counted as kills or `ally_losses`. Their melee partners get `foe = -1`, as in `remove_dead`.
 - **Enemy crossing:** once per (strip, group). It applies when `group.z <= strip.z` and the group id is not in `strip.crossed`. When a strip spawns, every existing group with `z < strip.z` is added to `crossed` without applying anything, because those groups are already past it. Waves calls `Gates.on_strip_spawned(state, strip)` right after adding the strip, and that call does the marking.
 - **Ally crossing:** once per strip. It applies when `strip.z <= ALLY_FRONT_Z` and not `ally_crossed`, using `squad_x`.
 - A group reduced to 0 is removed and emits `group_destroyed`. Allies reduced to 0 set the phase to `defeat`.
@@ -113,16 +114,16 @@ For `n` soldiers:
 
 For each engaged group, in id order:
 1. Take its front row: alive soldiers with `slot < cols(group)`, sorted by `(x, id)`.
-2. Take the ally front row: alive allies with `slot < cols(allies)` and `foe_id == -1` (not already paired this tick), sorted by `(x, id)`.
+2. Take the ally front row: alive allies with `slot < cols(allies)` and `foe == -1` (not already paired this tick), sorted by `(x, id)`.
 3. Pair element `i` with element `i` for `i < min(len_a, len_b)`.
-4. Pairs persist while both partners live. Pairing runs only for soldiers whose `foe_id` is -1 or whose partner died.
+4. Pairs persist while both partners live. Pairing runs only for soldiers whose `foe` is -1 or whose partner died.
 5. A paired soldier's target is `(mid_x, CONTACT_Z / 2 - MELEE_GAP)` for the ally and `(mid_x, CONTACT_Z / 2 + MELEE_GAP)` for the enemy, where `mid_x = (a.x + e.x) / 2`.
 6. Attack: a paired soldier with `cd == 0` and `abs(dz) <= 2 * MELEE_GAP + SOLDIER_SPEED` to its partner deals its team's damage and sets `cd` to its attack interval, emitting `melee_hit`. Otherwise `cd` decreases toward 0.
 7. Damage is applied immediately, in soldier id order, so a soldier at hp ≤ 0 deals no damage later in the same tick.
 
 ## Fire
 
-- Allies with `foe_id == -1` fire on the `FIRE_INTERVAL` rule, emitting `shot`.
+- Allies with `foe == -1` fire on the `FIRE_INTERVAL` rule, emitting `shot`.
 - A bullet moves `+BULLET_SPEED`. It then hits the first living enemy soldier, ordered by `(z, id)`, that matches the hit rule; the soldier must have `hp > 0`. The hit deals `BULLET_DAMAGE`, emits `hit`, and removes the bullet.
 - Check a group's bounding box before checking its soldiers.
 
@@ -140,7 +141,7 @@ For each engaged group, in id order:
 10. `BattleState.remove_dead`: the only place soldiers leave because of damage.
     - Every soldier with `hp <= 0` is removed exactly once and emits `kill` (`{"id", "team"}`).
     - Enemy kills add to `kills`, ally deaths add to `ally_losses`, and empty groups emit `group_destroyed`.
-    - Partners of the dead get `foe_id = -1`.
+    - Partners of the dead get `foe = -1`.
     - The phase becomes `defeat` when no allies remain.
 11. `Waves.check_clear`: the wave is cleared when all its events have been emitted and no group from it survives. It emits `wave_cleared` and starts the gap.
 12. `tick += 1`.
@@ -173,9 +174,9 @@ static func parse_fixture(value: Variant) -> Dictionary   # {"fixture": Dictiona
 
 Canonical state (schema 3, keys exactly these):
 - `schema`, `tick`, `seed`, `rng`, `phase`, `wave`, `wave_tick`, `gap_remaining`, `next_id`, `squad_x`, `target_x`, `kills`, `ally_losses`
-- `allies`: `[[id, x, z, hp, cd, slot, foe_id], ...]` in slot order
-- `groups`: `[{"id", "x", "z", "speed", "engaged", "wave", "soldiers": [[id, x, z, hp, cd, slot, foe_id], ...]}]`
-- `bullets`: `[[id, x, z, z0, owner_id], ...]`
+- `allies`: `[[id, x, z, hp, cd, slot, foe], ...]` in slot order
+- `groups`: `[{"id", "x", "z", "speed", "engaged", "wave", "soldiers": [[id, x, z, hp, cd, slot, foe], ...]}]`
+- `bullets`: `[[id, x, z, z0, owner], ...]`
 - `strips`: `[{"id", "z", "wave", "ally_crossed", "crossed", "panels": [[x0, x1, op, n], ...]}]`
 - `pending`, `fixture_waves`, `wave_group_ids`
 
@@ -221,7 +222,7 @@ Battle observation (what the player can see; normalized and rounded to 4 decimal
 - World → view: `X = (x - 5000) / 1000.0` m and `Z = -z / 1000.0` m, so the enemy side is `-Z`, with `Y` up.
 - Every view node has `func bind(world: BattleWorld) -> void` and `func refresh(events: Array[Dictionary]) -> void`. `refresh` runs once per rendered frame after the scene steps. Views must not mutate state.
 - Crowds use one `MultiMesh` per team, with procedural stick meshes animated in a vertex shader. The reference is `spikes/3d-crowd/`.
-  - Instance custom data: `x` = phase, `y` = attack (1 when `foe_id >= 0`), `z` = hit flash.
+  - Instance custom data: `x` = phase, `y` = attack (1 when `foe >= 0`), `z` = hit flash.
   - Write `multimesh.buffer` in bulk. Do not loop over `set_instance_transform` per soldier.
 - Displayed counts always come from the state (`allies.size()`, `group.soldiers.size()`).
 - Parts. Each is one script with no `.tscn`; the preview and `battle.tscn` instantiate it with `new()`.
@@ -236,6 +237,17 @@ Battle observation (what the player can see; normalized and rounded to 4 decimal
     - Screens: `show_screen("start" | "playing" | "result")`, with result showing the wave reached and kills.
     - Signals `start_pressed` and `retry_pressed`. Buttons are at least 120×56 px.
     - Node names used by tests: `WaveLabel`, `KillsLabel`, `StartButton`, `RetryButton`, `ResultLabel`.
+
+## File ownership (v2 wave B: struct-of-arrays, ADR-0015)
+
+| Path | Owner |
+|---|---|
+| `troops.gd`, `shots.gd`, `battle_state.gd`, `enemy_group.gd`, `battle_world.gd`, `game/dev/*`, `game/scenes/battle.*`, `game/tests/test_battle_world.gd`, docs | orchestrator |
+| `formation.gd`, `game/tests/test_formation.gd` | worker `soa-formation` |
+| `melee.gd`, `game/tests/test_melee.gd` | worker `soa-melee` |
+| `fire.gd`, `game/tests/test_fire.gd` | worker `soa-fire` |
+| `gates.gd`, `waves.gd`, `game/tests/test_gates.gd`, `game/tests/test_waves.gd` | worker `soa-gates` |
+| `game/view3d/crowd_view.gd`, `game/view3d/gate_view.gd`, `game/tests/test_crowd_view.gd`, `game/tests/test_gate_view.gd` | worker `soa-views` |
 
 ## File ownership (wave 1)
 

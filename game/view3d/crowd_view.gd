@@ -8,9 +8,9 @@ extends Node3D
 ## persistent max-capacity scratch arrays whose constant floats are pre-filled
 ## when they grow, so each frame rewrites only the five per-soldier floats and
 ## publishes an exact-size slice (MultiMesh validates buffer size against
-## instance_count). Kill events resolve against the previous frame's soldier
-## references instead of a per-frame position dictionary. Published buffers are
-## float-identical to the original per-soldier computation (see
+## instance_count). Kill events resolve against persistent previous-frame
+## soldier columns instead of a per-frame position dictionary. Published buffers
+## are float-identical to the original per-soldier computation (see
 ## tests/test_crowd_view.gd reference test).
 
 const FIGURE_SCALE: float = 0.48 # 1.88 m mesh -> 0.9024 m figures.
@@ -47,20 +47,24 @@ var _bullet_basis: PackedFloat32Array
 var _scratch_ally := PackedFloat32Array()
 var _scratch_enemy := PackedFloat32Array()
 var _scratch_bullets := PackedFloat32Array()
-## Previous frame's soldier lists. BSoldier objects stay alive while
-## referenced, with their last x/z, so kill events can resolve positions.
-## The outer list is untyped: GDScript has no nested typed collections; its
-## elements are the groups' Array[BSoldier] soldiers arrays at cache time.
-var _prev_allies: Array[BSoldier] = []
-var _prev_lists: Array = []
+## Previous frame's soldier columns. The packed buffers are grown only when
+## needed and overwritten in place, so caching never allocates per soldier.
+## Enemy soldiers are flattened in group/index order to preserve death order.
+var _prev_ally_ids: PackedInt32Array = PackedInt32Array()
+var _prev_ally_xs: PackedInt32Array = PackedInt32Array()
+var _prev_ally_zs: PackedInt32Array = PackedInt32Array()
+var _prev_enemy_ids: PackedInt32Array = PackedInt32Array()
+var _prev_enemy_xs: PackedInt32Array = PackedInt32Array()
+var _prev_enemy_zs: PackedInt32Array = PackedInt32Array()
+var _prev_ally_count: int = 0
+var _prev_enemy_count: int = 0
 
 
 func bind(world: BattleWorld) -> void:
 	_world = world
 	_hit_flashes.clear()
 	death_effects.clear()
-	_prev_allies = []
-	_prev_lists.clear()
+	_clear_previous()
 	_init_constants()
 	_clear_instances()
 	var mesh: ArrayMesh = StickMesh.build()
@@ -125,17 +129,58 @@ func refresh(events: Array[Dictionary]) -> void:
 	_advance_deaths(_frame_delta())
 	_write_deaths()
 	# Kill events refer to the previous frame's soldiers; cache after events.
-	_prev_allies = _world.state.allies
-	_prev_lists.clear()
-	for group: EnemyGroup in _world.state.groups:
-		_prev_lists.append(group.soldiers)
+	_cache_previous()
 
 
 func on_restart() -> void:
 	_hit_flashes.clear()
 	death_effects.clear()
-	_prev_allies = []
-	_prev_lists.clear()
+	_clear_previous()
+
+
+func _clear_previous() -> void:
+	_prev_ally_count = 0
+	_prev_enemy_count = 0
+
+
+## Copies positions into persistent packed buffers. Unlike keeping a Troops
+## reference, these values remain the previous frame after the simulation
+## compacts or replaces its columns. Buffer capacity is retained across refreshes.
+func _cache_previous() -> void:
+	var allies: Troops = _world.state.allies
+	var ally_ids: PackedInt32Array = allies.id
+	var ally_xs: PackedInt32Array = allies.x
+	var ally_zs: PackedInt32Array = allies.z
+	var ally_count: int = allies.size()
+	if _prev_ally_ids.size() < ally_count:
+		_prev_ally_ids.resize(ally_count)
+		_prev_ally_xs.resize(ally_count)
+		_prev_ally_zs.resize(ally_count)
+	for i: int in ally_count:
+		_prev_ally_ids[i] = ally_ids[i]
+		_prev_ally_xs[i] = ally_xs[i]
+		_prev_ally_zs[i] = ally_zs[i]
+	_prev_ally_count = ally_count
+
+	var enemy_count: int = 0
+	for group: EnemyGroup in _world.state.groups:
+		enemy_count += group.soldiers.size()
+	if _prev_enemy_ids.size() < enemy_count:
+		_prev_enemy_ids.resize(enemy_count)
+		_prev_enemy_xs.resize(enemy_count)
+		_prev_enemy_zs.resize(enemy_count)
+	var offset: int = 0
+	for group: EnemyGroup in _world.state.groups:
+		var soldiers: Troops = group.soldiers
+		var ids: PackedInt32Array = soldiers.id
+		var xs: PackedInt32Array = soldiers.x
+		var zs: PackedInt32Array = soldiers.z
+		for i: int in soldiers.size():
+			_prev_enemy_ids[offset] = ids[i]
+			_prev_enemy_xs[offset] = xs[i]
+			_prev_enemy_zs[offset] = zs[i]
+			offset += 1
+	_prev_enemy_count = enemy_count
 
 
 func _stick_material() -> ShaderMaterial:
@@ -195,26 +240,27 @@ func _process_events(events: Array[Dictionary]) -> void:
 		_spawn_deaths(killed)
 
 
-## One pass over the previous frame's soldiers resolves this frame's kills, so
+## One pass over the previous frame's columns resolves this frame's kills, so
 ## no per-frame position dictionary is needed. Insertion order of `killed`
 ## matches remove_dead's emission order (allies, then groups in array order).
 func _spawn_deaths(killed: Dictionary) -> void:
-	for soldier: BSoldier in _prev_allies:
-		if killed.has(soldier.id):
-			_spawn_death(soldier, int(killed[soldier.id]))
-	for list: Array[BSoldier] in _prev_lists:
-		for soldier: BSoldier in list:
-			if killed.has(soldier.id):
-				_spawn_death(soldier, int(killed[soldier.id]))
+	for i: int in _prev_ally_count:
+		var id: int = _prev_ally_ids[i]
+		if killed.has(id):
+			_spawn_death(id, _prev_ally_xs[i], _prev_ally_zs[i], int(killed[id]))
+	for i: int in _prev_enemy_count:
+		var id: int = _prev_enemy_ids[i]
+		if killed.has(id):
+			_spawn_death(id, _prev_enemy_xs[i], _prev_enemy_zs[i], int(killed[id]))
 
-func _spawn_death(soldier: BSoldier, team: int) -> void:
+func _spawn_death(id: int, x: int, z: int, team: int) -> void:
 	while death_effects.size() >= MAX_DEATHS:
 		death_effects.pop_front()
 	death_effects.append({
-		"position": _map_position(soldier.x, soldier.z),
+		"position": _map_position(x, z),
 		"team": team,
 		"age": 0.0,
-		"phase": float((soldier.id * 37) % 100) / 100.0,
+		"phase": float((id * 37) % 100) / 100.0,
 	})
 
 
@@ -234,7 +280,11 @@ func _decay_hit_flashes() -> void:
 
 
 func _write_allies(mm: MultiMesh) -> void:
-	var soldiers: Array[BSoldier] = _world.state.allies
+	var soldiers: Troops = _world.state.allies
+	var ids: PackedInt32Array = soldiers.id
+	var xs: PackedInt32Array = soldiers.x
+	var zs: PackedInt32Array = soldiers.z
+	var foes: PackedInt32Array = soldiers.foe
 	var count: int = soldiers.size()
 	var needed: int = count * SOLDIER_FLOATS
 	var scratch: PackedFloat32Array = _grow_team(_scratch_ally, count, BattleRules.ALLY)
@@ -244,14 +294,15 @@ func _write_allies(mm: MultiMesh) -> void:
 	var offset: int = 0
 	# Inlined fill: only the five per-soldier floats change per frame; the
 	# basis, color, origin-y and padding floats were pre-filled by _grow_team.
-	for soldier: BSoldier in soldiers:
-		scratch[offset + 3] = float(soldier.x - BattleRules.START_X) / 1000.0
-		scratch[offset + 11] = -float(soldier.z) / 1000.0
-		scratch[offset + 16] = float((soldier.id * 37) % 100) / 100.0
-		scratch[offset + 17] = 1.0 if soldier.foe_id >= 0 else 0.0
+	for i: int in count:
+		var id: int = ids[i]
+		scratch[offset + 3] = float(xs[i] - BattleRules.START_X) / 1000.0
+		scratch[offset + 11] = -float(zs[i]) / 1000.0
+		scratch[offset + 16] = float((id * 37) % 100) / 100.0
+		scratch[offset + 17] = 1.0 if foes[i] >= 0 else 0.0
 		var flash: float = 0.0
-		if has_flashes and _hit_flashes.has(soldier.id):
-			flash = float(int(_hit_flashes[soldier.id])) / float(HIT_FLASH_FRAMES)
+		if has_flashes and _hit_flashes.has(id):
+			flash = float(int(_hit_flashes[id])) / float(HIT_FLASH_FRAMES)
 		scratch[offset + 18] = flash
 		offset += SOLDIER_FLOATS
 	mm.buffer = scratch.slice(0, needed)
@@ -270,14 +321,20 @@ func _write_enemies(mm: MultiMesh) -> void:
 	var has_flashes: bool = not _hit_flashes.is_empty()
 	var offset: int = 0
 	for group: EnemyGroup in _world.state.groups:
-		for soldier: BSoldier in group.soldiers:
-			scratch[offset + 3] = float(soldier.x - BattleRules.START_X) / 1000.0
-			scratch[offset + 11] = -float(soldier.z) / 1000.0
-			scratch[offset + 16] = float((soldier.id * 37) % 100) / 100.0
-			scratch[offset + 17] = 1.0 if soldier.foe_id >= 0 else 0.0
+		var soldiers: Troops = group.soldiers
+		var ids: PackedInt32Array = soldiers.id
+		var xs: PackedInt32Array = soldiers.x
+		var zs: PackedInt32Array = soldiers.z
+		var foes: PackedInt32Array = soldiers.foe
+		for i: int in soldiers.size():
+			var id: int = ids[i]
+			scratch[offset + 3] = float(xs[i] - BattleRules.START_X) / 1000.0
+			scratch[offset + 11] = -float(zs[i]) / 1000.0
+			scratch[offset + 16] = float((id * 37) % 100) / 100.0
+			scratch[offset + 17] = 1.0 if foes[i] >= 0 else 0.0
 			var flash: float = 0.0
-			if has_flashes and _hit_flashes.has(soldier.id):
-				flash = float(int(_hit_flashes[soldier.id])) / float(HIT_FLASH_FRAMES)
+			if has_flashes and _hit_flashes.has(id):
+				flash = float(int(_hit_flashes[id])) / float(HIT_FLASH_FRAMES)
 			scratch[offset + 18] = flash
 			offset += SOLDIER_FLOATS
 	mm.buffer = scratch.slice(0, needed)
@@ -323,16 +380,18 @@ func _prefill_team(scratch: PackedFloat32Array, from: int, to: int, team: int) -
 		offset += SOLDIER_FLOATS
 
 
-func _write_bullets(bullets: Array[Bullet]) -> void:
+func _write_bullets(bullets: Shots) -> void:
+	var xs: PackedInt32Array = bullets.x
+	var zs: PackedInt32Array = bullets.z
 	var count: int = bullets.size()
 	var needed: int = count * TRANSFORM_FLOATS
 	var scratch: PackedFloat32Array = _grow_bullets(_scratch_bullets, count)
 	bullet_mm.instance_count = count
 	bullet_mm.visible_instance_count = count
 	var offset: int = 0
-	for bullet: Bullet in bullets:
-		scratch[offset + 3] = float(bullet.x - BattleRules.START_X) / 1000.0
-		scratch[offset + 11] = -float(bullet.z) / 1000.0
+	for i: int in count:
+		scratch[offset + 3] = float(xs[i] - BattleRules.START_X) / 1000.0
+		scratch[offset + 11] = -float(zs[i]) / 1000.0
 		offset += TRANSFORM_FLOATS
 	bullet_mm.buffer = scratch.slice(0, needed)
 	_scratch_bullets = scratch

@@ -1,19 +1,17 @@
 extends GdTest
 ## Deterministic formation and movement tests using hand-built battle state.
 
-func _add_ally(state: BattleState, id: int, slot: int) -> BSoldier:
-	var s: BSoldier = BSoldier.new(id, BattleRules.ALLY, 0, 0, BattleRules.ALLY_HP)
-	s.slot = slot
-	state.allies.append(s)
-	return s
+func _add_ally(state: BattleState, id: int, slot: int) -> int:
+	var i: int = state.allies.add(id, 0, 0, BattleRules.ALLY_HP)
+	state.allies.slot[i] = slot
+	return i
 
-func _make_group(state: BattleState, group_id: int, count: int, z: int) -> EnemyGroup:
+func _make_group(state: BattleState, group_id: int, count: int, z: int, reverse_order: bool = false) -> EnemyGroup:
 	var g: EnemyGroup = EnemyGroup.new(group_id, 5000, z, 100, 0)
 	for i: int in count:
-		var s: BSoldier = BSoldier.new(1000 + group_id * 100 + i, BattleRules.ENEMY, 0, 0, BattleRules.ENEMY_HP)
-		s.slot = i
-		s.group_id = group_id
-		g.soldiers.append(s)
+		var source_i: int = count - 1 - i if reverse_order else i
+		var j: int = g.soldiers.add(1000 + group_id * 100 + source_i, 0, 0, BattleRules.ENEMY_HP)
+		g.soldiers.slot[j] = source_i
 	state.groups.append(g)
 	return g
 
@@ -69,23 +67,27 @@ func test_assign_slots_recompacts_after_removal() -> void:
 	var state: BattleState = BattleState.new()
 	for i: int in 5:
 		_add_ally(state, i + 1, i)
-	state.allies.remove_at(0)
+	var keep: PackedByteArray = PackedByteArray()
+	keep.resize(state.allies.size())
+	for i: int in state.allies.size():
+		keep[i] = 0 if i == 0 else 1
+	state.allies.compact(keep)
 	Formation.assign_slots(state)
 	assert_eq(state.allies.size(), 4, "four survivors remain")
 	for i: int in state.allies.size():
-		assert_eq(state.allies[i].id, i + 2, "old slot order is preserved")
-		assert_eq(state.allies[i].slot, i, "slots are compact")
-	assert_eq(state.allies[0].tx, 4550, "new front-left target")
-	assert_eq(state.allies[0].tz, 0, "new front row z")
-	assert_eq(state.allies[2].tx, 5450, "front row remains full")
-	assert_eq(state.allies[2].tz, 0, "third survivor is still front row")
-	assert_eq(state.allies[3].tz, -450, "last survivor moves to second row")
+		assert_eq(state.allies.id[i], i + 2, "old slot order is preserved")
+		assert_eq(state.allies.slot[i], i, "slots are compact")
+	assert_eq(state.allies.tx[0], 4550, "new front-left target")
+	assert_eq(state.allies.tz[0], 0, "new front row z")
+	assert_eq(state.allies.tx[2], 5450, "front row remains full")
+	assert_eq(state.allies.tz[2], 0, "third survivor is still front row")
+	assert_eq(state.allies.tz[3], -450, "last survivor moves to second row")
 
 ## Orchestrator: assign_slots no longer sorts; it relies on every mutation keeping slot order.
 ## This proves that invariant over long seeded runs with gates, melee, fire and deaths.
 func test_slot_order_invariant_holds_in_play() -> void:
 	for seed: int in [1, 2, 3, 4]:
-		var w := BattleWorld.new()
+		var w: BattleWorld = BattleWorld.new()
 		w.reset(seed, {"allies": 40})
 		for i: int in 2500:
 			if i % 200 == 0:
@@ -95,27 +97,26 @@ func test_slot_order_invariant_holds_in_play() -> void:
 				continue
 			# Between ticks slots may have gaps (the dead left), but order must be strictly increasing.
 			for k: int in range(1, w.state.allies.size()):
-				if w.state.allies[k].slot <= w.state.allies[k - 1].slot:
+				if w.state.allies.slot[k] <= w.state.allies.slot[k - 1]:
 					assert_true(false, "seed %d tick %d ally index %d out of slot order" % [seed, i, k])
 					return
 			for g: EnemyGroup in w.state.groups:
 				for k: int in range(1, g.soldiers.size()):
-					if g.soldiers[k].slot <= g.soldiers[k - 1].slot:
+					if g.soldiers.slot[k] <= g.soldiers.slot[k - 1]:
 						assert_true(false, "seed %d tick %d group %d index %d out of slot order" % [seed, i, g.id, k])
 						return
 	assert_true(true)
 
 func test_assign_slots_enemy_targets() -> void:
 	var state: BattleState = BattleState.new()
-	var g: EnemyGroup = _make_group(state, 7, 4, 600)
-	g.soldiers.reverse()
+	var g: EnemyGroup = _make_group(state, 7, 4, 600, true)
 	Formation.assign_slots(state)
 	var expected_x: Array[int] = [4550, 5000, 5450, 4550]
 	var expected_z: Array[int] = [600, 600, 600, 1050]
 	for i: int in g.soldiers.size():
-		assert_eq(g.soldiers[i].slot, i, "enemy slots are compact")
-		assert_eq(g.soldiers[i].tx, expected_x[i], "enemy target x for slot %d" % i)
-		assert_eq(g.soldiers[i].tz, expected_z[i], "enemy target z for slot %d" % i)
+		assert_eq(g.soldiers.slot[i], i, "enemy slots are compact")
+		assert_eq(g.soldiers.tx[i], expected_x[i], "enemy target x for slot %d" % i)
+		assert_eq(g.soldiers.tz[i], expected_z[i], "enemy target z for slot %d" % i)
 
 func test_march_groups_engages_once() -> void:
 	var state: BattleState = BattleState.new()
@@ -141,29 +142,28 @@ func test_march_groups_engages_once() -> void:
 
 func test_move_soldiers_converges_without_overshoot() -> void:
 	var state: BattleState = BattleState.new()
-	var ally: BSoldier = _add_ally(state, 1, 0)
-	ally.x = 0
-	ally.z = 1000
-	ally.tx = 250
-	ally.tz = -100
+	var ally: int = _add_ally(state, 1, 0)
+	state.allies.x[ally] = 0
+	state.allies.z[ally] = 1000
+	state.allies.tx[ally] = 250
+	state.allies.tz[ally] = -100
 	var g: EnemyGroup = EnemyGroup.new(1, 5000, 1000, 100, 0)
-	var enemy: BSoldier = BSoldier.new(2, BattleRules.ENEMY, 1000, 0, BattleRules.ENEMY_HP)
-	enemy.tx = 700
-	enemy.tz = 400
-	g.soldiers.append(enemy)
+	var enemy: int = g.soldiers.add(2, 1000, 0, BattleRules.ENEMY_HP)
+	g.soldiers.tx[enemy] = 700
+	g.soldiers.tz[enemy] = 400
 	state.groups.append(g)
 	Formation.move_soldiers(state)
-	assert_eq(ally.x, 200, "ally x moves by SOLDIER_SPEED")
-	assert_eq(ally.z, 800, "ally z moves by SOLDIER_SPEED")
-	assert_eq(enemy.x, 800, "enemy x moves by SOLDIER_SPEED")
-	assert_eq(enemy.z, 200, "enemy z moves by SOLDIER_SPEED")
+	assert_eq(state.allies.x[ally], 200, "ally x moves by SOLDIER_SPEED")
+	assert_eq(state.allies.z[ally], 800, "ally z moves by SOLDIER_SPEED")
+	assert_eq(g.soldiers.x[enemy], 800, "enemy x moves by SOLDIER_SPEED")
+	assert_eq(g.soldiers.z[enemy], 200, "enemy z moves by SOLDIER_SPEED")
 	for i: int in 5:
 		Formation.move_soldiers(state)
-		assert_true(ally.x >= 0 and ally.x <= 250, "ally x does not overshoot")
-		assert_true(ally.z >= -100 and ally.z <= 1000, "ally z does not overshoot")
-		assert_true(enemy.x >= 700 and enemy.x <= 1000, "enemy x does not overshoot")
-		assert_true(enemy.z >= 0 and enemy.z <= 400, "enemy z does not overshoot")
-	assert_eq(ally.x, 250, "ally reaches target x")
-	assert_eq(ally.z, -100, "ally reaches target z")
-	assert_eq(enemy.x, 700, "enemy reaches target x")
-	assert_eq(enemy.z, 400, "enemy reaches target z")
+		assert_true(state.allies.x[ally] >= 0 and state.allies.x[ally] <= 250, "ally x does not overshoot")
+		assert_true(state.allies.z[ally] >= -100 and state.allies.z[ally] <= 1000, "ally z does not overshoot")
+		assert_true(g.soldiers.x[enemy] >= 700 and g.soldiers.x[enemy] <= 1000, "enemy x does not overshoot")
+		assert_true(g.soldiers.z[enemy] >= 0 and g.soldiers.z[enemy] <= 400, "enemy z does not overshoot")
+	assert_eq(state.allies.x[ally], 250, "ally reaches target x")
+	assert_eq(state.allies.z[ally], -100, "ally reaches target z")
+	assert_eq(g.soldiers.x[enemy], 700, "enemy reaches target x")
+	assert_eq(g.soldiers.z[enemy], 400, "enemy reaches target z")

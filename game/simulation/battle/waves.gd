@@ -81,11 +81,7 @@ static func _spawn_group(state: BattleState, count: int, x: int, speed: int) -> 
 	state.wave_group_ids.append(gid)
 	for i: int in range(count):
 		var off: Vector2i = Formation.slot_offset(i, count)
-		var s := BSoldier.new(state.new_id(), BattleRules.ENEMY, x + off.x, BattleRules.SPAWN_Z + off.y, BattleRules.ENEMY_HP, gid)
-		s.slot = i
-		s.tx = s.x
-		s.tz = s.z
-		group.soldiers.append(s)
+		group.soldiers.add(state.new_id(), x + off.x, BattleRules.SPAWN_Z + off.y, BattleRules.ENEMY_HP)
 	state.emit("group_spawn", {"id": gid, "count": count, "x": x})
 
 static func _spawn_strip(state: BattleState, panels: Array) -> void:

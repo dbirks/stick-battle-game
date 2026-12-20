@@ -1,7 +1,12 @@
 class_name Fire extends RefCounted
-## Worker `fire`: ally auto-fire, bullets, hits (contract "Fire").
+## Worker `soa-fire`: ally auto-fire, bullets, hits (contract "Fire").
+## Struct-of-arrays (ADR-0015): allies are a Troops, bullets a Shots. Behaviour is
+## identical to the old object code: same events, same order, same hits.
 
 const X_BUCKET_SIZE: int = BattleRules.HIT_RADIUS * 2 + 1
+## _first_hit packs (group index, soldier index) into one int; -1 means no hit.
+const GROUP_SHIFT: int = 20
+const GROUP_MASK: int = (1 << GROUP_SHIFT) - 1
 
 static func update(state: BattleState) -> void:
 	var in_range: bool = false
@@ -10,196 +15,250 @@ static func update(state: BattleState) -> void:
 			in_range = true
 			break
 	if in_range:
-		# Valid armies rely on contract slot/id order; retain the old fallback for
-		# hand-built fixtures that violate that invariant.
-		var allies: Array[BSoldier] = state.allies
-		if not _allies_ordered(allies):
-			allies = allies.duplicate()
-			allies.sort_custom(func(a: BSoldier, b: BSoldier) -> bool: return a.id < b.id)
-		for ally: BSoldier in allies:
-			if ally.foe_id == -1 and (state.tick + ally.id * 7) % BattleRules.FIRE_INTERVAL == 0:
-				var shot: Bullet = Bullet.new(state.new_id(), ally.x, ally.z, ally.id)
-				state.bullets.append(shot)
-				state.emit("shot", {"id": shot.id, "owner": ally.id})
+		_fire_allies(state)
 	if state.bullets.is_empty():
 		return
-	# Bullet ids are ordered, and newly allocated ids are appended in that order.
-	var bullets: Array[Bullet] = state.bullets
-	if not _bullets_ordered(bullets):
-		bullets = bullets.duplicate()
-		bullets.sort_custom(func(a: Bullet, b: Bullet) -> bool: return a.id < b.id)
-	var bucket_indexes: Array = []
-	var bounds: Array = []
-	var ordered_flags: PackedByteArray = PackedByteArray()
+	var shots: Shots = state.bullets
+	# Contract keeps bullets in id order; hand-built fixtures may not. Process in id order.
+	if not _ids_ordered(shots.id):
+		_reorder_by_id(shots)
+	var bn: int = shots.size()
+	# Per-group bounding boxes and x-bucket index lists, built once per tick.
+	var zs: PackedInt32Array = shots.z
+	var bucket_indexes: Array[Dictionary] = []
+	var bounds: Array[PackedInt32Array] = []
 	for g: EnemyGroup in state.groups:
-		var data: Array = _group_data(g.soldiers, bullets)
+		var data: Array = _group_data(g.soldiers, zs, bn)
 		bucket_indexes.append(data[0])
 		bounds.append(data[1])
-		if data[2]:
-			ordered_flags.append(1)
-		else:
-			ordered_flags.append(0)
-	var bullet_count: int = bullets.size()
-	var write_index: int = 0
-	for read_index: int in range(bullet_count):
-		var b: Bullet = bullets[read_index]
-		var z_before: int = b.z
-		b.z += BattleRules.BULLET_SPEED
-		var target: BSoldier = _first_hit(state.groups, bucket_indexes, bounds, ordered_flags,
-			b.x, z_before, b.z)
-		if target != null:
-			target.hp -= BattleRules.BULLET_DAMAGE
-			state.emit("hit", {"bullet": b.id, "target": target.id})
+	# Bullet movement and hits, in id order.
+	var bz: PackedInt32Array = shots.z
+	var bz0: PackedInt32Array = shots.z0
+	var bx: PackedInt32Array = shots.x
+	var bid: PackedInt32Array = shots.id
+	var keep := PackedByteArray()
+	keep.resize(bn)
+	var kept: int = 0
+	for i: int in range(bn):
+		var z_before: int = bz[i]
+		var z_after: int = z_before + BattleRules.BULLET_SPEED
+		bz[i] = z_after
+		var hit: int = _first_hit(state.groups, bucket_indexes, bounds, bx[i], z_before, z_after)
+		if hit != -1:
+			var gi: int = hit >> GROUP_SHIFT
+			var si: int = hit & GROUP_MASK
+			var t: Troops = state.groups[gi].soldiers
+			var hps: PackedInt32Array = t.hp
+			hps[si] -= BattleRules.BULLET_DAMAGE
+			t.hp = hps
+			state.emit("hit", {"bullet": bid[i], "target": t.id[si]})
 			continue
-		if b.z - b.z0 > BattleRules.FIRE_RANGE or b.z < BattleRules.DESPAWN_Z \
-				or b.z > BattleRules.SPAWN_Z + 20000:
+		if z_after - bz0[i] > BattleRules.FIRE_RANGE or z_after < BattleRules.DESPAWN_Z \
+				or z_after > BattleRules.SPAWN_Z + 20000:
 			continue
-		bullets[write_index] = b
-		write_index += 1
-	bullets.resize(write_index)
-	state.bullets = bullets
+		keep[i] = 1
+		kept += 1
+	shots.z = bz
+	if kept != bn:
+		shots.compact(keep)
 
+## Allies fire in id order when foe == -1 and the cadence matches and a group is in range.
+static func _fire_allies(state: BattleState) -> void:
+	var allies: Troops = state.allies
+	var n: int = allies.size()
+	if n == 0:
+		return
+	var ids: PackedInt32Array = allies.id
+	var xs: PackedInt32Array = allies.x
+	var zs: PackedInt32Array = allies.z
+	var foes: PackedInt32Array = allies.foe
+	# Valid armies rely on contract slot/id order; retain the old fallback for
+	# hand-built fixtures that violate that invariant.
+	var order: PackedInt32Array = PackedInt32Array()
+	order.resize(n)
+	for i: int in range(n):
+		order[i] = i
+	if not _ids_ordered(ids):
+		var by_id: Dictionary = {}
+		for i: int in range(n):
+			by_id[ids[i]] = i
+		var sorted_ids: PackedInt32Array = ids.duplicate()
+		sorted_ids.sort()
+		for k: int in range(n):
+			order[k] = by_id[sorted_ids[k]]
+	var tick: int = state.tick
+	for k: int in range(n):
+		var i: int = order[k]
+		if foes[i] == -1 and (tick + ids[i] * 7) % BattleRules.FIRE_INTERVAL == 0:
+			var shot_id: int = state.new_id()
+			state.bullets.add(shot_id, xs[i], zs[i], ids[i])
+			state.emit("shot", {"id": shot_id, "owner": ids[i]})
 
-static func _allies_ordered(allies: Array[BSoldier]) -> bool:
-	for i: int in range(1, allies.size()):
-		if allies[i - 1].id > allies[i].id:
+static func _ids_ordered(ids: PackedInt32Array) -> bool:
+	for i: int in range(1, ids.size()):
+		if ids[i - 1] > ids[i]:
 			return false
 	return true
 
+## Rewrites a Shots' columns in id order (the old code sorted the bullet array).
+static func _reorder_by_id(shots: Shots) -> void:
+	var n: int = shots.size()
+	var ids: PackedInt32Array = shots.id
+	var by_id: Dictionary = {}
+	for i: int in range(n):
+		by_id[ids[i]] = i
+	var sorted_ids: PackedInt32Array = ids.duplicate()
+	sorted_ids.sort()
+	var new_id := PackedInt32Array()
+	var new_x := PackedInt32Array()
+	var new_z := PackedInt32Array()
+	var new_z0 := PackedInt32Array()
+	var new_owner := PackedInt32Array()
+	new_id.resize(n); new_x.resize(n); new_z.resize(n); new_z0.resize(n); new_owner.resize(n)
+	for k: int in range(n):
+		var i: int = by_id[sorted_ids[k]]
+		new_id[k] = ids[i]
+		new_x[k] = shots.x[i]
+		new_z[k] = shots.z[i]
+		new_z0[k] = shots.z0[i]
+		new_owner[k] = shots.owner[i]
+	shots.id = new_id
+	shots.x = new_x
+	shots.z = new_z
+	shots.z0 = new_z0
+	shots.owner = new_owner
 
-static func _bullets_ordered(bullets: Array[Bullet]) -> bool:
-	for i: int in range(1, bullets.size()):
-		if bullets[i - 1].id > bullets[i].id:
-			return false
-	return true
-
-
-static func _group_data(soldiers: Array[BSoldier], bullets: Array[Bullet]) -> Array:
-	var min_x: int = 0; var max_x: int = 0; var min_z: int = 0; var max_z: int = 0
+## Returns [buckets: Dictionary[int, PackedInt32Array], box: PackedInt32Array].
+## The box is [min_x, max_x, min_z, max_z] over soldiers alive at build time, empty if none.
+## Buckets stay empty when the box misses every bullet's post-move z window.
+static func _group_data(t: Troops, bullet_zs: PackedInt32Array, bullet_count: int) -> Array:
+	var xs: PackedInt32Array = t.x
+	var zs: PackedInt32Array = t.z
+	var hps: PackedInt32Array = t.hp
+	var min_x: int = 0
+	var max_x: int = 0
+	var min_z: int = 0
+	var max_z: int = 0
 	var found: bool = false
-	var previous_z: int = 0; var previous_id: int = 0
-	var has_previous: bool = false
-	var ordered: bool = true
-	for s: BSoldier in soldiers:
-		if has_previous and (previous_z > s.z or (previous_z == s.z and previous_id > s.id)):
-			ordered = false
-		previous_z = s.z; previous_id = s.id; has_previous = true
-		if s.hp <= 0:
+	for i: int in range(t.size()):
+		if hps[i] <= 0:
 			continue
 		if not found:
-			min_x = s.x; max_x = s.x; min_z = s.z; max_z = s.z
+			min_x = xs[i]; max_x = xs[i]; min_z = zs[i]; max_z = zs[i]
 			found = true
 		else:
-			min_x = mini(min_x, s.x); max_x = maxi(max_x, s.x)
-			min_z = mini(min_z, s.z); max_z = maxi(max_z, s.z)
-	var box: Array[int] = []
-	if found:
-		box = [min_x, max_x, min_z, max_z]
-	if not _overlaps_bullet(box, bullets):
-		return [{}, box, false]
-	return [_buckets(soldiers), box, ordered]
+			min_x = mini(min_x, xs[i]); max_x = maxi(max_x, xs[i])
+			min_z = mini(min_z, zs[i]); max_z = maxi(max_z, zs[i])
+	var box := PackedInt32Array()
+	if not found:
+		return [{}, box]
+	box = PackedInt32Array([min_x, max_x, min_z, max_z])
+	if not _overlaps_bullet(box, bullet_zs, bullet_count):
+		return [{}, box]
+	return [_buckets(t, xs, zs, hps), box]
 
-
-static func _buckets(soldiers: Array[BSoldier]) -> Dictionary:
-	var buckets: Dictionary = {}
-	for s: BSoldier in soldiers:
-		if s.hp <= 0:
+## Per group: live soldier indexes as packed index lists, sorted by (bucket, z, id).
+static func _buckets(t: Troops, xs: PackedInt32Array, zs: PackedInt32Array,
+		hps: PackedInt32Array) -> Dictionary:
+	var raw: Dictionary = {}
+	for i: int in range(t.size()):
+		if hps[i] <= 0:
 			continue
-		var bucket_id: int = _bucket_index(s.x)
-		if not buckets.has(bucket_id):
-			var new_bucket: Array[BSoldier] = []
-			buckets[bucket_id] = new_bucket
-		var bucket: Array[BSoldier] = buckets[bucket_id]
-		bucket.append(s)
+		var bucket_id: int = _bucket_index(xs[i])
+		if not raw.has(bucket_id):
+			raw[bucket_id] = []
+		var list: Array = raw[bucket_id]
+		list.append(i)
+	var ids: PackedInt32Array = t.id
+	var buckets: Dictionary = {}
+	for bucket_id: int in raw:
+		var list: Array = raw[bucket_id]
+		list.sort_custom(func(a: int, b: int) -> bool:
+			return zs[a] < zs[b] or (zs[a] == zs[b] and ids[a] < ids[b]))
+		var packed := PackedInt32Array()
+		packed.resize(list.size())
+		for k: int in range(list.size()):
+			packed[k] = list[k]
+		buckets[bucket_id] = packed
 	return buckets
-
 
 static func _bucket_index(x: int) -> int:
 	if x >= 0:
 		return x / X_BUCKET_SIZE
 	return -((-x + X_BUCKET_SIZE - 1) / X_BUCKET_SIZE)
 
-
-static func _overlaps_bullet(box: Array[int], bullets: Array[Bullet]) -> bool:
-	if box.is_empty():
-		return false
-	for b: Bullet in bullets:
-		var min_z: int = b.z - BattleRules.ENEMY_MAX_SPEED
-		var z_after: int = b.z + BattleRules.BULLET_SPEED
+static func _overlaps_bullet(box: PackedInt32Array, bullet_zs: PackedInt32Array,
+		bullet_count: int) -> bool:
+	for i: int in range(bullet_count):
+		var min_z: int = bullet_zs[i] - BattleRules.ENEMY_MAX_SPEED
+		var z_after: int = bullet_zs[i] + BattleRules.BULLET_SPEED
 		if box[3] >= min_z and box[2] <= z_after:
 			return true
 	return false
 
-
-static func _lower_bound(soldiers: Array[BSoldier], z: int) -> int:
+## First position in idxs whose soldier z is >= z (idxs sorted by z, then id).
+static func _lower_bound(idxs: PackedInt32Array, zs: PackedInt32Array, z: int) -> int:
 	var lo: int = 0
-	var hi: int = soldiers.size()
+	var hi: int = idxs.size()
 	while lo < hi:
 		var mid: int = (lo + hi) / 2
-		if soldiers[mid].z < z:
+		if zs[idxs[mid]] < z:
 			lo = mid + 1
 		else:
 			hi = mid
 	return lo
 
-
-static func _first_hit(groups: Array[EnemyGroup], bucket_indexes: Array, bounds: Array,
-		ordered_flags: PackedByteArray, bullet_x: int, z_before: int, z_after: int) -> BSoldier:
-	var target: BSoldier = null
+## Returns (group << GROUP_SHIFT) | soldier index of the first living enemy in hit
+## order (z, id), or -1. hp is read from the army column, so hits from earlier
+## bullets in the same tick are visible (a soldier at hp <= 0 cannot be hit again).
+static func _first_hit(groups: Array[EnemyGroup], bucket_indexes: Array[Dictionary],
+		bounds: Array[PackedInt32Array], bullet_x: int, z_before: int, z_after: int) -> int:
+	var best: int = -1
+	var target_z: int = 0
+	var target_id: int = 0
 	var min_z: int = z_before - BattleRules.ENEMY_MAX_SPEED
 	var min_bullet_x: int = bullet_x - BattleRules.HIT_RADIUS
 	var max_bullet_x: int = bullet_x + BattleRules.HIT_RADIUS
 	var first_bucket: int = _bucket_index(min_bullet_x)
 	var last_bucket: int = _bucket_index(max_bullet_x)
-	for gi: int in groups.size():
+	for gi: int in range(groups.size()):
 		var buckets: Dictionary = bucket_indexes[gi]
-		var box: Array[int] = bounds[gi]
-		var ordered: bool = ordered_flags[gi] != 0
-		if buckets.is_empty() or box.is_empty() or box[1] < min_bullet_x \
-				or box[0] > max_bullet_x or box[3] < min_z or box[2] > z_after:
+		if buckets.is_empty():
 			continue
-		if ordered:
-			for bucket_id: int in range(first_bucket, last_bucket + 1):
-				if not buckets.has(bucket_id):
-					continue
-				var soldiers: Array[BSoldier] = buckets[bucket_id]
-				var index: int = _lower_bound(soldiers, min_z)
-				if index >= soldiers.size():
-					continue
-				if target != null and soldiers[index].z > target.z:
-					continue
-				while index < soldiers.size():
-					var s: BSoldier = soldiers[index]
-					if s.z > z_after:
-						break
-					index += 1
-					if s.hp <= 0:
-						continue
-					var dx: int = s.x - bullet_x
-					if dx < 0:
-						dx = -dx
-					if dx > BattleRules.HIT_RADIUS:
-						continue
-					if target == null or s.z < target.z or (s.z == target.z and s.id < target.id):
-						target = s
+		var box: PackedInt32Array = bounds[gi]
+		if box.is_empty() or box[1] < min_bullet_x or box[0] > max_bullet_x \
+				or box[3] < min_z or box[2] > z_after:
+			continue
+		var t: Troops = groups[gi].soldiers
+		var zs: PackedInt32Array = t.z
+		var xs: PackedInt32Array = t.x
+		var ids: PackedInt32Array = t.id
+		var hps: PackedInt32Array = t.hp
+		for bucket_id: int in range(first_bucket, last_bucket + 1):
+			if not buckets.has(bucket_id):
+				continue
+			var idxs: PackedInt32Array = buckets[bucket_id]
+			var index: int = _lower_bound(idxs, zs, min_z)
+			if index >= idxs.size():
+				continue
+			if best != -1 and zs[idxs[index]] > target_z:
+				continue
+			while index < idxs.size():
+				var si: int = idxs[index]
+				var sz: int = zs[si]
+				if sz > z_after:
 					break
-		else:
-			for bucket_id: int in range(first_bucket, last_bucket + 1):
-				if not buckets.has(bucket_id):
+				index += 1
+				if hps[si] <= 0:
 					continue
-				var soldiers: Array[BSoldier] = buckets[bucket_id]
-				for s: BSoldier in soldiers:
-					if s.z < min_z or s.z > z_after:
-						continue
-					if target != null and (s.z > target.z or (s.z == target.z and s.id >= target.id)):
-						continue
-					if s.hp <= 0:
-						continue
-					var dx: int = s.x - bullet_x
-					if dx < 0:
-						dx = -dx
-					if dx > BattleRules.HIT_RADIUS:
-						continue
-					if target == null or s.z < target.z or (s.z == target.z and s.id < target.id):
-						target = s
-	return target
+				var dx: int = xs[si] - bullet_x
+				if dx < 0:
+					dx = -dx
+				if dx > BattleRules.HIT_RADIUS:
+					continue
+				if best == -1 or sz < target_z or (sz == target_z and ids[si] < target_id):
+					target_z = sz
+					target_id = ids[si]
+					best = (gi << GROUP_SHIFT) | si
+				break
+	return best

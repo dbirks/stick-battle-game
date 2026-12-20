@@ -220,33 +220,36 @@ func _make_strip(strip: GateStrip) -> Node3D:
 ## Crowd geometry helpers. Kept as separate tight loops on purpose: a single
 ## pass with per-soldier branches measured ~3x slower per element than these
 ## branch-free scans on the busy dev host.
-static func _formation_center_z(soldiers: Array[BSoldier]) -> float:
+static func _formation_center_z(soldiers: Troops) -> float:
 	if soldiers.is_empty():
 		return 0.0
-	var min_z: int = soldiers[0].z
-	var max_z: int = soldiers[0].z
-	for soldier: BSoldier in soldiers:
-		min_z = mini(min_z, soldier.z)
-		max_z = maxi(max_z, soldier.z)
+	var zs: PackedInt32Array = soldiers.z
+	var min_z: int = zs[0]
+	var max_z: int = zs[0]
+	for i: int in soldiers.size():
+		min_z = mini(min_z, zs[i])
+		max_z = maxi(max_z, zs[i])
 	return float(min_z + max_z) * 0.5
 
 
-static func _formation_center_x(soldiers: Array[BSoldier]) -> float:
+static func _formation_center_x(soldiers: Troops) -> float:
 	if soldiers.is_empty():
 		return 5000.0
+	var xs: PackedInt32Array = soldiers.x
 	var total_x: int = 0
-	for soldier: BSoldier in soldiers:
-		total_x += soldier.x
+	for i: int in soldiers.size():
+		total_x += xs[i]
 	return float(total_x) / float(soldiers.size())
 
 
-static func _rear_half_center_z(soldiers: Array[BSoldier]) -> float:
+static func _rear_half_center_z(soldiers: Troops) -> float:
 	if soldiers.is_empty():
 		return 0.0
+	var zs: PackedInt32Array = soldiers.z
 	var first_rear: int = soldiers.size() / 2
 	var total_z: int = 0
 	for i: int in range(first_rear, soldiers.size()):
-		total_z += soldiers[i].z
+		total_z += zs[i]
 	return float(total_z) / float(soldiers.size() - first_rear)
 
 

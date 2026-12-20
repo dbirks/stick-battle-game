@@ -3,15 +3,18 @@ extends GdTest
 ## count bubbles for the ally squad and every enemy group, strips removed with state.
 
 
+func _add_soldier(troops: Troops, id: int, x: int, z: int, hp: int, slot: int) -> void:
+	var index: int = troops.add(id, x, z, hp)
+	troops.slot[index] = slot
+
+
 func _make_world() -> BattleWorld:
 	var world := BattleWorld.new()
 	var s: BattleState = world.state
 	s.strips.append(GateStrip.make(s.new_id(), 12000, 0, [["add", 12], ["mul", 2]]))
 	var group := EnemyGroup.new(s.new_id(), 3000, 26000, 100, 0)
 	for i: int in 9:
-		var e := BSoldier.new(s.new_id(), BattleRules.ENEMY, 3000, 26000, BattleRules.ENEMY_HP, group.id)
-		e.slot = i
-		group.soldiers.append(e)
+		_add_soldier(group.soldiers, s.new_id(), 3000, 26000, BattleRules.ENEMY_HP, i)
 	s.groups.append(group)
 	return world
 
@@ -47,20 +50,14 @@ func _make_camera_view(world: BattleWorld) -> Dictionary:
 func _make_engaged_world() -> BattleWorld:
 	var world: BattleWorld = BattleWorld.new()
 	var s: BattleState = world.state
-	s.allies.clear()
+	s.allies.truncate(0)
 	s.squad_x = 5000
 	for i: int in 12:
-		var ally: BSoldier = BSoldier.new(s.new_id(), BattleRules.ALLY, 5000,
-				-(i / 6) * 1000, BattleRules.ALLY_HP)
-		ally.slot = i
-		s.allies.append(ally)
+		_add_soldier(s.allies, s.new_id(), 5000, -(i / 6) * 1000, BattleRules.ALLY_HP, i)
 	var group: EnemyGroup = EnemyGroup.new(s.new_id(), 5000, 600, 0, 0)
 	group.engaged = true
 	for i: int in 6:
-		var enemy: BSoldier = BSoldier.new(s.new_id(), BattleRules.ENEMY, 5000, 600,
-				BattleRules.ENEMY_HP, group.id)
-		enemy.slot = i
-		group.soldiers.append(enemy)
+		_add_soldier(group.soldiers, s.new_id(), 5000, 600, BattleRules.ENEMY_HP, i)
 	s.groups.append(group)
 	return world
 
@@ -145,14 +142,11 @@ func test_engaged_bubble_uses_depth_and_stays_separated() -> void:
 func test_large_ally_bubble_clears_nearest_gate_labels() -> void:
 	var world: BattleWorld = BattleWorld.new()
 	var s: BattleState = world.state
-	s.allies.clear()
+	s.allies.truncate(0)
 	s.squad_x = 5000
 	for i: int in 300:
 		var offset: Vector2i = Formation.slot_offset(i, 300)
-		var ally: BSoldier = BSoldier.new(s.new_id(), BattleRules.ALLY, 5000 + offset.x,
-				-offset.y, BattleRules.ALLY_HP)
-		ally.slot = i
-		s.allies.append(ally)
+		_add_soldier(s.allies, s.new_id(), 5000 + offset.x, -offset.y, BattleRules.ALLY_HP, i)
 	var strip: GateStrip = GateStrip.make(s.new_id(), 2300, 0,
 			[["add", 3], ["add", 14], ["sub", 7]])
 	s.strips.append(strip)
@@ -202,14 +196,11 @@ func _assert_clears(rect: Rect2, others: Array[Rect2], msg: String) -> void:
 func test_fourteen_groups_behind_two_strips_hold_rules_across_refreshes() -> void:
 	var world: BattleWorld = BattleWorld.new()
 	var s: BattleState = world.state
-	s.allies.clear()
+	s.allies.truncate(0)
 	s.squad_x = 5000
 	for i: int in 60:
 		var offset: Vector2i = Formation.slot_offset(i, 60)
-		var ally: BSoldier = BSoldier.new(s.new_id(), BattleRules.ALLY, 5000 + offset.x,
-				-offset.y, BattleRules.ALLY_HP)
-		ally.slot = i
-		s.allies.append(ally)
+		_add_soldier(s.allies, s.new_id(), 5000 + offset.x, -offset.y, BattleRules.ALLY_HP, i)
 	for strip_z: int in [3000, 1500]:
 		s.strips.append(GateStrip.make(s.new_id(), strip_z, 0,
 				[["add", 5], ["mul", 2], ["sub", 3]]))
@@ -218,10 +209,7 @@ func test_fourteen_groups_behind_two_strips_hold_rules_across_refreshes() -> voi
 		var gz: int = 11000 + gi * 600
 		var group: EnemyGroup = EnemyGroup.new(s.new_id(), gx, gz, 0, 0)
 		for i: int in 8:
-			var enemy: BSoldier = BSoldier.new(s.new_id(), BattleRules.ENEMY, gx, gz,
-					BattleRules.ENEMY_HP, group.id)
-			enemy.slot = i
-			group.soldiers.append(enemy)
+			_add_soldier(group.soldiers, s.new_id(), gx, gz, BattleRules.ENEMY_HP, i)
 		s.groups.append(group)
 	var rig: Dictionary = _make_camera_view(world)
 	var viewport: SubViewport = rig["viewport"]
@@ -280,22 +268,16 @@ func test_fourteen_groups_behind_two_strips_hold_rules_across_refreshes() -> voi
 func test_engaged_enemy_bubble_clears_every_uncrossed_strip() -> void:
 	var world: BattleWorld = BattleWorld.new()
 	var s: BattleState = world.state
-	s.allies.clear()
+	s.allies.truncate(0)
 	s.squad_x = 5000
 	for i: int in 96:
 		var offset: Vector2i = Formation.slot_offset(i, 96)
-		var ally: BSoldier = BSoldier.new(s.new_id(), BattleRules.ALLY, 5000 + offset.x,
-				-offset.y, BattleRules.ALLY_HP)
-		ally.slot = i
-		s.allies.append(ally)
+		_add_soldier(s.allies, s.new_id(), 5000 + offset.x, -offset.y, BattleRules.ALLY_HP, i)
 	var group: EnemyGroup = EnemyGroup.new(s.new_id(), 2572, 600, 0, 3)
 	group.engaged = true
 	for i: int in 19:
 		var offset: Vector2i = Formation.slot_offset(i, 19)
-		var enemy: BSoldier = BSoldier.new(s.new_id(), BattleRules.ENEMY, 2572 + offset.x,
-				600 + offset.y, BattleRules.ENEMY_HP, group.id)
-		enemy.slot = i
-		group.soldiers.append(enemy)
+		_add_soldier(group.soldiers, s.new_id(), 2572 + offset.x, 600 + offset.y, BattleRules.ENEMY_HP, i)
 	s.groups.append(group)
 	s.strips.append(GateStrip.make(s.new_id(), 7100, 3,
 			[["mul", 3], ["mul", 3], ["div", 2]]))

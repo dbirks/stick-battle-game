@@ -11,9 +11,9 @@ var gap_remaining: int = 0
 var next_id: int = 1
 var squad_x: int = BattleRules.START_X
 var target_x: int = -1
-var allies: Array[BSoldier] = []
+var allies: Troops = Troops.new(BattleRules.ALLY, -1)
 var groups: Array[EnemyGroup] = []
-var bullets: Array[Bullet] = []
+var bullets: Shots = Shots.new()
 var strips: Array[GateStrip] = []
 var kills: int = 0
 var ally_losses: int = 0
@@ -50,66 +50,72 @@ func find_group(group_id: int) -> EnemyGroup:
 	return null
 
 ## Tick-order step 10: the only place damaged soldiers leave. Each emits `kill` exactly once.
+## Kill events: allies in index order, then each group in group order, soldiers in index order.
 func remove_dead() -> void:
 	if not _any_dead():
 		return
 	var dead_ids: Dictionary = {}
-	var survivors: Array[BSoldier] = []
-	for s: BSoldier in allies:
-		if s.hp <= 0:
-			dead_ids[s.id] = true
-			ally_losses += 1
-			emit("kill", {"id": s.id, "team": BattleRules.ALLY})
-		else:
-			survivors.append(s)
-	allies = survivors
+	_remove_dead_from(allies, dead_ids)
 	var kept_groups: Array[EnemyGroup] = []
 	for g: EnemyGroup in groups:
-		var alive: Array[BSoldier] = []
-		for s: BSoldier in g.soldiers:
-			if s.hp <= 0:
-				dead_ids[s.id] = true
-				kills += 1
-				emit("kill", {"id": s.id, "team": BattleRules.ENEMY})
-			else:
-				alive.append(s)
-		g.soldiers = alive
-		if alive.is_empty():
+		_remove_dead_from(g.soldiers, dead_ids)
+		if g.soldiers.is_empty():
 			emit("group_destroyed", {"group": g.id})
 		else:
 			kept_groups.append(g)
 	groups = kept_groups
 	if not dead_ids.is_empty():
-		for s: BSoldier in allies:
-			if dead_ids.has(s.foe_id):
-				s.foe_id = -1
+		clear_foes(allies, dead_ids)
 		for g: EnemyGroup in groups:
-			for s: BSoldier in g.soldiers:
-				if dead_ids.has(s.foe_id):
-					s.foe_id = -1
+			clear_foes(g.soldiers, dead_ids)
 	if allies.is_empty():
 		set_defeat()
 
+func _remove_dead_from(t: Troops, dead_ids: Dictionary) -> void:
+	if not t.any_dead():
+		return
+	var hp: PackedInt32Array = t.hp
+	var keep := PackedByteArray()
+	keep.resize(hp.size())
+	var ally: bool = t.team == BattleRules.ALLY
+	for i: int in hp.size():
+		if hp[i] <= 0:
+			var sid: int = t.id[i]
+			dead_ids[sid] = true
+			if ally:
+				ally_losses += 1
+			else:
+				kills += 1
+			emit("kill", {"id": sid, "team": t.team})
+		else:
+			keep[i] = 1
+	t.compact(keep)
+
+## Sets foe = -1 for every soldier of t whose foe id is in gone_ids.
+static func clear_foes(t: Troops, gone_ids: Dictionary) -> void:
+	var foe: PackedInt32Array = t.foe
+	var changed: bool = false
+	for i: int in foe.size():
+		if foe[i] != -1 and gone_ids.has(foe[i]):
+			foe[i] = -1
+			changed = true
+	if changed:
+		t.foe = foe
+
 func _any_dead() -> bool:
-	for s: BSoldier in allies:
-		if s.hp <= 0:
-			return true
+	if allies.any_dead():
+		return true
 	for g: EnemyGroup in groups:
-		for s: BSoldier in g.soldiers:
-			if s.hp <= 0:
-				return true
+		if g.soldiers.any_dead():
+			return true
 	return false
 
 func canonical() -> Dictionary:
-	var ally_rows: Array = []
-	for s: BSoldier in allies:
-		ally_rows.append(s.row())
+	var ally_rows: Array = allies.rows()
 	var group_rows: Array = []
 	for g: EnemyGroup in groups:
 		group_rows.append(g.canonical())
-	var bullet_rows: Array = []
-	for b: Bullet in bullets:
-		bullet_rows.append(b.row())
+	var bullet_rows: Array = bullets.rows()
 	var strip_rows: Array = []
 	for st: GateStrip in strips:
 		strip_rows.append(st.canonical())
