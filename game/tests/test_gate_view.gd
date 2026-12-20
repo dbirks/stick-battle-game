@@ -105,7 +105,7 @@ func test_panel_labels_use_readable_operator_glyphs() -> void:
 		assert_true(texts.has("+12") and texts.has("×2"), "panel labels are readable: %s" % str(texts))
 	view.free()
 
-func test_gate_event_flashes_pops_and_aggregates_crosser_average_text() -> void:
+func test_gate_event_flashes_pops_and_anchors_panel_feedback() -> void:
 	var world: BattleWorld = _make_world()
 	var view: GateView = _make_view(world)
 	view.refresh([])
@@ -131,8 +131,12 @@ func test_gate_event_flashes_pops_and_aggregates_crosser_average_text() -> void:
 		var label: Label3D = floats[0]
 		assert_eq(label.text, "+12", "floating text uses the gate operation")
 		assert_eq(label.modulate, GateView.OP_COLORS["add"], "floating text uses the op colour")
-		assert_true(absf(label.position.x + 0.75) < 0.0001, "floating text uses average crosser x")
-		assert_true(absf(label.position.z - 0.225) < 0.0001, "floating text uses average crosser z")
+		assert_true(absf(label.position.x - GateView._panel_center_x(strip.panels[0])) < 0.0001,
+				"floating text uses the panel centre")
+		assert_true(absf(label.position.y - (GateView.PANEL_HEIGHT + GateView.GATE_FLOAT_TOP_OFFSET)) < 0.0001,
+				"floating text sits just above the panel top edge")
+		assert_true(absf(label.position.z - (-float(strip.z) / 1000.0 + GateView.PANEL_DEPTH * 0.5)) < 0.0001,
+				"floating text stays on the strip")
 		var old_y: float = label.position.y
 		view.refresh([])
 		assert_true(label.position.y > old_y, "floating text rises on later refreshes")
@@ -144,8 +148,10 @@ func test_gate_event_flashes_pops_and_aggregates_crosser_average_text() -> void:
 		"before": 9, "after": 1, "added": 0, "removed": [group.soldiers.id[0]],
 	}
 	view.refresh([enemy_event])
-	var enemy_float: Label3D = view.get_node_or_null("GateFloat_1") as Label3D
-	assert_true(enemy_float != null, "enemy gate gets its own floating label")
+	var enemy_floats: Array[Label3D] = _active_floats(view)
+	assert_eq(enemy_floats.size(), 1, "one panel has one feedback label even for both teams")
+	var enemy_float: Label3D = enemy_floats[0] if enemy_floats.size() == 1 else null
+	assert_true(enemy_float != null, "enemy gate gets its small floating label")
 	if enemy_float != null:
 		assert_eq(enemy_float.text, "−1", "enemy floating text shows the net change")
 		assert_eq(enemy_float.modulate, GateView.ENEMY_COLOR, "enemy floating text is red")
@@ -227,16 +233,37 @@ func test_enemy_gate_aggregates_only_near_groups() -> void:
 
 func test_float_pool_is_capped() -> void:
 	var world: BattleWorld = _make_world()
+	var s: BattleState = world.state
+	s.strips[0] = GateStrip.make(s.strips[0].id, s.strips[0].z, 0,
+			[["add", 1], ["mul", 2], ["sub", 1]])
 	var view: GateView = _make_view(world)
-	var strip_id: int = world.state.strips[0].id
+	var strip_id: int = s.strips[0].id
 	var events: Array[Dictionary] = []
-	for i: int in GateView.GATE_FLOAT_POOL_SIZE + 6:
-		events.append({"type": "gate", "strip": strip_id + i, "team": BattleRules.ALLY,
-				"group": -1, "panel": 0, "op": "add", "n": 1, "crossers": [],
+	for panel: int in 3:
+		events.append({"type": "gate", "strip": strip_id, "team": BattleRules.ALLY,
+				"group": -1, "panel": panel, "op": "add", "n": 1, "crossers": [],
 				"added": 1, "removed": []})
 	view.refresh(events)
-	assert_eq(_active_floats(view).size(), GateView.GATE_FLOAT_POOL_SIZE,
-			"floating label pool never exceeds its cap")
+	var floats: Array[Label3D] = _active_floats(view)
+	assert_eq(floats.size(), 3, "three panels produce at most three feedback labels")
+	var panels_seen: Dictionary = {}
+	for label: Label3D in floats:
+		assert_eq(int(label.get_meta("gate_strip", -1)), strip_id, "only the latest strip is labelled")
+		panels_seen[int(label.get_meta("gate_panel", -1))] = true
+	assert_eq(panels_seen.size(), 3, "each panel has one label")
+	var newer: GateStrip = GateStrip.make(s.new_id(), 20000, 0,
+			[["add", 2], ["mul", 2], ["div", 2]])
+	s.strips.append(newer)
+	view.refresh([{"type": "gate", "strip": newer.id, "team": BattleRules.ALLY,
+			"group": -1, "panel": 0, "op": "add", "n": 2, "crossers": [],
+			"added": 2, "removed": []}])
+	floats = _active_floats(view)
+	assert_eq(floats.size(), 1, "crossing a newer strip immediately removes older labels")
+	if floats.size() == 1:
+		assert_eq(int(floats[0].get_meta("gate_strip", -1)), newer.id, "only newer strip remains")
+	for _i: int in GateView.GATE_FLOAT_LIFE_FRAMES:
+		view.refresh([])
+	assert_eq(_active_floats(view).size(), 0, "labels expire within about 0.8 seconds")
 	view.free()
 
 
@@ -268,4 +295,155 @@ func test_pickups_move_show_weapon_and_leave_with_state() -> void:
 	view.refresh([])
 	assert_true(view.get_node_or_null("Pickup_%d" % pickup.id) == null,
 			"pickup node is removed when state removes it")
+	view.free()
+
+
+func test_ally_badge_stays_on_screen_with_600_allies() -> void:
+	var world: BattleWorld = _make_world()
+	var s: BattleState = world.state
+	s.allies.truncate(0)
+	var cols: int = 18
+	for i: int in 600:
+		var row: int = i / cols
+		var col: int = i % cols
+		var x: int = 5000 + (2 * col - (cols - 1)) * BattleRules.HALF_SPACING
+		_add_soldier(s.allies, s.new_id(), x, -row * BattleRules.SPACING,
+				BattleRules.ALLY_HP, i)
+	var tree: SceneTree = Engine.get_main_loop() as SceneTree
+	var old_size: Vector2i = tree.root.size
+	tree.root.size = Vector2i(540, 960)
+	var camera: Camera3D = Camera3D.new()
+	tree.root.add_child(camera)
+	camera.fov = 55.0
+	camera.keep_aspect = Camera3D.KEEP_HEIGHT
+	camera.position = Vector3(0.0, 12.5, 22.0)
+	camera.rotation_degrees = Vector3(-15.0, 0.0, 0.0)
+	camera.current = true
+	var view: GateView = _make_view(world)
+	view.refresh([])
+	var badge: Label3D = view.get_node_or_null("AllyBadge") as Label3D
+	assert_true(badge != null, "600-allies badge exists")
+	if badge != null:
+		var viewport_size: Vector2 = tree.root.get_visible_rect().size
+		var raw_screen: Vector2 = camera.unproject_position(GateView._ally_badge_position(s.allies))
+		assert_true(raw_screen.y > viewport_size.y * GateView.BADGE_MAX_SCREEN_Y,
+				"600-allies fixture exercises the lower-screen clamp")
+		var screen: Vector2 = camera.unproject_position(badge.position)
+		assert_true(screen.x >= 0.0 and screen.x <= viewport_size.x, "badge stays horizontally on screen")
+		assert_true(screen.y >= 0.0 and screen.y <= viewport_size.y * GateView.BADGE_MAX_SCREEN_Y + 0.5,
+				"badge is clamped to the lower 90 percent of the view")
+		assert_true(badge.no_depth_test, "badge draws over strip panels")
+		assert_true(badge.render_priority >= 50, "badge has a high render priority")
+	for i: int in range(600, 1000):
+		var row: int = i / cols
+		var col: int = i % cols
+		var x: int = 5000 + (2 * col - (cols - 1)) * BattleRules.HALF_SPACING
+		_add_soldier(s.allies, s.new_id(), x, -row * BattleRules.SPACING,
+				BattleRules.ALLY_HP, i)
+	view.refresh([])
+	if badge != null:
+		var rear_anchor: Vector3 = GateView._ally_badge_position(s.allies)
+		assert_true(camera.is_position_behind(rear_anchor), "1000-allies fixture puts the rear anchor behind the camera")
+		var clamped_screen: Vector2 = camera.unproject_position(badge.position)
+		var clamped_viewport: Vector2 = tree.root.get_visible_rect().size
+		assert_true(clamped_screen.x >= 0.0 and clamped_screen.x <= clamped_viewport.x,
+				"badge remains horizontally visible with 1000 allies")
+		assert_true(clamped_screen.y >= 0.0 and clamped_screen.y <= clamped_viewport.y * GateView.BADGE_MAX_SCREEN_Y + 0.5,
+				"badge remains vertically visible with 1000 allies")
+	view.free()
+	camera.free()
+	tree.root.size = old_size
+
+
+func test_passed_strip_shrinks_and_fades_to_a_ground_line() -> void:
+	var world: BattleWorld = _make_world()
+	var strip: GateStrip = world.state.strips[0]
+	strip.z = -3000
+	var view: GateView = _make_view(world)
+	view.refresh([])
+	var node: Node3D = view.get_node_or_null("Strip_%d" % strip.id) as Node3D
+	assert_true(node != null, "passed strip remains until despawn")
+	if node != null:
+		var panel: MeshInstance3D = node.get_node_or_null("Panel0") as MeshInstance3D
+		assert_true(panel != null, "passed strip has a panel line")
+		if panel != null:
+			var mesh: BoxMesh = panel.mesh as BoxMesh
+			assert_true(absf(mesh.size.y - GateView.PASSED_PANEL_HEIGHT) < 0.0001,
+					"passed panel is reduced to a thin line")
+			var material: StandardMaterial3D = panel.material_override as StandardMaterial3D
+			assert_true(absf(material.albedo_color.a - GateView.PASSED_PANEL_ALPHA) < 0.0001,
+					"passed panel fades to alpha 0.12")
+			var frame: MeshInstance3D = panel.get_node_or_null("TopFrame") as MeshInstance3D
+			assert_true(frame != null and frame.mesh.size.y <= 0.05, "passed strip leaves a ground line")
+		var label: Label3D = node.get_node_or_null("GateLabel0") as Label3D
+		assert_true(label != null and label.modulate.a <= GateView.PASSED_PANEL_ALPHA + 0.0001,
+				"passed panel label fades with the strip")
+	view.free()
+
+
+func test_pickup_pad_uses_full_lane_width_and_large_overlay_labels() -> void:
+	var world: BattleWorld = _make_world()
+	var pickup: Pickup = Pickup.new(world.state.new_id(), 12000, 5000, BattleRules.RAPID)
+	pickup.x0 = 1000
+	pickup.x1 = 7000
+	world.state.pickups.append(pickup)
+	var view: GateView = _make_view(world)
+	view.refresh([])
+	var node: Node3D = view.get_node_or_null("Pickup_%d" % pickup.id) as Node3D
+	assert_true(node != null, "pickup exists")
+	if node != null:
+		var pad: MeshInstance3D = node.get_node_or_null("Pad") as MeshInstance3D
+		assert_true(pad != null, "pickup has a pad")
+		if pad != null:
+			var mesh: BoxMesh = pad.mesh as BoxMesh
+			assert_true(absf(mesh.size.x - 6.0) < 0.0001, "pad spans the full x0..x1 lane width")
+			assert_true(absf(mesh.size.z - 2.5) < 0.0001, "pad is about 2.5 metres deep")
+			var material: StandardMaterial3D = pad.material_override as StandardMaterial3D
+			assert_true(material.no_depth_test and material.render_priority >= 40,
+					"pad draws over strip panels")
+		var icon: Label3D = node.get_node_or_null("WeaponIcon") as Label3D
+		var weapon_name: Label3D = node.get_node_or_null("WeaponName") as Label3D
+		assert_true(icon != null and icon.font_size >= GateView.PICKUP_ICON_FONT_SIZE,
+				"weapon icon is large")
+		assert_true(weapon_name != null and weapon_name.font_size >= GateView.PICKUP_NAME_FONT_SIZE,
+				"weapon name is large")
+		assert_true(icon != null and icon.no_depth_test and icon.render_priority > 40,
+				"pickup labels draw over strip panels")
+	view.free()
+
+
+func test_enemy_feedback_only_uses_latest_strip() -> void:
+	var world: BattleWorld = _make_world()
+	var s: BattleState = world.state
+	var low_id_strip: GateStrip = s.strips[0]
+	var high_id_strip: GateStrip = GateStrip.make(s.new_id(), 20000, 0,
+			[["add", 2], ["mul", 2]])
+	s.strips.append(high_id_strip)
+	var view: GateView = _make_view(world)
+	var group: EnemyGroup = s.groups[0]
+	var high_event: Dictionary = {
+		"type": "gate", "strip": high_id_strip.id, "team": BattleRules.ENEMY,
+		"group": group.id, "panel": 0, "op": "add", "n": 2,
+		"crossers": [], "added": 2, "removed": [],
+	}
+	var low_event: Dictionary = high_event.duplicate()
+	low_event["strip"] = low_id_strip.id
+	view.refresh([high_event])
+	assert_eq(_active_floats(view).size(), 1, "first near enemy strip gets feedback")
+	view.refresh([low_event])
+	var floats: Array[Label3D] = _active_floats(view)
+	assert_eq(floats.size(), 1, "a newer enemy strip replaces the older label")
+	if floats.size() == 1:
+		assert_eq(int(floats[0].get_meta("gate_strip", -1)), low_id_strip.id,
+				"lower strip id is newer for enemies")
+		assert_eq(int(floats[0].get_meta("gate_team", -1)), BattleRules.ENEMY,
+				"enemy feedback remains enemy coloured")
+		assert_true(floats[0].font_size < GateView.GATE_FLOAT_FONT_SIZE,
+				"enemy feedback is small")
+	view.refresh([high_event])
+	floats = _active_floats(view)
+	assert_eq(floats.size(), 1, "an older enemy strip cannot take feedback back")
+	if floats.size() == 1:
+		assert_eq(int(floats[0].get_meta("gate_strip", -1)), low_id_strip.id,
+				"older enemy strip stays hidden")
 	view.free()

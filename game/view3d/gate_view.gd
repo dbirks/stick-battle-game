@@ -3,6 +3,11 @@ class_name GateView extends Node3D
 ## World -> view: X = (x - 5000) / 1000 m, Z = -z / 1000 m. Never mutates state.
 
 const PANEL_HEIGHT: float = 2.6
+const PASSED_PANEL_HEIGHT: float = 0.18
+const PASSED_HEIGHT_Z: int = -900
+const PASSED_FADE_Z: int = -3000
+const NORMAL_PANEL_ALPHA: float = 0.60
+const PASSED_PANEL_ALPHA: float = 0.12
 const PANEL_DEPTH: float = 0.16
 const PANEL_GAP: int = 120
 const FLASH_FRAMES: int = 18
@@ -22,20 +27,26 @@ const BADGE_FONT_SIZE: int = 96
 const BADGE_PIXEL_SIZE: float = 0.006
 const BADGE_OUTLINE_SIZE: int = 12
 const BADGE_REAR_OFFSET: int = 900
+const BADGE_SCREEN_MARGIN: float = 120.0
+const BADGE_MIN_PROJECT_DEPTH: float = 14.0
+const BADGE_MAX_SCREEN_Y: float = 0.90
 const ALLY_BADGE_Y: float = 0.35
 const ENEMY_BADGE_Y: float = 3.0
 const ENEMY_BADGE_MAX_Z: int = 40000
-const GATE_FLOAT_POOL_SIZE: int = 24
-const GATE_FLOAT_LIFE_FRAMES: int = 60
+const GATE_FLOAT_POOL_SIZE: int = 3
+const GATE_FLOAT_LIFE_FRAMES: int = 48
 const GATE_FLOAT_FADE_FRAMES: int = 12
-const GATE_FLOAT_RISE: float = 0.055
-const GATE_FLOAT_Y: float = 3.2
+const GATE_FLOAT_RISE: float = 0.012
+const GATE_FLOAT_Y: float = 3.2 # Legacy anchor; live feedback is panel-relative.
+const GATE_FLOAT_TOP_OFFSET: float = 0.35
 const GATE_FLOAT_FONT_SIZE: int = 80
 const ENEMY_GATE_FLOAT_FONT_SIZE: int = 48
 const GATE_FLOAT_PIXEL_SIZE: float = 0.007
 const GATE_FLOAT_OUTLINE_SIZE: int = 10
-const PICKUP_DEPTH: float = 2.4
-const PICKUP_LABEL_Y: float = 1.25
+const PICKUP_DEPTH: float = 2.5
+const PICKUP_LABEL_Y: float = 1.8
+const PICKUP_ICON_FONT_SIZE: int = 128
+const PICKUP_NAME_FONT_SIZE: int = 80
 const STICK_GLYPH: String = "♟"
 const WEAPON_ICONS: Array[String] = ["•", "»", "⋔", "●"]
 
@@ -50,9 +61,9 @@ var _ally_badge: Label3D
 var _group_badges: Dictionary = {} # group id -> Label3D
 var _pickups: Dictionary = {} # pickup id -> Node3D
 ## Floating labels are allocated once. Inactive labels stay detached from the
-## tree, so only live effects are visible and the pool can never exceed 24.
+## tree, so only live effects are visible and the pool can never exceed three.
 var _floats: Array[Label3D] = []
-var _float_life: PackedInt32Array = PackedInt32Array()
+var _float_life: PackedFloat32Array = PackedFloat32Array()
 var _float_net: PackedInt32Array = PackedInt32Array()
 var _float_keys: PackedStringArray = PackedStringArray()
 var _float_teams: PackedInt32Array = PackedInt32Array()
@@ -61,6 +72,12 @@ var _float_colors: Array[Color] = []
 var _float_in_tree: PackedByteArray = PackedByteArray()
 var _float_slots: Dictionary = {} # aggregate key -> pool slot
 var _next_float: int = 0
+var _float_strips: PackedInt32Array = PackedInt32Array()
+var _float_panels: PackedInt32Array = PackedInt32Array()
+var _float_rise: PackedFloat32Array = PackedFloat32Array()
+var _latest_ally_strip: int = -1
+var _latest_enemy_strip: int = -1
+var _feedback_strip: int = -1
 ## Reused scratch storage keeps refresh() free of per-frame dictionaries/arrays.
 var _live: Dictionary = {}
 var _expired_ids: Array[int] = []
@@ -81,6 +98,9 @@ func bind(world: BattleWorld) -> void:
 	_panel_nodes.clear()
 	_strip_labels.clear()
 	_next_float = 0
+	_latest_ally_strip = -1
+	_latest_enemy_strip = -1
+	_feedback_strip = -1
 
 
 func on_restart() -> void:
@@ -89,17 +109,21 @@ func on_restart() -> void:
 	for i: int in _float_life.size():
 		if _float_life[i] > 0:
 			_retire_float(i)
+	_latest_ally_strip = -1
+	_latest_enemy_strip = -1
+	_feedback_strip = -1
 
 
 func refresh(events: Array[Dictionary]) -> void:
 	if _world == null:
 		return
 	_ensure_float_pool()
+	var s: BattleState = _world.state
+	_refresh_latest_from_state(s)
 	# Age old effects first, so a new event gets a full lifetime and starts at
-	# the crossers' current average position rather than one frame late.
+	# its panel rather than one frame late.
 	_age_effects()
 	_apply_events(events)
-	var s: BattleState = _world.state
 	_sync_strips(s)
 	_sync_badges(s)
 	_sync_pickups(s)
@@ -151,10 +175,16 @@ func _apply_events(events: Array[Dictionary]) -> void:
 	for ev: Dictionary in events:
 		if String(ev.get("type", "")) != "gate":
 			continue
-		if ev.has("strip"):
-			var strip_id: int = int(ev["strip"])
-			_flash[strip_id] = FLASH_FRAMES
-			_pop[strip_id] = POP_FRAMES
+		var strip_id: int = int(ev.get("strip", -1))
+		var team: int = int(ev.get("team", BattleRules.ALLY))
+		if team == BattleRules.ALLY:
+			_note_ally_strip(strip_id)
+		elif team == BattleRules.ENEMY and _enemy_gate_visible(ev):
+			_note_enemy_strip(strip_id)
+		if not _is_feedback_strip(strip_id) or not _event_is_current(ev):
+			continue
+		_flash[strip_id] = FLASH_FRAMES
+		_pop[strip_id] = POP_FRAMES
 		_spawn_gate_float(ev)
 
 
@@ -177,11 +207,16 @@ func _age_effects() -> void:
 			_pop[id] = frames
 	for id: int in _expired_ids:
 		_pop.erase(id)
+	var float_delta: float = _frame_delta() * 60.0
 	for i: int in _float_life.size():
-		if _float_life[i] <= 0:
+		if _float_life[i] <= 0.0:
 			continue
-		_float_life[i] -= 1
+		_float_life[i] -= float_delta
 		if _float_life[i] <= 0:
+			_retire_float(i)
+			continue
+		var strip: GateStrip = _find_strip(_float_strips[i])
+		if strip == null or not _is_feedback_strip(_float_strips[i]):
 			_retire_float(i)
 			continue
 		var label: Label3D = _floats[i]
@@ -190,15 +225,106 @@ func _age_effects() -> void:
 			if group == null or group.z > ENEMY_BADGE_MAX_Z:
 				_retire_float(i)
 				continue
-		label.position.y += GATE_FLOAT_RISE
+		_float_rise[i] += GATE_FLOAT_RISE * float_delta
 		var alpha: float = minf(1.0, float(_float_life[i]) / float(GATE_FLOAT_FADE_FRAMES))
+		alpha *= _label_alpha_for_z(strip.z)
 		label.modulate = Color(_float_colors[i], alpha)
 		label.outline_modulate = Color(_float_colors[i].darkened(0.65), alpha)
 
 
+func _frame_delta() -> float:
+	# Cosmetic feedback lasts 0.8 seconds even on a slow rendered frame.
+	var delta: float = get_process_delta_time()
+	return delta if delta > 0.0 else 1.0 / 60.0
+
+
+func _refresh_latest_from_state(s: BattleState) -> void:
+	var latest: int = -1
+	for strip: GateStrip in s.strips:
+		if strip.ally_crossed:
+			latest = maxi(latest, strip.id)
+	if latest > _latest_ally_strip:
+		_latest_ally_strip = latest
+		_set_feedback_strip(latest)
+
+
+func _set_feedback_strip(strip_id: int) -> void:
+	if strip_id == _feedback_strip:
+		return
+	_feedback_strip = strip_id
+	_retire_floats_not_on_strip(strip_id)
+
+
+func _note_ally_strip(strip_id: int) -> void:
+	# Allies meet strips in increasing id order.
+	if strip_id < 0 or strip_id < _latest_ally_strip:
+		return
+	if strip_id > _latest_ally_strip:
+		_latest_ally_strip = strip_id
+	_set_feedback_strip(strip_id)
+
+
+func _note_enemy_strip(strip_id: int) -> void:
+	# Enemies meet strips in decreasing id order, so a lower id is newer.
+	if strip_id < 0:
+		return
+	if _latest_enemy_strip >= 0 and strip_id > _latest_enemy_strip:
+		return
+	_latest_enemy_strip = strip_id
+	_set_feedback_strip(strip_id)
+
+
+func _is_feedback_strip(strip_id: int) -> bool:
+	return strip_id == _feedback_strip
+
+
+func _event_is_current(ev: Dictionary) -> bool:
+	var strip_id: int = int(ev.get("strip", -1))
+	var team: int = int(ev.get("team", BattleRules.ALLY))
+	if team == BattleRules.ALLY:
+		return strip_id == _latest_ally_strip
+	if team == BattleRules.ENEMY:
+		return strip_id == _latest_enemy_strip and _enemy_gate_visible(ev)
+	return false
+
+
+func _find_strip(strip_id: int) -> GateStrip:
+	for strip: GateStrip in _world.state.strips:
+		if strip.id == strip_id:
+			return strip
+	return null
+
+
+func _retire_floats_not_on_strip(strip_id: int) -> void:
+	for i: int in _float_life.size():
+		if _float_life[i] > 0 and _float_strips[i] != strip_id:
+			_retire_float(i)
+
+
+static func _passed_fade_t(strip_z: int) -> float:
+	if strip_z >= 0:
+		return 0.0
+	return clampf(float(-strip_z) / float(-PASSED_FADE_Z), 0.0, 1.0)
+
+
+static func _panel_height_for_z(strip_z: int) -> float:
+	if strip_z >= 0:
+		return PANEL_HEIGHT
+	var t: float = clampf(float(-strip_z) / float(-PASSED_HEIGHT_Z), 0.0, 1.0)
+	return lerpf(PANEL_HEIGHT, PASSED_PANEL_HEIGHT, t)
+
+
+static func _panel_alpha_for_z(strip_z: int) -> float:
+	return lerpf(NORMAL_PANEL_ALPHA, PASSED_PANEL_ALPHA, _passed_fade_t(strip_z))
+
+
+static func _label_alpha_for_z(strip_z: int) -> float:
+	return lerpf(1.0, PASSED_PANEL_ALPHA, _passed_fade_t(strip_z))
+
+
 func _apply_effects() -> void:
 	for id: int in _strips:
-		var flashing: bool = _flash.has(id)
+		var flashing: bool = _flash.has(id) and _is_feedback_strip(id)
 		var mats: Array = _panel_mats[id]
 		for mat: StandardMaterial3D in mats:
 			mat.emission_enabled = flashing
@@ -207,14 +333,21 @@ func _apply_effects() -> void:
 				mat.emission_energy = 2.0
 		var pop_frames: int = int(_pop.get(id, 0))
 		var pop_scale: float = 1.0
-		if pop_frames > 0:
+		if pop_frames > 0 and _is_feedback_strip(id):
 			pop_scale += 0.18 * float(pop_frames) / float(POP_FRAMES)
 		var panels: Array = _panel_nodes[id]
 		for panel: MeshInstance3D in panels:
 			panel.scale = Vector3.ONE * pop_scale
 		var labels: Array = _strip_labels[id]
+		var strip: GateStrip = _find_strip(id)
+		var label_scale: float = 1.0
+		if strip != null:
+			label_scale = maxf(0.12, _panel_height_for_z(strip.z) / PANEL_HEIGHT)
 		for label: Label3D in labels:
-			label.scale = Vector3.ONE * pop_scale
+			label.scale = Vector3.ONE * pop_scale * label_scale
+	for i: int in _float_life.size():
+		if _float_life[i] > 0:
+			_update_float_visual(i)
 
 
 func _sync_strips(s: BattleState) -> void:
@@ -226,11 +359,15 @@ func _sync_strips(s: BattleState) -> void:
 			node = _make_strip(strip)
 			_strips[strip.id] = node
 		node.position.z = -float(strip.z) / 1000.0
+		_update_strip_visual(strip)
 	_expired_ids.clear()
 	for id: int in _strips:
 		if not _live.has(id):
 			_expired_ids.append(id)
 	for id: int in _expired_ids:
+		for i: int in _float_life.size():
+			if _float_life[i] > 0 and _float_strips[i] == id:
+				_retire_float(i)
 		_remove_node(_strips[id])
 		_strips.erase(id)
 		_flash.erase(id)
@@ -238,6 +375,63 @@ func _sync_strips(s: BattleState) -> void:
 		_panel_mats.erase(id)
 		_panel_nodes.erase(id)
 		_strip_labels.erase(id)
+
+
+func _update_strip_visual(strip: GateStrip) -> void:
+	var height: float = _panel_height_for_z(strip.z)
+	var panel_alpha: float = _panel_alpha_for_z(strip.z)
+	var label_alpha: float = _label_alpha_for_z(strip.z)
+	if _latest_ally_strip >= 0 and strip.id < _latest_ally_strip:
+		label_alpha = 0.0
+	var panels: Array = _panel_nodes[strip.id]
+	var labels: Array = _strip_labels[strip.id]
+	for i: int in panels.size():
+		var p: GatePanel = strip.panels[i]
+		var width: float = maxf(0.01, float(p.x1 - p.x0 - 2 * PANEL_GAP) / 1000.0)
+		var base_color: Color = OP_COLORS.get(p.op, Color("#9e9e9e"))
+		var panel: MeshInstance3D = panels[i]
+		var mesh: BoxMesh = panel.mesh as BoxMesh
+		mesh.size = Vector3(width, height, PANEL_DEPTH)
+		panel.position.y = height * 0.5
+		var material: StandardMaterial3D = panel.material_override as StandardMaterial3D
+		material.albedo_color = Color(base_color, panel_alpha)
+		var frame: MeshInstance3D = panel.get_node_or_null("TopFrame") as MeshInstance3D
+		if frame != null:
+			var frame_mesh: BoxMesh = frame.mesh as BoxMesh
+			if strip.z < 0:
+				frame_mesh.size = Vector3(width, 0.04, PANEL_DEPTH * 1.4)
+				frame.position.y = 0.03 - panel.position.y
+			else:
+				frame_mesh.size = Vector3(width, 0.16, PANEL_DEPTH * 1.4)
+				frame.position.y = height * 0.5 - 0.08
+			var frame_material: StandardMaterial3D = frame.material_override as StandardMaterial3D
+			frame_material.albedo_color = Color(base_color.lightened(0.35),
+					panel_alpha if strip.z < 0 else 1.0)
+		if i < labels.size():
+			var label: Label3D = labels[i]
+			label.position = Vector3(_panel_center_x(p), height * 0.52, PANEL_DEPTH)
+			label.modulate = Color(Color.WHITE, label_alpha)
+			label.outline_modulate = Color(Color("#101522"), label_alpha)
+			label.visible = label_alpha > 0.01
+
+
+func _update_float_visual(slot: int) -> void:
+	var strip: GateStrip = _find_strip(_float_strips[slot])
+	if strip == null:
+		return
+	var panel_index: int = _float_panels[slot]
+	if panel_index < 0 or panel_index >= strip.panels.size():
+		return
+	var label: Label3D = _floats[slot]
+	var alpha: float = minf(1.0, float(_float_life[slot]) / float(GATE_FLOAT_FADE_FRAMES))
+	alpha *= _label_alpha_for_z(strip.z)
+	label.modulate = Color(_float_colors[slot], alpha)
+	label.outline_modulate = Color(_float_colors[slot].darkened(0.65), alpha)
+	var height: float = _panel_height_for_z(strip.z)
+	label.scale = Vector3.ONE * maxf(0.18, height / PANEL_HEIGHT)
+	label.position = Vector3(_panel_center_x(strip.panels[panel_index]),
+			height + GATE_FLOAT_TOP_OFFSET + _float_rise[slot],
+			-float(strip.z) / 1000.0 + PANEL_DEPTH * 0.5)
 
 
 func _make_strip(strip: GateStrip) -> Node3D:
@@ -268,6 +462,7 @@ func _make_strip(strip: GateStrip) -> Node3D:
 		var frame_mesh: BoxMesh = BoxMesh.new()
 		frame_mesh.size = Vector3(width, 0.16, PANEL_DEPTH * 1.4)
 		var frame_mat: StandardMaterial3D = StandardMaterial3D.new()
+		frame_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 		frame_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 		frame_mat.disable_fog = true
 		frame_mat.albedo_color = base_color.lightened(0.35)
@@ -307,7 +502,8 @@ func _sync_badges(s: BattleState) -> void:
 		if _ally_badge == null:
 			_ally_badge = _make_badge("AllyBadge", ALLY_COLOR)
 		_ally_badge.text = str(s.allies.size())
-		_ally_badge.position = _ally_badge_position(s.allies)
+		_layout_badge(_ally_badge)
+		_ally_badge.position = _clamp_badge_to_view(_ally_badge_position(s.allies))
 	_live.clear()
 	for g: EnemyGroup in s.groups:
 		if g.z > ENEMY_BADGE_MAX_Z or g.soldiers.is_empty():
@@ -318,6 +514,7 @@ func _sync_badges(s: BattleState) -> void:
 			badge = _make_badge("GroupBadge_%d" % g.id, ENEMY_COLOR)
 			_group_badges[g.id] = badge
 		badge.text = str(g.soldiers.size())
+		_layout_badge(badge)
 		badge.position = _enemy_badge_position(g)
 	_expired_ids.clear()
 	for id: int in _group_badges:
@@ -338,9 +535,11 @@ func _make_badge(badge_name: String, color: Color) -> Label3D:
 	label.modulate = color
 	label.outline_modulate = color.darkened(0.65)
 	label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	label.no_depth_test = true
-	label.render_priority = 20
-	label.outline_render_priority = 19
+	label.render_priority = 50
+	label.outline_render_priority = 49
 	label.set_meta("badge_color", color)
 	var glyph: Label3D = Label3D.new()
 	glyph.name = "BadgeGlyph"
@@ -352,13 +551,25 @@ func _make_badge(badge_name: String, color: Color) -> Label3D:
 	glyph.modulate = color
 	glyph.outline_modulate = color.darkened(0.65)
 	glyph.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	glyph.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	glyph.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	glyph.no_depth_test = true
-	glyph.render_priority = 21
-	glyph.outline_render_priority = 20
-	glyph.position = Vector3(-0.55, 0.0, -0.02)
+	glyph.render_priority = 51
+	glyph.outline_render_priority = 50
+	glyph.position = Vector3(-0.35, 0.0, -0.02)
 	label.add_child(glyph)
+	_layout_badge(label)
 	add_child(label)
 	return label
+
+
+func _layout_badge(label: Label3D) -> void:
+	var glyph: Label3D = label.get_node_or_null("BadgeGlyph") as Label3D
+	if glyph == null:
+		return
+	# Keep the pawn outside the count rather than letting it cover the first digit.
+	var glyph_offset: float = 0.25 + float(label.text.length()) * BADGE_FONT_SIZE * BADGE_PIXEL_SIZE * 0.28
+	glyph.position.x = -glyph_offset
 
 
 static func _rear_centre(t: Troops, ally: bool) -> Vector2:
@@ -385,6 +596,36 @@ static func _ally_badge_position(t: Troops) -> Vector3:
 	var rear: Vector2 = _rear_centre(t, true)
 	return Vector3((rear.x - 5000.0) / 1000.0, ALLY_BADGE_Y,
 			-(rear.y - float(BADGE_REAR_OFFSET)) / 1000.0)
+
+
+static func clamp_screen_position(screen: Vector2, viewport_size: Vector2) -> Vector2:
+	if viewport_size.x <= 0.0 or viewport_size.y <= 0.0:
+		return screen
+	var margin: float = minf(BADGE_SCREEN_MARGIN, viewport_size.x * 0.25)
+	var min_y: float = viewport_size.y * 0.35
+	var max_y: float = maxf(min_y, viewport_size.y * BADGE_MAX_SCREEN_Y)
+	return Vector2(clampf(screen.x, margin, viewport_size.x - margin),
+			clampf(screen.y, min_y, max_y))
+
+
+func _clamp_badge_to_view(at: Vector3) -> Vector3:
+	var viewport: Viewport = get_viewport()
+	if viewport == null:
+		return at
+	var camera: Camera3D = viewport.get_camera_3d()
+	if camera == null:
+		return at
+	var viewport_size: Vector2 = viewport.get_visible_rect().size
+	var screen: Vector2 = Vector2(viewport_size.x * 0.5, viewport_size.y)
+	if not camera.is_position_behind(at):
+		screen = camera.unproject_position(at)
+	var clamped: Vector2 = clamp_screen_position(screen, viewport_size)
+	if clamped.is_equal_approx(screen):
+		return at
+	var depth: float = (at - camera.global_position).dot(-camera.global_transform.basis.z)
+	# A deep rear row can be almost against the chase camera. Re-project at a
+	# safe depth as well as clamping the screen point, so the badge stays small.
+	return camera.project_position(clamped, maxf(BADGE_MIN_PROJECT_DEPTH, depth))
 
 
 static func _enemy_badge_position(g: EnemyGroup) -> Vector3:
@@ -434,29 +675,29 @@ func _make_pickup(pickup: Pickup) -> Node3D:
 	node.set_meta("weapon", pickup.weapon)
 	var weapon: int = clampi(pickup.weapon, 0, BattleRules.WEAPON_NAMES.size() - 1)
 	var color: Color = _weapon_color(weapon)
-	var width: float = maxf(0.2, float(pickup.x1 - pickup.x0) / 1000.0)
+	var width: float = maxf(0.01, float(pickup.x1 - pickup.x0) / 1000.0)
 	var pad: MeshInstance3D = MeshInstance3D.new()
 	pad.name = "Pad"
 	var pad_mesh: BoxMesh = BoxMesh.new()
-	pad_mesh.size = Vector3(width, 0.05, PICKUP_DEPTH)
+	pad_mesh.size = Vector3(width, 0.08, PICKUP_DEPTH)
 	pad.mesh = pad_mesh
-	pad.material_override = _pickup_material(color, 0.52, 1.8)
+	pad.material_override = _pickup_material(color, 0.78, 3.2)
 	node.add_child(pad)
 	var glow: MeshInstance3D = MeshInstance3D.new()
 	glow.name = "GlowPad"
 	var glow_mesh: BoxMesh = BoxMesh.new()
-	glow_mesh.size = Vector3(width + 0.18, 0.025, PICKUP_DEPTH + 0.18)
+	glow_mesh.size = Vector3(width + 0.12, 0.03, PICKUP_DEPTH + 0.12)
 	glow.mesh = glow_mesh
-	glow.material_override = _pickup_material(color, 0.18, 2.4)
+	glow.material_override = _pickup_material(color, 0.30, 4.0)
 	glow.position.y = -0.02
 	node.add_child(glow)
-	var icon: Label3D = _make_pickup_label("WeaponIcon", WEAPON_ICONS[weapon], 80, 0.007, color,
-			Vector3(-0.55, PICKUP_LABEL_Y, 0.0))
+	var icon: Label3D = _make_pickup_label("WeaponIcon", WEAPON_ICONS[weapon],
+			PICKUP_ICON_FONT_SIZE, 0.008, color, Vector3(0.0, PICKUP_LABEL_Y + 0.65, 0.0))
 	icon.set_meta("weapon_icon", WEAPON_ICONS[weapon])
 	node.add_child(icon)
 	var weapon_name: String = String(BattleRules.WEAPON_NAMES[weapon])
-	var name_label: Label3D = _make_pickup_label("WeaponName", weapon_name, 64, 0.006,
-			Color.WHITE, Vector3(0.35, PICKUP_LABEL_Y, 0.0))
+	var name_label: Label3D = _make_pickup_label("WeaponName", weapon_name,
+			PICKUP_NAME_FONT_SIZE, 0.007, Color.WHITE, Vector3(0.0, PICKUP_LABEL_Y, 0.0))
 	name_label.set_meta("weapon_name", weapon_name)
 	node.add_child(name_label)
 	add_child(node)
@@ -468,6 +709,8 @@ static func _pickup_material(color: Color, alpha: float, energy: float) -> Stand
 	material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	material.disable_fog = true
+	material.no_depth_test = true
+	material.render_priority = 40
 	material.albedo_color = Color(color, alpha)
 	material.emission_enabled = true
 	material.emission = color
@@ -487,8 +730,8 @@ static func _make_pickup_label(label_name: String, text: String, font_size: int,
 	label.outline_modulate = Color("#101522")
 	label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	label.no_depth_test = true
-	label.render_priority = 20
-	label.outline_render_priority = 19
+	label.render_priority = 60
+	label.outline_render_priority = 59
 	label.position = at
 	return label
 
@@ -502,6 +745,9 @@ func _ensure_float_pool() -> void:
 	_float_groups.resize(GATE_FLOAT_POOL_SIZE)
 	_float_colors.resize(GATE_FLOAT_POOL_SIZE)
 	_float_in_tree.resize(GATE_FLOAT_POOL_SIZE)
+	_float_strips.resize(GATE_FLOAT_POOL_SIZE)
+	_float_panels.resize(GATE_FLOAT_POOL_SIZE)
+	_float_rise.resize(GATE_FLOAT_POOL_SIZE)
 	for i: int in GATE_FLOAT_POOL_SIZE:
 		var label: Label3D = Label3D.new()
 		label.name = "GateFloat_%d" % i
@@ -512,8 +758,8 @@ func _ensure_float_pool() -> void:
 		label.outline_modulate = Color("#101522")
 		label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 		label.no_depth_test = true
-		label.render_priority = 30
-		label.outline_render_priority = 29
+		label.render_priority = 55
+		label.outline_render_priority = 54
 		label.visible = false
 		_floats.append(label)
 		_float_net[i] = 0
@@ -522,19 +768,25 @@ func _ensure_float_pool() -> void:
 		_float_groups[i] = -1
 		_float_colors[i] = Color.WHITE
 		_float_in_tree[i] = 0
+		_float_strips[i] = -1
+		_float_panels[i] = -1
+		_float_rise[i] = 0.0
 
 
 func _clear_floats() -> void:
 	for label: Label3D in _floats:
 		_remove_node(label)
 	_floats.clear()
-	_float_life = PackedInt32Array()
+	_float_life = PackedFloat32Array()
 	_float_net = PackedInt32Array()
 	_float_keys = PackedStringArray()
 	_float_teams = PackedInt32Array()
 	_float_groups = PackedInt32Array()
 	_float_colors.clear()
 	_float_in_tree = PackedByteArray()
+	_float_strips = PackedInt32Array()
+	_float_panels = PackedInt32Array()
+	_float_rise = PackedFloat32Array()
 	_float_slots.clear()
 	_next_float = 0
 
@@ -559,6 +811,9 @@ func _retire_float(slot: int) -> void:
 	_float_net[slot] = 0
 	_float_teams[slot] = BattleRules.ALLY
 	_float_groups[slot] = -1
+	_float_strips[slot] = -1
+	_float_panels[slot] = -1
+	_float_rise[slot] = 0.0
 	var label: Label3D = _floats[slot]
 	if label.get_parent() != null:
 		label.get_parent().remove_child(label)
@@ -567,10 +822,9 @@ func _retire_float(slot: int) -> void:
 
 
 static func _gate_float_key(ev: Dictionary) -> String:
-	return "%d:%d:%d:%d" % [
-		int(ev.get("strip", -1)), int(ev.get("panel", 0)),
-		int(ev.get("team", BattleRules.ALLY)), int(ev.get("group", -1)),
-	]
+	# One feedback label per panel, shared by both teams so three panels never
+	# become a pile of ally and enemy labels at once.
+	return "%d:%d" % [int(ev.get("strip", -1)), int(ev.get("panel", 0))]
 
 
 static func _removed_count(ev: Dictionary) -> int:
@@ -597,25 +851,42 @@ func _enemy_gate_visible(ev: Dictionary) -> bool:
 	return group != null and group.z <= ENEMY_BADGE_MAX_Z
 
 
-## One pooled label per (strip, panel, team, group), with a running net change.
+## One pooled label per (strip, panel), anchored to that panel's top edge.
 func _spawn_gate_float(ev: Dictionary) -> void:
 	var team: int = int(ev.get("team", BattleRules.ALLY))
+	var strip_id: int = int(ev.get("strip", -1))
+	if not _is_feedback_strip(strip_id):
+		return
 	if team == BattleRules.ENEMY and not _enemy_gate_visible(ev):
+		return
+	var strip: GateStrip = _find_strip(strip_id)
+	if strip == null:
+		return
+	var panel_index: int = int(ev.get("panel", 0))
+	if panel_index < 0 or panel_index >= strip.panels.size():
 		return
 	var key: String = _gate_float_key(ev)
 	var slot: int = -1
+	var same_source: bool = false
 	if _float_slots.has(key):
 		slot = int(_float_slots[key])
 		if slot < 0 or slot >= _float_life.size() or _float_life[slot] <= 0:
 			_float_slots.erase(key)
 			slot = -1
+		else:
+			same_source = _float_teams[slot] == team and _float_groups[slot] == int(ev.get("group", -1))
 	if slot < 0:
 		slot = _take_float_slot()
 		_float_slots[key] = slot
 		_float_keys[slot] = key
 		_float_net[slot] = 0
-		_float_teams[slot] = team
-		_float_groups[slot] = int(ev.get("group", -1))
+	if not same_source:
+		_float_net[slot] = 0
+	_float_teams[slot] = team
+	_float_groups[slot] = int(ev.get("group", -1))
+	_float_strips[slot] = strip_id
+	_float_panels[slot] = panel_index
+	_float_rise[slot] = 0.0
 	var label: Label3D = _floats[slot]
 	var enemy: bool = team == BattleRules.ENEMY
 	var op: String = String(ev.get("op", ""))
@@ -627,7 +898,6 @@ func _spawn_gate_float(ev: Dictionary) -> void:
 	label.outline_size = GATE_FLOAT_OUTLINE_SIZE
 	label.modulate = color
 	label.outline_modulate = color.darkened(0.65)
-	label.position = _gate_float_position(ev)
 	label.visible = true
 	_float_life[slot] = GATE_FLOAT_LIFE_FRAMES
 	_float_colors[slot] = color
@@ -637,59 +907,7 @@ func _spawn_gate_float(ev: Dictionary) -> void:
 	label.set_meta("gate_key", key)
 	label.set_meta("gate_team", team)
 	label.set_meta("gate_op", op)
+	label.set_meta("gate_strip", strip_id)
+	label.set_meta("gate_panel", panel_index)
+	_update_float_visual(slot)
 	_next_float = (slot + 1) % _float_life.size()
-
-
-func _event_army(ev: Dictionary) -> Troops:
-	var s: BattleState = _world.state
-	if int(ev.get("team", BattleRules.ALLY)) == BattleRules.ENEMY:
-		var group: EnemyGroup = s.find_group(int(ev.get("group", -1)))
-		if group != null:
-			return group.soldiers
-		return null
-	return s.allies
-
-
-func _gate_float_position(ev: Dictionary) -> Vector3:
-	var army: Troops = _event_army(ev)
-	var crossers: Array = ev.get("crossers", [])
-	var total_x: float = 0.0
-	var total_z: float = 0.0
-	var count: int = 0
-	if army != null:
-		# This linear lookup is intentionally event-only. Labels are repositioned
-		# only by new events; refresh() never searches soldier ids every frame.
-		for id: Variant in crossers:
-			var index: int = army.index_of(int(id))
-			if index < 0:
-				continue
-			total_x += (float(army.x[index]) - 5000.0) / 1000.0
-			total_z += -float(army.z[index]) / 1000.0
-			count += 1
-	if count > 0:
-		return Vector3(total_x / float(count), GATE_FLOAT_Y, total_z / float(count))
-	# Removed crossers may already have left the army. A panel anchor is a
-	# truthful fallback for that rare event; never search ids every frame.
-	var strip_id: int = int(ev.get("strip", -1))
-	for strip: GateStrip in _world.state.strips:
-		if strip.id != strip_id:
-			continue
-		var panel_index: int = int(ev.get("panel", 0))
-		if panel_index >= 0 and panel_index < strip.panels.size():
-			var p: GatePanel = strip.panels[panel_index]
-			return Vector3(_panel_center_x(p), GATE_FLOAT_Y, -float(strip.z) / 1000.0)
-		break
-	if army != null and not army.is_empty():
-		return _army_average_position(army)
-	return Vector3(0.0, GATE_FLOAT_Y, 0.0)
-
-
-static func _army_average_position(t: Troops) -> Vector3:
-	if t.is_empty():
-		return Vector3(0.0, GATE_FLOAT_Y, 0.0)
-	var total_x: float = 0.0
-	var total_z: float = 0.0
-	for i: int in t.size():
-		total_x += (float(t.x[i]) - 5000.0) / 1000.0
-		total_z += -float(t.z[i]) / 1000.0
-	return Vector3(total_x / float(t.size()), GATE_FLOAT_Y, total_z / float(t.size()))

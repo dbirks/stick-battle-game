@@ -80,6 +80,24 @@ static func _sample(s: BattleState) -> void:
 	for i: int in 80:
 		far.soldiers.add(s.new_id(), 3000 + (2 * (i % 11) - 10) * BattleRules.HALF_SPACING, 26000 + (i / 11) * BattleRules.SPACING, BattleRules.ENEMY_HP)
 	s.groups.append(far)
+	# v2 (ADR-0016): big enemies with partial health, a boss, a pickup pad and an active weapon.
+	var brutes := EnemyGroup.new(s.new_id(), 7000, 9000, 110, 0, BattleRules.BRUTE)
+	for i: int in 6:
+		var off: Vector2i = Formation.slot_offset(i, 6, BattleRules.KIND_SIZE[BattleRules.BRUTE])
+		var b: int = brutes.soldiers.add(s.new_id(), 7000 + off.x, 9000 + off.y, BattleRules.KIND_HP[BattleRules.BRUTE], BattleRules.BRUTE)
+		brutes.soldiers.hp[b] = BattleRules.KIND_HP[BattleRules.BRUTE] * (6 - i) / 6
+	s.groups.append(brutes)
+	var giants := EnemyGroup.new(s.new_id(), 3500, 17000, 90, 0, BattleRules.GIANT)
+	for i: int in 2:
+		var off: Vector2i = Formation.slot_offset(i, 2, BattleRules.KIND_SIZE[BattleRules.GIANT])
+		giants.soldiers.add(s.new_id(), 3500 + off.x, 17000 + off.y, 700, BattleRules.GIANT)
+	s.groups.append(giants)
+	var boss := EnemyGroup.new(s.new_id(), 6000, 24000, 80, 0, BattleRules.BOSS)
+	boss.soldiers.add(s.new_id(), 6000, 24000, 1800, BattleRules.BOSS)
+	s.groups.append(boss)
+	s.pickups.append(Pickup.new(s.new_id(), 6000, 7000, BattleRules.SPREAD))
+	s.weapon = BattleRules.HEAVY
+	s.weapon_ticks = 450
 	s.strips.append(GateStrip.make(s.new_id(), 12000, 0, [["add", 12], ["mul", 2]]))
 	s.strips.append(GateStrip.make(s.new_id(), 34000, 0, [["sub", 8], ["div", 2], ["add", 6]]))
 	for i: int in 40:

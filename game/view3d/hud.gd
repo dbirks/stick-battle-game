@@ -10,6 +10,9 @@ const STICK_GLYPH: String = "♟"
 const TOP_LABEL_FONT_SIZE: int = 24
 const TOAST_SECONDS: float = 1.2
 const TOAST_TICKS: int = 72
+const TOAST_FONT_SIZE: int = 32
+const TOAST_DIV_FONT_SIZE: int = 40
+const TOAST_OUTLINE_SIZE: int = 7
 const MAX_TOASTS: int = 3
 const MAX_GATE_PANELS: int = 3
 const TOP_BAR_HEIGHT: float = 224.0
@@ -322,7 +325,7 @@ func _make_bar_style(color: Color) -> StyleBoxFlat:
 
 func _make_toast_label(label_name: String) -> Label:
 	var label: Label = _make_toast_segment_label(label_name)
-	label.custom_minimum_size = Vector2(0, 30)
+	label.custom_minimum_size = Vector2(0, 40)
 	# Keep Label.text as the plain, testable representation. The child row
 	# draws the same text so every operation retains its own colour.
 	label.self_modulate = Color(1, 1, 1, 0)
@@ -348,10 +351,10 @@ func _make_toast_segment_label(segment_name: String) -> Label:
 	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	label.add_theme_font_size_override("font_size", 24)
+	label.add_theme_font_size_override("font_size", TOAST_FONT_SIZE)
 	label.add_theme_color_override("font_color", Color.WHITE)
 	label.add_theme_color_override("font_outline_color", Color("#101522"))
-	label.add_theme_constant_override("outline_size", 5)
+	label.add_theme_constant_override("outline_size", TOAST_OUTLINE_SIZE)
 	return label
 
 
@@ -460,8 +463,12 @@ func _set_toast_text(toast_index: int, panels: Dictionary, after: int) -> void:
 		var segment: Label = row.get_child(i) as Label
 		if i < panel_ids.size():
 			var panel: Dictionary = panels[panel_ids[i]]
+			var op: String = String(panel["op"])
 			segment.text = String(panel["text"])
-			segment.add_theme_color_override("font_color", _op_color(String(panel["op"])))
+			segment.add_theme_font_size_override("font_size", TOAST_FONT_SIZE)
+			if op == "div":
+				segment.add_theme_font_size_override("font_size", TOAST_DIV_FONT_SIZE)
+			segment.add_theme_color_override("font_color", _op_color(op))
 			segment.visible = true
 		else:
 			segment.visible = false

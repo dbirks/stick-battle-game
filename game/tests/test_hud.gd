@@ -235,3 +235,25 @@ func test_boss_bar_visibility_and_value() -> void:
 	hud.refresh([])
 	assert_true(not boss_bar.visible, "BossBar hides when the boss is no longer alive")
 	hud.free()
+
+
+func test_gate_toast_division_is_legible() -> void:
+	var hud: Hud = Hud.new()
+	var world: BattleWorld = BattleWorld.new()
+	hud.bind(world)
+	var events: Array[Dictionary] = [{
+		"type": "gate", "strip": 1, "team": BattleRules.ALLY, "panel": 0,
+		"op": "div", "n": 3, "after": 695,
+	}]
+	hud.refresh(events)
+	var row: HBoxContainer = hud.gate_toast.get_node("OpRow") as HBoxContainer
+	var division: Label = row.get_child(0) as Label
+	assert_eq(division.text, "÷3", "division keeps the division glyph, never a slash")
+	assert_true(not division.text.contains("/"), "division is not rendered as plus-like slash text")
+	assert_eq(division.get_theme_font_size("font_size"), 40, "division glyph is enlarged so its dots stay distinct")
+	var after: Label = row.get_child(3) as Label
+	assert_eq(after.get_theme_font_size("font_size"), 32, "toast font is about 1.3x its former size")
+	assert_true(division.get_theme_constant("outline_size") >= 6, "toast has a strong dark outline")
+	assert_eq(division.get_theme_color("font_outline_color"), Color("#101522"), "toast outline is dark")
+	assert_eq(hud.gate_toast.text, "÷3 → 695", "division toast retains its readable text representation")
+	hud.free()
