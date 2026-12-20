@@ -9,11 +9,11 @@ import pytest
 
 from harness.adapters.fake_server import FakeGameServer
 from harness.adapters.godot_native import GodotSession, LaunchConfig, _kill_process, launch
-from harness.protocol import Capabilities, MoveAction, Observation, ProtocolError, StepResult
+from harness.protocol import POC_SCENE, Capabilities, MoveAction, Observation, ProtocolError, StepResult
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 GODOT_BIN = _REPO_ROOT / ".tools/godot/4.7.2/godot"
-MAIN_SCENE = _REPO_ROOT / "game/scenes/main.tscn"
+MAIN_SCENE = _REPO_ROOT / "game/scenes/poc.tscn"
 requires_real_godot = pytest.mark.skipif(
     not GODOT_BIN.exists() or not MAIN_SCENE.exists(), reason="real Godot scene not ready"
 )
@@ -33,6 +33,7 @@ def real_token(monkeypatch: pytest.MonkeyPatch) -> str:
 def _real_config(tmp_path: Path, name: str) -> LaunchConfig:
     return LaunchConfig(
         run_dir=tmp_path / name,
+        scene=POC_SCENE,
         startup_timeout_s=10.0,
         request_timeout_s=2.0,
     )
@@ -168,6 +169,7 @@ def test_protocol_log_has_one_entry_per_request(tmp_path: Path) -> None:
 def test_real_godot_launch(tmp_path: Path) -> None:
     config = LaunchConfig(
         run_dir=tmp_path / "real-godot",
+        scene=POC_SCENE,
         startup_timeout_s=10.0,
         request_timeout_s=5.0,
     )

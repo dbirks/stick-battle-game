@@ -23,7 +23,7 @@ from harness.runner import (
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 GODOT_BIN = _REPO_ROOT / ".tools/godot/4.7.2/godot"
-MAIN_SCENE = _REPO_ROOT / "game/scenes/main.tscn"
+MAIN_SCENE = _REPO_ROOT / "game/scenes/poc.tscn"
 
 
 def _connect(server: FakeGameServer, run_dir: Path) -> GodotSession:

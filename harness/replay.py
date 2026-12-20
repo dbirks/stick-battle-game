@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from harness.adapters.godot_native import LaunchConfig, launch
-from harness.protocol import MAX_STEP_TICKS, MoveAction, ProtocolError, ReleaseAction
+from harness.protocol import MAX_STEP_TICKS, POC_SCENE, MoveAction, ProtocolError, ReleaseAction
 
 
 class TraceError(Exception):
@@ -121,7 +121,7 @@ def replay_seed(seed: int, entry: dict[str, Any], run_dir: Path) -> bool:
     """Replay one seed in a fresh headless session and report its first divergence."""
     reset = entry["reset"]
     steps: list[dict[str, Any]] = entry["steps"]
-    session = launch(LaunchConfig(run_dir=run_dir, headless=True))
+    session = launch(LaunchConfig(run_dir=run_dir, scene=POC_SCENE, headless=True))
     try:
         session.reset(seed)
         actual_state, actual_hash = session.get_state()

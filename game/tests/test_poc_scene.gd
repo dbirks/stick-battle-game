@@ -1,10 +1,10 @@
 extends GdTest
 
 
-func test_main_scene_and_restart() -> void:
+func test_poc_scene_and_restart() -> void:
 	var tree: SceneTree = Engine.get_main_loop() as SceneTree
 	assert_true(tree != null, "runner exposes the main loop")
-	var packed: PackedScene = load("res://scenes/main.tscn") as PackedScene
+	var packed: PackedScene = load("res://scenes/poc.tscn") as PackedScene
 	var scene: Node = packed.instantiate()
 	tree.root.add_child(scene)
 	scene.set("harness_mode", true)

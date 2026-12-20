@@ -30,6 +30,7 @@ from harness.policies.decision import DecisionPolicy
 from harness.policies.random_policy import RandomPolicy
 from harness.policies.scripted import ScriptedPolicy
 from harness.protocol import (
+    POC_SCENE,
     COLLECTIBLES_PER_RUN,
     MAX_STEP_TICKS,
     Decision,
@@ -439,10 +440,10 @@ def main(argv: list[str] | None = None) -> int:
     out = Path(args.out).resolve()
     out.mkdir(parents=True, exist_ok=True)
     policy = _make_policy(args.policy, seeds)
-    config = LaunchConfig(run_dir=out, headless=not args.rendered)
+    config = LaunchConfig(run_dir=out, scene=POC_SCENE, headless=not args.rendered)
     if args.rendered and not os.environ.get("DISPLAY"):
         config = LaunchConfig(
-            run_dir=out, headless=False, godot_bin=_render_wrapper(out, config.godot_bin)
+            run_dir=out, scene=POC_SCENE, headless=False, godot_bin=_render_wrapper(out, config.godot_bin)
         )
     shots_dir = out / "shots" if args.rendered and args.screenshot_every_decisions else None
     started = time.perf_counter()

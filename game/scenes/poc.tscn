@@ -1,6 +1,6 @@
 [gd_scene load_steps=3 format=3]
 
-[ext_resource type="Script" path="res://scenes/main.gd" id="1_main"]
+[ext_resource type="Script" path="res://scenes/poc.gd" id="1_main"]
 [ext_resource type="Script" path="res://input/input_controller.gd" id="2_input"]
 
 [node name="Main" type="Node2D"]

@@ -150,3 +150,6 @@ def _unit(v: Any) -> float:
     if isinstance(v, bool) or not isinstance(v, (int, float)) or not 0.0 <= float(v) <= 1.0:
         raise ValueError(f"expected number in [0,1], got {v!r}")
     return float(v)
+
+POC_SCENE = "res://scenes/poc.tscn"
+BATTLE_SCENE = "res://scenes/battle.tscn"

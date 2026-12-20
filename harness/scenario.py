@@ -43,6 +43,7 @@ from typing import Any, Sequence
 
 from harness.adapters.godot_native import GodotSession, LaunchConfig, launch
 from harness.protocol import (
+    POC_SCENE,
     MAX_STEP_TICKS,
     Capabilities,
     MoveAction,
@@ -683,11 +684,11 @@ def _first_difference(sequences: Sequence[Sequence[str]]) -> dict[str, Any] | No
 
 
 def _launch_config(run_dir: Path, rendered: bool) -> LaunchConfig:
-    config = LaunchConfig(run_dir=run_dir, headless=not rendered)
+    config = LaunchConfig(run_dir=run_dir, scene=POC_SCENE, headless=not rendered)
     if rendered and not os.environ.get("DISPLAY"):
         # No display here: wrap the pinned Godot in xvfb-run (see project rules).
         config = LaunchConfig(
-            run_dir=run_dir, headless=False, godot_bin=_render_wrapper(run_dir, config.godot_bin)
+            run_dir=run_dir, scene=POC_SCENE, headless=False, godot_bin=_render_wrapper(run_dir, config.godot_bin)
         )
     return config
 

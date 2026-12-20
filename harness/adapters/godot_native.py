@@ -42,6 +42,7 @@ class LaunchConfig:
     godot_bin: Path = field(default_factory=_default_godot_bin)
     project_dir: Path = field(default_factory=_default_project_dir)
     run_dir: Path
+    scene: str | None = None  # res:// scene to run; None runs the project's main scene
     headless: bool = True
     port: int | None = None
     startup_timeout_s: float = 20.0
@@ -335,6 +336,8 @@ def launch(config: LaunchConfig) -> GodotSession:
     if config.headless:
         command.append("--headless")
     command.extend(config.extra_args)
+    if config.scene is not None:
+        command.append(config.scene)
     command.extend(["--", f"--harness-port={port}"])
     env: dict[str, str] = os.environ.copy()
     env["SBG_HARNESS_TOKEN"] = token
