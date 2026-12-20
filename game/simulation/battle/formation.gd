@@ -39,6 +39,8 @@ static func move_squad(state: BattleState) -> void:
 
 static func march_groups(state: BattleState) -> void:
 	for g: EnemyGroup in state.groups:
+		var g_half: int = (cols_for(g.soldiers.size()) - 1) * BattleRules.HALF_SPACING
+		g.x = BattleRules.TRACK_W / 2 if 2 * g_half > BattleRules.TRACK_W else clampi(g.x, g_half, BattleRules.TRACK_W - g_half)
 		if g.engaged:
 			continue
 		g.z -= g.speed

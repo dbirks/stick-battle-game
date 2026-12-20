@@ -128,7 +128,7 @@ For each engaged group, in id order:
 1. Clear `events`. If `phase == "defeat"`: `tick += 1` and return.
 2. `Formation.move_squad`: move `squad_x` toward `target_x`, then clamp.
 3. `Waves.update`: emit due events, which spawn groups and strips.
-4. `Formation.march_groups`: for each group that is not engaged, `z -= speed`. When `z <= CONTACT_Z`, set `z = CONTACT_Z` and `engaged = true`, and emit `engage`.
+4. `Formation.march_groups`: clamp every group's center x to its formation half-width, as for the squad. Then, for each group that is not engaged, `z -= speed`. When `z <= CONTACT_Z`, set `z = CONTACT_Z` and `engaged = true`, and emit `engage`.
 5. `Gates.update`: move strips, resolve crossings, then despawn strips below `DESPAWN_Z`.
 6. `Formation.assign_slots`: re-slot and set `tx`, `tz` for everyone.
 7. `Melee.update`: pair, override targets for paired soldiers, attack.
@@ -150,7 +150,7 @@ For each engaged group, in id order:
   - `budget = 6 + 5 * w + rng % 4` enemies, in `1 + (rng % min(3, 1 + w / 2))` groups of near-equal size.
   - Each group: `x` is `1500 + rng % 7001`, `speed` is `80 + rng % 41`, and `t` is `group_index * (60 + rng % 61)`.
   - Strips: `1 + (w >= 2 ? 1 : 0)` per wave, at `t = 30 + strip_index * 240`, with 2 panels (3 from wave 3 on).
-  - Each strip has at least one panel from {add 5..15, mul 2..3} and may hold one from {sub 3..12, div 2}.
+  - Each strip has `panel_count - 1` good panels, each drawn as `rng % 2 == 0 ? add 5 + rng % 11 : mul 2 + rng % 2`. It then has one bad panel, drawn as `rng % 2 == 0 ? sub 3 + rng % 10 : div 2`, inserted at index `rng % panel_count` so its side is not predictable.
   - Draw every value with `rng.next() % range` in exactly the order written here.
 - A wave starts when `gap_remaining` hits 0. After `reset`, wave 0 starts on the first tick.
 
