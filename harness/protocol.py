@@ -153,3 +153,115 @@ def _unit(v: Any) -> float:
 
 POC_SCENE = "res://scenes/poc.tscn"
 BATTLE_SCENE = "res://scenes/battle.tscn"
+
+# --- Battle (docs/contracts/battle.md "Battle observation") ---------------------------------
+
+GATE_OPS = ("add", "sub", "mul", "div")
+
+
+@dataclass(frozen=True)
+class GatePanelObs:
+    x0: float
+    x1: float
+    op: str
+    n: int
+
+    def apply(self, count: int, cap: int) -> int:
+        """The contract's integer gate math, for planning and consequence text."""
+        if self.op == "add":
+            return min(cap, count + self.n)
+        if self.op == "sub":
+            return max(0, count - self.n)
+        if self.op == "mul":
+            return min(cap, count * self.n)
+        return count // self.n
+
+    @property
+    def center(self) -> float:
+        return (self.x0 + self.x1) / 2
+
+    @property
+    def label(self) -> str:
+        return {"add": "+", "sub": "-", "mul": "x", "div": "/"}[self.op] + str(self.n)
+
+
+@dataclass(frozen=True)
+class StripObs:
+    id: int
+    z: float
+    panels: tuple[GatePanelObs, ...]
+    ally_crossed: bool
+
+
+@dataclass(frozen=True)
+class GroupObs:
+    id: int
+    count: int
+    x: float
+    z: float
+    engaged: bool
+
+
+@dataclass(frozen=True)
+class BattleObservation:
+    """Player-visible battle observation (normalized). Never contains soldier-level state."""
+
+    tick: int
+    viewport: tuple[int, int]
+    phase: str
+    wave: int
+    kills: int
+    ally_losses: int
+    over: bool
+    ally_count: int
+    ally_x: float
+    ally_half_width: float
+    groups: tuple[GroupObs, ...]
+    strips: tuple[StripObs, ...]
+
+    @staticmethod
+    def parse(raw: Any) -> BattleObservation:
+        if not isinstance(raw, dict):
+            raise ProtocolError("bad_response", "observation is not an object")
+        try:
+            vw, vh = raw["viewport"]
+            a = raw["allies"]
+            groups = tuple(
+                GroupObs(id=_int(g["id"]), count=_int(g["count"]), x=float(g["x"]), z=float(g["z"]), engaged=_bool(g["engaged"]))
+                for g in raw["groups"]
+            )
+            strips = tuple(
+                StripObs(
+                    id=_int(st["id"]),
+                    z=float(st["z"]),
+                    ally_crossed=_bool(st["ally_crossed"]),
+                    panels=tuple(GatePanelObs(x0=_unit(p["x0"]), x1=_unit(p["x1"]), op=_op(p["op"]), n=_int(p["n"])) for p in st["panels"]),
+                )
+                for st in raw["strips"]
+            )
+            phase = raw["phase"]
+            if phase not in ("running", "defeat"):
+                raise ValueError(f"phase {phase!r}")
+            return BattleObservation(
+                tick=_int(raw["tick"]), viewport=(_int(vw), _int(vh)), phase=phase, wave=_int(raw["wave"]),
+                kills=_int(raw["kills"]), ally_losses=_int(raw["ally_losses"]), over=_bool(raw["over"]),
+                ally_count=_int(a["count"]), ally_x=_unit(a["x"]), ally_half_width=float(a["half_width"]),
+                groups=groups, strips=strips,
+            )
+        except (KeyError, TypeError, ValueError) as e:
+            raise ProtocolError("bad_response", f"malformed battle observation: {e!r}") from e
+
+    def next_strip(self) -> StripObs | None:
+        """The nearest strip the allies have not crossed yet."""
+        ahead = [s for s in self.strips if not s.ally_crossed]
+        return min(ahead, key=lambda s: (s.z, s.id)) if ahead else None
+
+
+ARMY_CAP = 300
+GROUP_CAP = 200
+
+
+def _op(v: Any) -> str:
+    if v not in GATE_OPS:
+        raise ValueError(f"op {v!r}")
+    return str(v)

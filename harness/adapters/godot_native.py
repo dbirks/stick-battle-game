@@ -12,10 +12,13 @@ import time
 import uuid
 from dataclasses import dataclass, field
 from pathlib import Path
+from collections.abc import Callable
 from typing import Any
 
 from harness.protocol import (
+    BATTLE_SCENE,
     MAX_STEP_TICKS,
+    BattleObservation,
     PROTOCOL_VERSION,
     Action,
     Capabilities,
@@ -71,6 +74,8 @@ class GodotSession:
         self._next_id = 1
         self._closed = False
         self._run_dir.mkdir(parents=True, exist_ok=True)
+        # Observation.parse for the POC scene; launch() switches to BattleObservation.parse for the battle.
+        self.observation_parser: Callable[[Any], Any] = Observation.parse
 
     @classmethod
     def connect(
@@ -191,11 +196,10 @@ class GodotSession:
             lines = []
         return "\n".join(lines[-20:]) if lines else "<empty>"
 
-    @staticmethod
-    def _observation(response: dict[str, Any]) -> Observation:
+    def _observation(self, response: dict[str, Any]) -> Any:
         if "observation" not in response:
             raise ProtocolError("bad_response", "response has no observation")
-        return Observation.parse(response["observation"])
+        return self.observation_parser(response["observation"])
 
     def reset(self, seed: int, fixture: dict | None = None) -> Observation:
         fields: dict[str, Any] = {"seed": seed}
@@ -374,6 +378,8 @@ def launch(config: LaunchConfig) -> GodotSession:
             "127.0.0.1", port, token, run_dir, config.request_timeout_s
         )
         session._process = process
+        if config.scene == BATTLE_SCENE:
+            session.observation_parser = BattleObservation.parse
         return session
     except BaseException:
         if process is not None:
