@@ -144,6 +144,18 @@ func test_bullet_expires_after_fire_range() -> void:
 	Fire.update(state)
 	assert_eq(state.bullets.size(), 0, "bullet beyond FIRE_RANGE is removed")
 
+func test_unordered_enemy_bucket_uses_z_id_min() -> void:
+	var state := _state()
+	var far := _enemy(20, 5000, 1200)
+	var near_high_id := _enemy(30, 5000, 1100)
+	var near_low_id := _enemy(10, 5000, 1100)
+	_group(state, 3, 1200, [far, near_high_id, near_low_id])
+	state.bullets.append(_bullet(1, 5000, 1000))
+	Fire.update(state)
+	assert_eq(far.hp, 30, "farther enemy is unchanged")
+	assert_eq(near_high_id.hp, 30, "higher id at equal z is unchanged")
+	assert_eq(near_low_id.hp, 20, "unordered bucket still selects minimum (z, id)")
+
 func test_fire_performance() -> void:
 	var state := _state()
 	state.next_id = 10000

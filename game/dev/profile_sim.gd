@@ -14,9 +14,14 @@ func _init() -> void:
 		elif a.begins_with("--enemies="): enemies = v
 		elif a.begins_with("--speed="): speed = v
 	var w := BattleWorld.new()
-	w.reset(1, {"allies": allies, "waves": [{"events": [
+	var fixture: Dictionary = {"allies": allies, "waves": [{"events": [
 		{"t": 0, "kind": "group", "count": enemies, "x": 3000, "speed": speed},
-		{"t": 0, "kind": "group", "count": enemies, "x": 7000, "speed": speed}]}]})
+		{"t": 0, "kind": "group", "count": enemies, "x": 7000, "speed": speed}]}]}
+	for a: String in OS.get_cmdline_user_args():
+		if a.begins_with("--scenario="):
+			var scenarios: Dictionary = (load("res://scenes/battle.gd") as GDScript).get_script_constant_map()["SCENARIOS"]
+			fixture = BattleWorld.parse_fixture(scenarios[a.get_slice("=", 1)])["fixture"]
+	w.reset(1, fixture)
 	var names: Array[String] = ["move_squad", "waves", "march", "gates", "assign_slots", "melee", "move_soldiers", "fire", "remove_dead", "check_clear"]
 	var usec: Dictionary = {}
 	for n: String in names:
