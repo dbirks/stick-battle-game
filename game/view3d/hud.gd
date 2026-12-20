@@ -1,22 +1,47 @@
 class_name Hud extends CanvasLayer
-## Top bar and start/result screens (contract "View"). Read-only: every displayed
-## number comes from the bound BattleState. Never mutates state.
+## Top bar, gate feedback and start/result screens. Read-only: every displayed
+## number comes from the bound BattleState or the current frame's events.
 
 signal start_pressed
 signal retry_pressed
 
 const BUTTON_MIN_SIZE: Vector2 = Vector2(120, 56)
+const STICK_GLYPH: String = "♟"
+const TOP_LABEL_FONT_SIZE: int = 24
+const TOAST_SECONDS: float = 1.2
+const TOAST_TICKS: int = 72
+const MAX_TOASTS: int = 3
+const MAX_GATE_PANELS: int = 3
+const TOP_BAR_HEIGHT: float = 224.0
 
 var _world: BattleWorld
-var top_bar: HBoxContainer
+var top_bar: VBoxContainer
 var wave_label: Label
 var kills_label: Label
+var army_label: Label
+var weapon_label: Label
+var weapon_bar: ProgressBar
+var gate_toast: Label
+var gate_toast_stack: VBoxContainer
+var boss_bar: ProgressBar
+var boss_label: Label
 var start_screen: Control
 var title_label: Label
 var start_button: Button
 var result_screen: Control
 var result_label: Label
 var retry_button: Button
+
+## Three reusable labels keep toast churn off the per-frame path. GateToast is
+## always the newest toast; GateToast2 and GateToast3 are older entries.
+var _toast_labels: Array[Label] = []
+var _toast_colors: Array[Color] = []
+var _toast_strips: PackedInt32Array = PackedInt32Array()
+var _toast_panels: Array[Dictionary] = []
+var _toast_after: PackedInt32Array = PackedInt32Array()
+var _toast_remaining: PackedFloat32Array = PackedFloat32Array()
+var _toast_ticks: PackedInt32Array = PackedInt32Array()
+var _toast_count: int = 0
 
 
 func _init() -> void:
@@ -29,58 +54,162 @@ func _ready() -> void:
 
 func bind(world: BattleWorld) -> void:
 	_world = world
+	_clear_toasts()
 	refresh([])
 
 
-func refresh(_events: Array[Dictionary]) -> void:
+func refresh(events: Array[Dictionary]) -> void:
 	if _world == null:
 		return
 	var s: BattleState = _world.state
+	_expire_toasts()
 	wave_label.text = "Wave %d" % (s.wave + 1)
 	kills_label.text = "Kills %d" % s.kills
+	army_label.text = "%s %d" % [STICK_GLYPH, s.allies.size()]
+	var weapon_index: int = clampi(s.weapon, 0, BattleRules.WEAPON_NAMES.size() - 1)
+	weapon_label.text = BattleRules.WEAPON_NAMES[weapon_index]
+	weapon_bar.visible = s.weapon_ticks > 0
+	if weapon_bar.visible:
+		weapon_bar.value = clampf(float(s.weapon_ticks) / float(BattleRules.WEAPON_TICKS), 0.0, 1.0)
+	_update_boss_bar(s)
+	_apply_gate_events(events)
 	if result_screen.visible:
 		_update_result()
+
+
+func _process(delta: float) -> void:
+	if _toast_count == 0:
+		return
+	for i: int in _toast_count:
+		_toast_remaining[i] = maxf(0.0, _toast_remaining[i] - delta)
+	_expire_toasts()
+
+
+func on_restart() -> void:
+	_clear_toasts()
 
 
 func show_screen(screen: String) -> void:
 	start_screen.visible = screen == "start"
 	result_screen.visible = screen == "result"
 	top_bar.visible = screen == "playing"
+	if screen != "playing":
+		_clear_toasts()
 	if screen == "result":
 		_update_result()
 
 
 func _build() -> void:
 	layer = 1
-	top_bar = HBoxContainer.new()
+	top_bar = VBoxContainer.new()
 	top_bar.name = "TopBar"
 	top_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	top_bar.add_theme_constant_override("separation", 8)
+	top_bar.add_theme_constant_override("separation", 4)
+	add_child(top_bar)
+
+	boss_bar = ProgressBar.new()
+	boss_bar.name = "BossBar"
+	boss_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	boss_bar.custom_minimum_size = Vector2(0, 28)
+	boss_bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	boss_bar.max_value = 1.0
+	boss_bar.value = 0.0
+	boss_bar.show_percentage = false
+	boss_bar.visible = false
+	boss_bar.add_theme_stylebox_override("background", _make_bar_style(Color("#241522")))
+	boss_bar.add_theme_stylebox_override("fill", _make_bar_style(Color("#ff3b3b")))
+	boss_label = Label.new()
+	boss_label.name = "BossLabel"
+	boss_label.set_anchors_preset(Control.PRESET_FULL_RECT)
+	boss_label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	boss_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	boss_label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	boss_label.add_theme_font_size_override("font_size", 20)
+	boss_label.add_theme_color_override("font_color", Color.WHITE)
+	boss_label.add_theme_color_override("font_outline_color", Color("#101522"))
+	boss_label.add_theme_constant_override("outline_size", 3)
+	boss_bar.add_child(boss_label)
+	top_bar.add_child(boss_bar)
+
+	var status_row: HBoxContainer = HBoxContainer.new()
+	status_row.name = "StatusRow"
+	status_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	status_row.add_theme_constant_override("separation", 8)
 	wave_label = _make_top_label("WaveLabel", "Wave 1")
 	var wave_backing: PanelContainer = _make_top_backing("WaveBacking")
 	wave_backing.add_child(wave_label)
-	top_bar.add_child(wave_backing)
+	status_row.add_child(wave_backing)
+	army_label = _make_top_label("ArmyLabel", "%s 0" % STICK_GLYPH)
+	var army_backing: PanelContainer = _make_top_backing("ArmyBacking")
+	army_backing.add_child(army_label)
+	status_row.add_child(army_backing)
 	var spacer: Control = Control.new()
 	spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	top_bar.add_child(spacer)
+	status_row.add_child(spacer)
 	kills_label = _make_top_label("KillsLabel", "Kills 0")
 	var kills_backing: PanelContainer = _make_top_backing("KillsBacking")
 	kills_backing.add_child(kills_label)
-	top_bar.add_child(kills_backing)
-	add_child(top_bar)
+	status_row.add_child(kills_backing)
+	top_bar.add_child(status_row)
+
+	var weapon_row: HBoxContainer = HBoxContainer.new()
+	weapon_row.name = "WeaponRow"
+	weapon_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	weapon_row.add_theme_constant_override("separation", 10)
+	weapon_label = _make_top_label("WeaponLabel", "rifle")
+	weapon_label.add_theme_font_size_override("font_size", 22)
+	var weapon_backing: PanelContainer = _make_top_backing("WeaponBacking")
+	weapon_backing.add_child(weapon_label)
+	weapon_row.add_child(weapon_backing)
+	weapon_bar = ProgressBar.new()
+	weapon_bar.name = "WeaponBar"
+	weapon_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	weapon_bar.custom_minimum_size = Vector2(120, 16)
+	weapon_bar.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	weapon_bar.max_value = 1.0
+	weapon_bar.value = 0.0
+	weapon_bar.show_percentage = false
+	weapon_bar.visible = false
+	weapon_bar.add_theme_stylebox_override("background", _make_bar_style(Color("#101522")))
+	weapon_bar.add_theme_stylebox_override("fill", _make_bar_style(Color("#55d6ff")))
+	weapon_row.add_child(weapon_bar)
+	top_bar.add_child(weapon_row)
+
+	gate_toast_stack = VBoxContainer.new()
+	gate_toast_stack.name = "GateToastStack"
+	gate_toast_stack.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	gate_toast_stack.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	gate_toast_stack.add_theme_constant_override("separation", 2)
+	gate_toast_stack.visible = false
+	for i: int in MAX_TOASTS:
+		var toast_name: String = "GateToast"
+		if i > 0:
+			toast_name = "GateToast%d" % (i + 1)
+		var toast_label: Label = _make_toast_label(toast_name)
+		toast_label.visible = false
+		gate_toast_stack.add_child(toast_label)
+		_toast_labels.append(toast_label)
+		_toast_colors.append(Color.WHITE)
+		_toast_strips.append(0)
+		_toast_panels.append({})
+		_toast_after.append(0)
+		_toast_remaining.append(0.0)
+		_toast_ticks.append(0)
+	gate_toast = _toast_labels[0]
+	top_bar.add_child(gate_toast_stack)
 
 	start_screen = Control.new()
 	start_screen.name = "StartScreen"
 	start_screen.set_anchors_preset(Control.PRESET_FULL_RECT)
 	start_screen.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var start_bg := ColorRect.new()
+	var start_bg: ColorRect = ColorRect.new()
 	start_bg.name = "Background"
 	start_bg.color = Color(0.04, 0.05, 0.10, 0.88)
 	start_bg.set_anchors_preset(Control.PRESET_FULL_RECT)
 	start_bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	start_screen.add_child(start_bg)
-	var start_panel := VBoxContainer.new()
+	var start_panel: VBoxContainer = VBoxContainer.new()
 	start_panel.name = "StartPanel"
 	start_panel.set_anchors_preset(Control.PRESET_CENTER)
 	start_panel.grow_horizontal = Control.GROW_DIRECTION_BOTH
@@ -102,13 +231,13 @@ func _build() -> void:
 	result_screen.name = "ResultScreen"
 	result_screen.set_anchors_preset(Control.PRESET_FULL_RECT)
 	result_screen.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	var result_bg := ColorRect.new()
+	var result_bg: ColorRect = ColorRect.new()
 	result_bg.name = "Background"
 	result_bg.color = Color(0.10, 0.04, 0.04, 0.88)
 	result_bg.set_anchors_preset(Control.PRESET_FULL_RECT)
 	result_bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	result_screen.add_child(result_bg)
-	var result_panel := VBoxContainer.new()
+	var result_panel: VBoxContainer = VBoxContainer.new()
 	result_panel.name = "ResultPanel"
 	result_panel.set_anchors_preset(Control.PRESET_CENTER)
 	result_panel.grow_horizontal = Control.GROW_DIRECTION_BOTH
@@ -130,7 +259,7 @@ func _build() -> void:
 
 
 func _make_button(button_name: String, text: String, min_size: Vector2, font_size: int) -> Button:
-	var button := Button.new()
+	var button: Button = Button.new()
 	button.name = button_name
 	button.text = text
 	button.custom_minimum_size = min_size.max(BUTTON_MIN_SIZE)
@@ -156,7 +285,7 @@ func _make_top_label(label_name: String, text: String) -> Label:
 	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	label.add_theme_font_size_override("font_size", 28)
+	label.add_theme_font_size_override("font_size", TOP_LABEL_FONT_SIZE)
 	label.add_theme_color_override("font_color", Color.WHITE)
 	label.add_theme_color_override("font_outline_color", Color("#101522"))
 	label.add_theme_constant_override("outline_size", 3)
@@ -168,7 +297,7 @@ func _make_top_backing(backing_name: String) -> PanelContainer:
 	backing.name = backing_name
 	backing.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var style: StyleBoxFlat = StyleBoxFlat.new()
-	style.bg_color = Color(0.025, 0.035, 0.07, 0.62)
+	style.bg_color = Color(0.025, 0.035, 0.07, 0.72)
 	style.corner_radius_top_left = 8
 	style.corner_radius_top_right = 8
 	style.corner_radius_bottom_left = 8
@@ -179,6 +308,231 @@ func _make_top_backing(backing_name: String) -> PanelContainer:
 	style.content_margin_bottom = 5.0
 	backing.add_theme_stylebox_override("panel", style)
 	return backing
+
+
+func _make_bar_style(color: Color) -> StyleBoxFlat:
+	var style: StyleBoxFlat = StyleBoxFlat.new()
+	style.bg_color = color
+	style.corner_radius_top_left = 4
+	style.corner_radius_top_right = 4
+	style.corner_radius_bottom_left = 4
+	style.corner_radius_bottom_right = 4
+	return style
+
+
+func _make_toast_label(label_name: String) -> Label:
+	var label: Label = _make_toast_segment_label(label_name)
+	label.custom_minimum_size = Vector2(0, 30)
+	# Keep Label.text as the plain, testable representation. The child row
+	# draws the same text so every operation retains its own colour.
+	label.self_modulate = Color(1, 1, 1, 0)
+	var row: HBoxContainer = HBoxContainer.new()
+	row.name = "OpRow"
+	row.set_anchors_preset(Control.PRESET_FULL_RECT)
+	row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	row.alignment = BoxContainer.ALIGNMENT_CENTER
+	row.add_theme_constant_override("separation", 8)
+	label.add_child(row)
+	for i: int in MAX_GATE_PANELS:
+		var segment: Label = _make_toast_segment_label("Op%d" % i)
+		segment.visible = false
+		row.add_child(segment)
+	var after_segment: Label = _make_toast_segment_label("After")
+	row.add_child(after_segment)
+	return label
+
+
+func _make_toast_segment_label(segment_name: String) -> Label:
+	var label: Label = Label.new()
+	label.name = segment_name
+	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	label.add_theme_font_size_override("font_size", 24)
+	label.add_theme_color_override("font_color", Color.WHITE)
+	label.add_theme_color_override("font_outline_color", Color("#101522"))
+	label.add_theme_constant_override("outline_size", 5)
+	return label
+
+
+func _update_boss_bar(s: BattleState) -> void:
+	var total_hp: int = 0
+	var total_max_hp: int = 0
+	for group: EnemyGroup in s.groups:
+		if group.kind != BattleRules.BOSS:
+			continue
+		var soldiers: Troops = group.soldiers
+		for i: int in soldiers.size():
+			var hp: int = soldiers.hp[i]
+			if hp <= 0:
+				continue
+			total_hp += hp
+			total_max_hp += BattleRules.KIND_HP[BattleRules.BOSS]
+	boss_bar.visible = total_max_hp > 0
+	if total_max_hp > 0:
+		boss_bar.value = clampf(float(total_hp) / float(total_max_hp), 0.0, 1.0)
+		boss_label.text = "BOSS %d / %d" % [total_hp, total_max_hp]
+
+
+func _apply_gate_events(events: Array[Dictionary]) -> void:
+	for event: Dictionary in events:
+		if String(event.get("type", "")) != "gate":
+			continue
+		if event.has("team") and int(event["team"]) != BattleRules.ALLY:
+			continue
+		var op: String = String(event.get("op", ""))
+		var n: int = int(event.get("n", 0))
+		var after: int = int(event.get("after", _world.state.allies.size()))
+		var strip_id: int = int(event.get("strip", -1))
+		var panel_id: int = int(event.get("panel", 0))
+		var toast_index: int = _find_toast(strip_id)
+		if toast_index < 0:
+			toast_index = _push_toast(strip_id)
+		_update_toast(toast_index, panel_id, op, n, after)
+
+
+static func _op_text(op: String, n: int) -> String:
+	match op:
+		"add":
+			return "+%d" % n
+		"sub":
+			return "−%d" % n
+		"mul":
+			return "×%d" % n
+		"div":
+			return "÷%d" % n
+	return "%d" % n
+
+
+static func _op_color(op: String) -> Color:
+	match op:
+		"add":
+			return Color("#4ade80")
+		"mul":
+			return Color("#60a5fa")
+		"sub":
+			return Color("#f87171")
+		"div":
+			return Color("#fb923c")
+	return Color.WHITE
+
+
+func _find_toast(strip_id: int) -> int:
+	for i: int in _toast_count:
+		if _toast_strips[i] == strip_id:
+			return i
+	return -1
+
+
+func _push_toast(strip_id: int) -> int:
+	if _toast_count < MAX_TOASTS:
+		_toast_count += 1
+	for i: int in range(_toast_count - 1, 0, -1):
+		_copy_toast(i - 1, i)
+	_toast_strips[0] = strip_id
+	_toast_panels[0] = {}
+	_toast_after[0] = 0
+	_toast_remaining[0] = TOAST_SECONDS
+	_toast_ticks[0] = _world.state.tick
+	_toast_colors[0] = Color.WHITE
+	_toast_labels[0].text = ""
+	return 0
+
+
+func _update_toast(toast_index: int, panel_id: int, op: String, n: int, after: int) -> void:
+	var panels: Dictionary = _toast_panels[toast_index]
+	panels[panel_id] = {"text": _op_text(op, n), "op": op}
+	_toast_panels[toast_index] = panels
+	_toast_after[toast_index] = after
+	_toast_remaining[toast_index] = TOAST_SECONDS
+	_toast_ticks[toast_index] = _world.state.tick
+	_toast_colors[toast_index] = _op_color(op)
+	_set_toast_text(toast_index, panels, after)
+	_sync_toasts()
+
+
+func _set_toast_text(toast_index: int, panels: Dictionary, after: int) -> void:
+	var label: Label = _toast_labels[toast_index]
+	label.text = _format_toast(panels, after)
+	var row: HBoxContainer = label.get_node("OpRow") as HBoxContainer
+	var panel_ids: Array[int] = _sorted_panel_ids(panels)
+	for i: int in MAX_GATE_PANELS:
+		var segment: Label = row.get_child(i) as Label
+		if i < panel_ids.size():
+			var panel: Dictionary = panels[panel_ids[i]]
+			segment.text = String(panel["text"])
+			segment.add_theme_color_override("font_color", _op_color(String(panel["op"])))
+			segment.visible = true
+		else:
+			segment.visible = false
+	var after_segment: Label = row.get_child(MAX_GATE_PANELS) as Label
+	after_segment.text = "→ %d" % after
+	after_segment.add_theme_color_override("font_color", Color.WHITE)
+
+
+func _sorted_panel_ids(panels: Dictionary) -> Array[int]:
+	var panel_ids: Array[int] = []
+	for panel_key: Variant in panels.keys():
+		panel_ids.append(int(panel_key))
+	panel_ids.sort()
+	return panel_ids
+
+
+func _format_toast(panels: Dictionary, after: int) -> String:
+	var parts: Array[String] = []
+	for panel_id: int in _sorted_panel_ids(panels):
+		var panel: Dictionary = panels[panel_id]
+		parts.append(String(panel["text"]))
+	parts.append("→ %d" % after)
+	return " ".join(parts)
+
+
+func _copy_toast(from_index: int, to_index: int) -> void:
+	_toast_strips[to_index] = _toast_strips[from_index]
+	var panels: Dictionary = _toast_panels[from_index]
+	_toast_panels[to_index] = panels.duplicate(true)
+	_toast_after[to_index] = _toast_after[from_index]
+	_toast_remaining[to_index] = _toast_remaining[from_index]
+	_toast_ticks[to_index] = _toast_ticks[from_index]
+	_toast_colors[to_index] = _toast_colors[from_index]
+	_set_toast_text(to_index, _toast_panels[to_index], _toast_after[to_index])
+
+
+func _sync_toasts() -> void:
+	if gate_toast_stack == null:
+		return
+	for i: int in _toast_labels.size():
+		var label: Label = _toast_labels[i]
+		label.visible = i < _toast_count
+		if i < _toast_count:
+			label.add_theme_color_override("font_color", _toast_colors[i])
+	gate_toast_stack.visible = _toast_count > 0
+
+
+func _clear_toasts() -> void:
+	_toast_count = 0
+	_sync_toasts()
+
+
+func _expire_toasts() -> void:
+	if _toast_count == 0:
+		return
+	var write_index: int = 0
+	var current_tick: int = 0
+	if _world != null:
+		current_tick = _world.state.tick
+	for read_index: int in _toast_count:
+		var expired: bool = _toast_remaining[read_index] <= 0.0
+		if _world != null and current_tick - _toast_ticks[read_index] >= TOAST_TICKS:
+			expired = true
+		if expired:
+			continue
+		if write_index != read_index:
+			_copy_toast(read_index, write_index)
+		write_index += 1
+	if write_index != _toast_count:
+		_toast_count = write_index
+		_sync_toasts()
 
 
 func _layout_safe_area() -> void:
@@ -194,8 +548,7 @@ func _layout_safe_area() -> void:
 	if safe.size.x <= 0 or safe.size.y <= 0:
 		safe = viewport_rect
 	else:
-		# Xvfb and desktop windows can report a larger display safe area than
-		# the actual game viewport. Never use that larger width for the HUD.
+		# Desktop safe areas can be larger than the actual game viewport.
 		var clipped: Rect2i = safe.intersection(viewport_rect)
 		if clipped.size.x > 0 and clipped.size.y > 0:
 			safe = clipped
@@ -204,8 +557,7 @@ func _layout_safe_area() -> void:
 	var top: int = safe.position.y + 8
 	top_bar.set_anchors_preset(Control.PRESET_TOP_WIDE)
 	top_bar.offset_left = float(left)
-	# TOP_WIDE's right anchor is the viewport's right edge, so the
-	# offset is relative to that edge rather than an absolute screen x.
+	# TOP_WIDE's right anchor is the viewport's right edge.
 	top_bar.offset_right = float(right - int(viewport_size.x))
 	top_bar.offset_top = float(top)
-	top_bar.offset_bottom = float(top + 52)
+	top_bar.offset_bottom = float(top) + TOP_BAR_HEIGHT

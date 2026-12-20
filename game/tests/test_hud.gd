@@ -81,3 +81,157 @@ func test_kills_label_is_visible_inside_portrait_safe_area() -> void:
 		assert_true(kills_rect.position.y >= 0.0 and kills_rect.end.y <= 960.0,
 				"KillsLabel stays inside the vertical safe area: %s" % str(kills_rect))
 	viewport.queue_free()
+
+
+func test_army_label_and_weapon_bar_follow_state() -> void:
+	var hud: Hud = Hud.new()
+	var world: BattleWorld = BattleWorld.new()
+	world.reset(1, {"allies": 7})
+	hud.bind(world)
+	var army: Label = hud.find_child("ArmyLabel", true, false) as Label
+	assert_eq(army.text, "♟ 7", "ArmyLabel contains the stick glyph and exact ally count")
+	world.state.weapon = BattleRules.RAPID
+	world.state.weapon_ticks = BattleRules.WEAPON_TICKS / 2
+	hud.refresh([])
+	var weapon: Label = hud.find_child("WeaponLabel", true, false) as Label
+	var weapon_bar: ProgressBar = hud.find_child("WeaponBar", true, false) as ProgressBar
+	assert_eq(weapon.text, "rapid", "WeaponLabel names the current weapon")
+	assert_true(weapon_bar.visible, "weapon timer shows the draining bar")
+	assert_true(absf(weapon_bar.value - 0.5) < 0.001, "bar fill is weapon_ticks / WEAPON_TICKS")
+	world.state.weapon = BattleRules.RIFLE
+	world.state.weapon_ticks = 0
+	hud.refresh([])
+	assert_eq(weapon.text, "rifle", "weapon returns to rifle")
+	assert_true(not weapon_bar.visible, "rifle has no draining bar")
+	hud.free()
+
+
+func test_ally_gate_event_shows_and_expires_toast() -> void:
+	var hud: Hud = Hud.new()
+	var world: BattleWorld = BattleWorld.new()
+	hud.bind(world)
+	var events: Array[Dictionary] = [{
+		"type": "gate", "strip": 1, "team": BattleRules.ALLY, "panel": 0,
+		"op": "mul", "n": 2, "after": 96,
+	}]
+	hud.refresh(events)
+	var toast: Label = hud.find_child("GateToast", true, false) as Label
+	assert_eq(toast.text, "×2 → 96", "gate toast uses the op and resulting army size")
+	assert_true(toast.visible and hud.gate_toast_stack.visible, "ally gate toast is visible")
+	hud._process(1.21)
+	assert_true(not hud.gate_toast_stack.visible, "toast lasts about 1.2 seconds")
+	hud.free()
+
+
+func test_gate_toasts_stack_to_three_and_ignore_enemy_events() -> void:
+	var hud: Hud = Hud.new()
+	var world: BattleWorld = BattleWorld.new()
+	hud.bind(world)
+	for i: int in 4:
+		var events: Array[Dictionary] = [{
+			"type": "gate", "strip": i, "team": BattleRules.ALLY, "panel": 0,
+			"op": "mul", "n": 2, "after": 90 + i,
+		}]
+		hud.refresh(events)
+	var visible_count: int = 0
+	for child: Node in hud.gate_toast_stack.get_children():
+		var label: Label = child as Label
+		if label != null and label.visible:
+			visible_count += 1
+	assert_eq(visible_count, 3, "at most three gate toasts are visible")
+	assert_eq(hud.gate_toast.text, "×2 → 93", "newest gate toast is first")
+	assert_eq((hud.find_child("GateToast3", true, false) as Label).text, "×2 → 91",
+			"the oldest strip toast drops when a fourth arrives")
+	hud.refresh([{
+		"type": "gate", "strip": 99, "team": BattleRules.ENEMY, "panel": 0,
+		"op": "add", "n": 8, "after": 20,
+	}])
+	assert_eq(hud.gate_toast.text, "×2 → 93", "enemy gate events do not add ally toasts")
+	hud.free()
+
+
+func test_gate_events_for_one_strip_update_one_toast() -> void:
+	var hud: Hud = Hud.new()
+	var world: BattleWorld = BattleWorld.new()
+	hud.bind(world)
+	for i: int in 30:
+		world.state.tick = i
+		var events: Array[Dictionary] = [{
+			"type": "gate", "strip": 42, "team": BattleRules.ALLY, "panel": 0,
+			"op": "div", "n": 2, "after": 900 + i,
+		}]
+		hud.refresh(events)
+	assert_eq(hud._toast_count, 1, "repeated events for a strip reuse its toast")
+	assert_eq(hud.gate_toast.text, "÷2 → 929", "the toast shows the final army size")
+	hud.free()
+
+
+func test_gate_toasts_keep_each_panels_op_per_strip() -> void:
+	var hud: Hud = Hud.new()
+	var world: BattleWorld = BattleWorld.new()
+	hud.bind(world)
+	hud.refresh([
+		{
+			"type": "gate", "strip": 7, "team": BattleRules.ALLY, "panel": 0,
+			"op": "mul", "n": 2, "after": 48,
+		},
+		{
+			"type": "gate", "strip": 7, "team": BattleRules.ALLY, "panel": 1,
+			"op": "add", "n": 12, "after": 60,
+		},
+	])
+	assert_eq(hud.gate_toast.text, "×2 +12 → 60", "each touched panel appears once")
+	var row: HBoxContainer = hud.gate_toast.get_node("OpRow") as HBoxContainer
+	assert_eq((row.get_child(0) as Label).get_theme_color("font_color"), Hud._op_color("mul"),
+			"the multiplier keeps its op colour")
+	assert_eq((row.get_child(1) as Label).get_theme_color("font_color"), Hud._op_color("add"),
+			"the addition keeps its op colour")
+	hud.refresh([{
+		"type": "gate", "strip": 8, "team": BattleRules.ALLY, "panel": 0,
+		"op": "div", "n": 2, "after": 30,
+	}])
+	assert_eq(hud._toast_count, 2, "two strips have two toasts")
+	assert_eq(hud.gate_toast.text, "÷2 → 30", "the new strip is newest")
+	assert_eq((hud.find_child("GateToast2", true, false) as Label).text, "×2 +12 → 60",
+			"the older strip keeps its own panels")
+	hud.free()
+
+
+func test_gate_toast_fades_after_its_strip_stops() -> void:
+	var hud: Hud = Hud.new()
+	var world: BattleWorld = BattleWorld.new()
+	hud.bind(world)
+	var first: Array[Dictionary] = [{
+		"type": "gate", "strip": 5, "team": BattleRules.ALLY, "panel": 0,
+		"op": "mul", "n": 2, "after": 96,
+	}]
+	hud.refresh(first)
+	hud._process(1.0)
+	var last: Array[Dictionary] = [{
+		"type": "gate", "strip": 5, "team": BattleRules.ALLY, "panel": 0,
+		"op": "mul", "n": 2, "after": 192,
+	}]
+	hud.refresh(last)
+	hud._process(0.5)
+	assert_true(hud.gate_toast_stack.visible, "a new strip event restarts the fade timer")
+	hud._process(0.71)
+	assert_true(not hud.gate_toast_stack.visible, "the toast fades after the strip stops")
+	hud.free()
+
+
+func test_boss_bar_visibility_and_value() -> void:
+	var hud: Hud = Hud.new()
+	var world: BattleWorld = BattleWorld.new()
+	hud.bind(world)
+	var boss_bar: ProgressBar = hud.find_child("BossBar", true, false) as ProgressBar
+	assert_true(not boss_bar.visible, "BossBar is hidden without a boss")
+	var group: EnemyGroup = EnemyGroup.new(1, 5000, 1000, 80, 0, BattleRules.BOSS)
+	group.soldiers.add(1, 5000, 1000, BattleRules.KIND_HP[BattleRules.BOSS] / 2, BattleRules.BOSS)
+	world.state.groups.append(group)
+	hud.refresh([])
+	assert_true(boss_bar.visible, "BossBar is visible with a live boss")
+	assert_true(absf(boss_bar.value - 0.5) < 0.001, "BossBar value is hp / KIND_HP[BOSS]")
+	group.soldiers.hp[0] = 0
+	hud.refresh([])
+	assert_true(not boss_bar.visible, "BossBar hides when the boss is no longer alive")
+	hud.free()
