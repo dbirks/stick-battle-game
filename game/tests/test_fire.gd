@@ -9,6 +9,10 @@ func _state() -> BattleState:
 	state.next_id = 1000
 	return state
 
+func _add_allies(state: BattleState, count: int) -> void:
+	for i: int in range(count):
+		state.allies.add(i + 1, 5000, 0, BattleRules.ALLY_HP)
+
 func _group(state: BattleState, group_id: int, z: int, rows: Array,
 		kind: int = BattleRules.GRUNT) -> void:
 	var group := EnemyGroup.new(group_id, 5000, z, 0, 0, kind)
@@ -57,6 +61,53 @@ func test_firing_cadence_and_id_order() -> void:
 	var actual: Array = _shots_over_ticks(state, 80)
 	var expected: Array = [[19, 3], [26, 2], [33, 1], [59, 3], [66, 2], [73, 1]]
 	assert_eq(actual, expected, "exact cadence for three allies over 80 ticks")
+
+func test_only_front_four_rows_fire() -> void:
+	# cols_for(100) = ceil_sqrt(150) = 13, so slots 0..51 (ids 1..52) fire.
+	# Every id fires exactly once in a 40-tick rifle interval: 52 shot events.
+	var state := _state()
+	_add_allies(state, 100)
+	assert_eq(Formation.cols_for(state.allies.size()), 13, "100 allies have 13 columns")
+	var actual: Array = _shots_over_ticks(state, 40)
+	assert_eq(actual.size(), 52, "only the first 52 allies fire over 40 ticks")
+	var owners: Dictionary = {}
+	for event: Array in actual:
+		var owner: int = int(event[1])
+		assert_true(owner >= 1 and owner <= 52, "only front-row-prefix owners fire")
+		owners[owner] = true
+	assert_eq(owners.size(), 52, "each of the first 52 allies fires once")
+
+func test_next_row_fires_after_front_losses() -> void:
+	# Remove the first 13-slot row. The remaining 87 allies have cols_for(87) = 12,
+	# so the new prefix is 48 allies: original ids 14..61, including the next row.
+	var state := _state()
+	_add_allies(state, 100)
+	var keep := PackedByteArray()
+	keep.resize(100)
+	for i: int in range(100):
+		keep[i] = 0 if i < 13 else 1
+	state.allies.compact(keep)
+	Formation.assign_slots(state)
+	assert_eq(state.allies.size(), 87, "first row removed")
+	assert_eq(Formation.cols_for(state.allies.size()), 12, "remaining army has 12 columns")
+	var actual: Array = _shots_over_ticks(state, 40)
+	assert_eq(actual.size(), 48, "next front prefix fires after losses")
+	var owners: Dictionary = {}
+	for event: Array in actual:
+		var owner: int = int(event[1])
+		assert_true(owner >= 14 and owner <= 61, "survivors step into the firing prefix")
+		owners[owner] = true
+	assert_eq(owners.size(), 48, "each remaining front-rank ally fires once")
+
+func test_small_two_row_army_fires_entirely() -> void:
+	# cols_for(5) = 3, so five allies occupy two rows and all are in the front ranks.
+	# Over one rifle interval their due ticks are 5, 12, 19, 26 and 33 respectively.
+	var state := _state()
+	_add_allies(state, 5)
+	assert_eq(Formation.cols_for(state.allies.size()), 3, "five allies have three columns")
+	var actual: Array = _shots_over_ticks(state, 40)
+	assert_eq(actual, [[5, 5], [12, 4], [19, 3], [26, 2], [33, 1]],
+		"all five allies in two rows fire once")
 
 func test_simultaneous_shots_use_ally_id_order() -> void:
 	# tick 33: (33 + 1 * 7) % 40 == 0 and (33 + 41 * 7) % 40 == 320 % 40 == 0.

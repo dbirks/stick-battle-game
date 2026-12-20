@@ -210,13 +210,15 @@ static func update(state: BattleState) -> void:
 	if kept != bn:
 		shots.compact(keep)
 
-## Allies fire in id order when foe == -1 and the cadence matches, whether or not
-## enemies are near (contract "Fire (always firing, v2)").
+## Front-rank allies fire in id order when foe == -1 and the cadence matches, whether
+## or not enemies are near (contract "Fire (always firing, v2)").
 static func _fire_allies(state: BattleState) -> void:
 	var allies: Troops = state.allies
 	var n: int = allies.size()
 	if n == 0:
 		return
+	# Slots are compact and in order, so the eligible allies are a prefix of the columns.
+	var fire_count: int = mini(n, BattleRules.FIRE_ROWS * Formation.cols_for(n))
 	var ids: PackedInt32Array = allies.id
 	var xs: PackedInt32Array = allies.x
 	var zs: PackedInt32Array = allies.z
@@ -238,7 +240,7 @@ static func _fire_allies(state: BattleState) -> void:
 		var need: int = (interval - tick % interval) % interval
 		var v: int = (ids[0] * 7) % interval
 		var prev_id: int = ids[0]
-		for i: int in range(n):
+		for i: int in range(fire_count):
 			var ally_id: int = ids[i]
 			if ally_id != prev_id:
 				v += (ally_id - prev_id) * 7
@@ -260,13 +262,14 @@ static func _fire_allies(state: BattleState) -> void:
 		return
 	# Hand-built fixtures may violate the order invariant; fire in id order anyway.
 	var by_id: Dictionary = {}
-	for i: int in range(n):
+	for i: int in range(fire_count):
 		by_id[ids[i]] = i
 	var sorted_ids: PackedInt32Array = ids.duplicate()
+	sorted_ids.resize(fire_count)
 	sorted_ids.sort()
 	var bullets: Shots = state.bullets
 	var next_id: int = state.next_id
-	for k: int in range(n):
+	for k: int in range(fire_count):
 		var i: int = by_id[sorted_ids[k]]
 		if foes[i] != -1:
 			continue

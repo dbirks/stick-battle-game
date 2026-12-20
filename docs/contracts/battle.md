@@ -30,6 +30,7 @@ Shared contract for every worker on the 3D battle (ADR-0009, plan in docs/plan-3
 | `STRIP_MIN_GAP` | 9000 | a due strip event waits while the newest strip's z > `STRIP_SPAWN_Z - STRIP_MIN_GAP`, so strips never overlap |
 | `GATE_SPEED` | 90 | gate strip and pickup z decrease per tick |
 | `DESPAWN_Z` | -6000 | strips and bullets beyond `[DESPAWN_Z, SPAWN_Z + 20000]` are removed |
+| `FIRE_ROWS` | 4 | only the front ranks fire: allies with `slot < FIRE_ROWS * cols(allies)` ([ADR-0017](../adr/0017-front-ranks-fire.md)) |
 | `FIRE_RANGE` | 45000 | bullets also die after travelling this far |
 | `BULLET_SPEED` | 1200 | bullet z increase per tick |
 | `HIT_RADIUS` | 300 | bullet hits when `abs(dx) <= HIT_RADIUS + KIND_RADIUS[kind]` and the enemy's z is in `[z_before - ENEMY_MAX_SPEED, z_after]`. It must exceed `HALF_SPACING`: at 220, formations of different column parity are offset by exactly 225, and every bullet missed (fixed 2026-12-20). |
@@ -156,7 +157,7 @@ For each engaged group, in id order:
 ## Fire (always firing, v2)
 
 - Weapon timer first: if `weapon_ticks > 0`, decrement it; when it reaches 0, `weapon = RIFLE`.
-- Allies fire in id order, whether or not enemies are near: an ally with `foe == -1` fires when `(tick + id * 7) % WEAPON_INTERVAL[weapon] == 0`. A shot is `WEAPON_BULLETS[weapon]` bullets at `x + (b - (count - 1) / 2) * WEAPON_SPREAD_DX[weapon]` for `b = 0..count-1` (clamped to `[0, TRACK_W]`), at the ally's z, with `dmg = WEAPON_DAMAGE[weapon]`. Each bullet gets its own id and emits `shot` `{id, owner}`.
+- Allies fire in id order, whether or not enemies are near: an ally in the front ranks (`slot < FIRE_ROWS * cols(allies)`, ADR-0017) with `foe == -1` fires when `(tick + id * 7) % WEAPON_INTERVAL[weapon] == 0`. A shot is `WEAPON_BULLETS[weapon]` bullets at `x + (b - (count - 1) / 2) * WEAPON_SPREAD_DX[weapon]` for `b = 0..count-1` (clamped to `[0, TRACK_W]`), at the ally's z, with `dmg = WEAPON_DAMAGE[weapon]`. Each bullet gets its own id and emits `shot` `{id, owner}`.
 - A bullet moves `+BULLET_SPEED`. It then hits the first living enemy soldier, ordered by `(z, id)`, with `abs(dx) <= HIT_RADIUS + KIND_RADIUS[kind]` and z in `[z_before - ENEMY_MAX_SPEED, z_after]`. The hit deals the bullet's `dmg`, emits `hit` `{bullet, target}`, and removes the bullet. A bullet more than `FIRE_RANGE` from its spawn z is removed.
 - Check a group's bounding box (widened by its kind's radius) before checking its soldiers.
 ## Tick order (`BattleWorld.step()`)

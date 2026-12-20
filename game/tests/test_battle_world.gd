@@ -222,5 +222,6 @@ func test_allies_fire_with_no_enemies_near() -> void:
 		for e: Dictionary in w.step():
 			if e["type"] == "shot":
 				shots += 1
-	# Each of 40 allies fires once per 40-tick rifle interval: 80 ticks -> 80 shots.
-	assert_eq(shots, 80, "every ally fires on cadence with no enemy in range")
+	# ADR-0017: 40 allies -> cols_for(40) = 8, front FIRE_ROWS 4 rows = 32 shooters, each firing
+	# once per 40-tick rifle interval: 80 ticks -> 64 shots.
+	assert_eq(shots, 64, "the front ranks fire on cadence with no enemy in range")

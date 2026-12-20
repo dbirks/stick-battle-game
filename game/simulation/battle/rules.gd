@@ -20,6 +20,7 @@ const STRIP_MIN_GAP := 9000  # a strip event waits while the newest strip is abo
 const GATE_SPEED := 90
 const DESPAWN_Z := -6000
 const FIRE_RANGE := 45000
+const FIRE_ROWS := 4  # ADR-0017: only allies with slot < FIRE_ROWS * cols(allies) fire
 const BULLET_SPEED := 1200
 const HIT_RADIUS := 300
 const ENEMY_MAX_SPEED := 150
