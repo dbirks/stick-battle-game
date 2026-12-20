@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import contextlib
 import os
 import struct
@@ -93,6 +94,15 @@ def _png(data: bytes) -> Image:
 def _shot(page: Page, name: str) -> bytes:
     _SHOTS.mkdir(parents=True, exist_ok=True)
     data = page.screenshot(full_page=True, scale="css")
+    (_SHOTS / name).write_bytes(data)
+    return data
+
+
+def _cdp_shot(cdp: CDPSession, name: str) -> bytes:
+    """Capture a PNG through CDP without Playwright's slow full-page path."""
+    _SHOTS.mkdir(parents=True, exist_ok=True)
+    result = cdp.send("Page.captureScreenshot", {"format": "png", "fromSurface": True})
+    data = base64.b64decode(result["data"])
     (_SHOTS / name).write_bytes(data)
     return data
 
@@ -329,6 +339,101 @@ def test_chromium_web_smoke() -> None:
             _assert_clean(messages, errors)
         finally:
             (_WEB / "console.txt").write_text("\n".join(messages + errors) + "\n", encoding="utf-8")
+            cdp.detach()
+            context.close()
+            browser.close()
+
+
+def test_chromium_keyboard_smoke() -> None:
+    with _served() as url, sync_playwright() as playwright:
+        browser = playwright.chromium.launch(headless=True)
+        context = _context(browser)
+        page = context.new_page()
+        messages: list[str] = []
+        errors: list[str] = []
+        _listen(page, messages, errors)
+        cdp = context.new_cdp_session(page)
+        try:
+            _boot(page, messages, url)
+            _poll_image(
+                page,
+                "keyboard-boot.png",
+                lambda image: _button_visible(image, _START_BOX, (80, 410, 310, 435)),
+                15,
+                "start screen/button did not render",
+            )
+            _tap(page, cdp, *_START)
+            playing = _poll_image(
+                page,
+                "keyboard-playing.png",
+                lambda image: _ally_centroid(image) is not None,
+                10,
+                "Start touch did not reveal blue allies in the lower half",
+            )
+            assert _ally_centroid(playing) is not None
+
+            # Focus the canvas at the centered target so focusing does not steer the army.
+            page.locator("canvas").click(position={"x": 195, "y": _DRAG_Y})
+            page.wait_for_timeout(200)
+            focused = _png(_shot(page, "keyboard-focused.png"))
+            start_centroid = _ally_centroid(focused)
+            assert start_centroid is not None
+            start_x = start_centroid[0]
+
+            page.keyboard.down("ArrowLeft")
+            try:
+                left = _poll_image(
+                    page,
+                    "keyboard-left.png",
+                    lambda image: (centroid := _ally_centroid(image)) is not None
+                    and centroid[0] < start_x - 25,
+                    30,
+                    "ArrowLeft did not move the army left by more than 25 px",
+                )
+            finally:
+                page.keyboard.up("ArrowLeft")
+            left_centroid = _ally_centroid(left)
+            assert left_centroid is not None
+            left_x = left_centroid[0]
+            assert left_x < start_x - 25, (start_x, left_x)
+
+            page.keyboard.down("KeyD")
+            try:
+                right = _poll_image(
+                    page,
+                    "keyboard-right.png",
+                    lambda image: (centroid := _ally_centroid(image)) is not None
+                    and centroid[0] > start_x + 20,
+                    30,
+                    "KeyD did not move the army right of its start by more than 20 px",
+                )
+            finally:
+                page.keyboard.up("KeyD")
+            right_centroid = _ally_centroid(right)
+            assert right_centroid is not None
+            right_x = right_centroid[0]
+            assert right_x > start_x + 20, (start_x, right_x)
+
+            # Let the release event and chase camera settle, then verify that it stopped steering.
+            page.wait_for_timeout(250)
+            deadline = time.monotonic() + 20
+            while time.monotonic() < deadline:
+                stopped_a = _png(_cdp_shot(cdp, "keyboard-stopped-a.png"))
+                page.wait_for_timeout(500)
+                stopped_b = _png(_cdp_shot(cdp, "keyboard-stopped-b.png"))
+                stopped_a_centroid = _ally_centroid(stopped_a)
+                stopped_b_centroid = _ally_centroid(stopped_b)
+                assert stopped_a_centroid is not None and stopped_b_centroid is not None
+                drift = abs(stopped_a_centroid[0] - stopped_b_centroid[0])
+                if drift < 8:
+                    break
+            else:
+                pytest.fail(f"army did not stop after KeyD release (last drift {drift:.2f} px)")
+            _assert_clean(messages, errors)
+        finally:
+            (_WEB / "keyboard-console.txt").write_text(
+                "\n".join(messages + errors) + "\n", encoding="utf-8"
+            )
             cdp.detach()
             context.close()
             browser.close()
