@@ -32,6 +32,7 @@ const ENEMY_DAMAGE := 10
 const ENEMY_ATTACK_INTERVAL := 33
 const WAVE_GAP := 120
 const GROUP_LEAD := 480  # generated waves 0-1: groups start after the strip has a head start
+const MAX_ALIVE_ENEMIES := 600  # ADR-0013: due groups wait while spawning would exceed this
 
 const ALLY := 0
 const ENEMY := 1

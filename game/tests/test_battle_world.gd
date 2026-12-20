@@ -106,3 +106,30 @@ func test_generated_waves_respect_group_cap_and_budget() -> void:
 					total += int(e["count"])
 			var low: int = 6 + 5 * wave + 2 * wave * wave
 			assert_true(total >= low and total <= low + 3, "wave %d total %d is the budget" % [wave, total])
+
+
+func test_alive_enemies_never_exceed_the_cap() -> void:
+	# ADR-0013: four 200-groups due together; at most MAX_ALIVE_ENEMIES live at once, held
+	# groups spawn once there is room, and the wave clears only after all of them.
+	var w := BattleWorld.new()
+	w.reset(1, {"allies": 300, "squad_x": 5000, "waves": [{"events": [
+		{"t": 0, "kind": "group", "count": 200, "x": 2500, "speed": 150},
+		{"t": 0, "kind": "group", "count": 200, "x": 7500, "speed": 150},
+		{"t": 0, "kind": "group", "count": 200, "x": 5000, "speed": 150},
+		{"t": 0, "kind": "group", "count": 200, "x": 3500, "speed": 150}]}]})
+	w.set_target_x(5000)
+	var peak: int = 0
+	var spawned: int = 0
+	var cleared_tick: int = -1
+	for i: int in 6000:
+		for e: Dictionary in w.step():
+			if e["type"] == "group_spawn":
+				spawned += 1
+			elif e["type"] == "wave_cleared" and cleared_tick < 0:
+				cleared_tick = w.state.tick
+		peak = maxi(peak, w.state.alive_enemy_count())
+		if w.state.phase != "running" or cleared_tick > 0:
+			break
+	assert_true(peak <= BattleRules.MAX_ALIVE_ENEMIES, "peak alive %d <= cap" % peak)
+	assert_eq(spawned, 4, "every held group eventually spawns")
+	assert_true(cleared_tick > 0, "the wave clears after the held groups")

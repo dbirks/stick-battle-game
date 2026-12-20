@@ -39,6 +39,7 @@ Shared contract for every worker on the 3D battle (ADR-0009, plan in docs/plan-3
 | `ENEMY_HP` / `ENEMY_DAMAGE` / `ENEMY_ATTACK_INTERVAL` | 30 / 10 / 33 | melee and bullet target stats |
 | `WAVE_GAP` | 120 | ticks between a wave being cleared and the next wave starting |
 | `GROUP_LEAD` | 480 | extra start delay for generated groups in waves 0 and 1 (see "Waves") |
+| `MAX_ALIVE_ENEMIES` | 600 | most enemies alive at once; due groups wait while a spawn would exceed it ([ADR-0013](../adr/0013-alive-enemy-cap.md)) |
 
 Every gate strip can be reached: it takes `(45000 - 0) / 50 = 900` ticks to arrive, and crossing the whole track takes `10000 / 140 ≈ 72` ticks.
 
@@ -147,6 +148,7 @@ For each engaged group, in id order:
 ## Waves (`Waves`)
 
 - A wave is `{"events": [{"t": int, "kind": "group", "count": int, "x": int, "speed": int} | {"t": int, "kind": "strip", "panels": [[op, n], ...]}]}`, where `t` counts ticks from the wave's start.
+- Emission (ADR-0013): each tick, pending events with `t <= wave_tick` are emitted in pending order. A due group that would take the living enemies above `MAX_ALIVE_ENEMIES` stays pending, and every later group waits behind it. Strips never wait. A wave cannot clear while any event is pending. With nothing waiting, events are emitted exactly at their `t`.
 - Fixture waves run first. After they are used up, waves are generated from the RNG, so a fixture never leaves the run empty.
 - Generated wave `w` (0-based) works like this:
   - `budget = 6 + 5 * w + 2 * w * w + rng % 4` enemies, in `max(1 + (rng % min(3, 1 + w / 2)), ceil(budget / GROUP_CAP))` groups of near-equal size. The quadratic term (2026-12-20) makes a strong player fall eventually: with a linear budget the scripted policy survived every seed, because a capped army's fire kills a 200-group before contact. Measured: scripted falls at waves 31-39 (seeds 1-5, 40000-tick cap).

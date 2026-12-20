@@ -41,22 +41,38 @@ static func _sort_pending_by_t(state: BattleState) -> void:
 			j -= 1
 		state.pending[j + 1] = ev
 
+## Emits every pending event that is due (t <= wave_tick), in pending order. A due group
+## that would take the living enemies above MAX_ALIVE_ENEMIES waits, and so does every
+## later group (order is kept); strips never wait (ADR-0013). With nothing waiting this is
+## exactly "emit when t == wave_tick", since wave_tick advances by one.
 static func _emit_due(state: BattleState) -> void:
 	var t: int = state.wave_tick
+	var alive: int = -1
+	var groups_held: bool = false
 	var i: int = 0
 	while i < state.pending.size():
 		var ev: Dictionary = state.pending[i]
-		if int(ev["t"]) == t:
-			state.pending.remove_at(i)
-			match String(ev["kind"]):
-				"group":
-					_spawn_group(state, int(ev["count"]), int(ev["x"]), int(ev["speed"]))
-				"strip":
-					_spawn_strip(state, ev["panels"] as Array)
-				_:
-					pass
-		else:
+		if int(ev["t"]) > t:
 			i += 1
+			continue
+		match String(ev["kind"]):
+			"group":
+				var count: int = int(ev["count"])
+				if not groups_held:
+					if alive < 0:
+						alive = state.alive_enemy_count()
+					groups_held = alive + count > BattleRules.MAX_ALIVE_ENEMIES
+				if groups_held:
+					i += 1
+					continue
+				state.pending.remove_at(i)
+				_spawn_group(state, count, int(ev["x"]), int(ev["speed"]))
+				alive += count
+			"strip":
+				state.pending.remove_at(i)
+				_spawn_strip(state, ev["panels"] as Array)
+			_:
+				state.pending.remove_at(i)
 
 static func _spawn_group(state: BattleState, count: int, x: int, speed: int) -> void:
 	var gid: int = state.new_id()
