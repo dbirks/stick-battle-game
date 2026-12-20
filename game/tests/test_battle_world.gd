@@ -46,3 +46,25 @@ func test_bullets_hit_across_formation_column_parity() -> void:
 				if e["type"] == "hit":
 					hits += 1
 		assert_true(hits > 20, "group of %d (%d cols) is hit by centered fire: %d hits" % [count, Formation.cols_for(count), hits])
+
+
+func test_every_death_emits_exactly_one_kill() -> void:
+	# Each soldier who dies emits exactly one kill event, kills counts them once, and a dead soldier never dies again.
+	var w := BattleWorld.new()
+	w.reset(3, {"allies": 12, "squad_x": 5000, "waves": [{"events": [
+		{"t": 0, "kind": "group", "count": 60, "x": 5000, "speed": 150}]}]})
+	w.set_target_x(5000)
+	var seen: Dictionary = {}
+	var enemy_kill_events: int = 0
+	var duplicates: int = 0
+	for i: int in 1500:
+		for e: Dictionary in w.step():
+			if e["type"] == "kill":
+				if seen.has(e["id"]):
+					duplicates += 1
+				seen[e["id"]] = true
+				if e["team"] == BattleRules.ENEMY:
+					enemy_kill_events += 1
+	assert_true(seen.size() > 20, "deaths happened: %d" % seen.size())
+	assert_eq(duplicates, 0, "no soldier dies twice")
+	assert_eq(enemy_kill_events, w.state.kills, "kills equals enemy kill events")
