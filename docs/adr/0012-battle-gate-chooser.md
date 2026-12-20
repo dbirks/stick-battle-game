@@ -1,9 +1,9 @@
 # ADR-0012: Nemotron chooses gates, once per strip, in the battle playtest loop
 
-- Status: Proposed (2026-12-20)
+- Status: Accepted (2026-12-20)
 - Date: 2026-12-20
 - Related: ADR-0007 (System One client, fallback rules), ADR-0009, docs/contracts/battle.md
-- Implementation verification: Not started.
+- Implementation verification: Verified 2026-12-20, [battle test report](../evidence/battle-test-report.md#gate-chooser-comparison).
 
 ## Context
 
@@ -31,6 +31,8 @@ In the POC, the decision model picked a move every 6 ticks: 4240 calls for 20 se
 
 ## Verification
 
-- [ ] Fake-endpoint tests: valid choice, invalid choice → fallback, timeout, missing key, key never logged.
-- [ ] Offline 20-seed run completes with every seed labelled `model_unavailable`.
-- [ ] Live 20-seed comparison of random, random-gate, scripted and decision (waves cleared, kills, fallbacks, latency) in the committed report.
+- [x] Fake-endpoint tests: valid choice, invalid choice → fallback, timeout, missing key, key never logged (`harness/tests/test_battle_policies.py`, in `make check`).
+- [x] Offline 20-seed run completes with every seed labelled `model_unavailable` (20/20; 564 fallbacks; results identical to scripted).
+- [x] Live 20-seed comparison of random, random-gate, scripted and decision (waves cleared, kills, fallbacks, latency) in the committed report. Mean waves: random 0.80, random-gate 2.50, scripted 14.90, decision 15.00. 565 calls, 0 failures, p50 254 ms, p95 1366 ms.
+
+Outcome: the model agrees with the greedy choice on every first strip and is slightly better on 2 of 20 seeds. It is a working, safe playtest policy, not yet a stronger strategy. The comparison also found two balance bugs that no single-policy test could (see the report).
