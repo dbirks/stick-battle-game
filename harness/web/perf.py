@@ -26,7 +26,7 @@ from harness.web.serve import serve_dir
 _ROOT = Path(__file__).resolve().parents[2]
 _WEB = _ROOT / "artifacts/web"
 _GPU_ARGS = ["--enable-gpu", "--ignore-gpu-blocklist", "--use-angle=gl-egl"]
-_PERF = re.compile(r"PERF fps=([\d.]+) sim_ms=([\d.]+) allies=(\d+) enemies=(\d+)")
+_PERF = re.compile(r"PERF fps=([\d.]+) sim_ms=([\d.]+) allies=(\d+) enemies=(\d+)(?: view_ms=([\d.]+))?")
 _RENDERER_JS = """() => { const c = document.createElement('canvas').getContext('webgl2');
   const d = c && c.getExtension('WEBGL_debug_renderer_info');
   return d ? c.getParameter(d.UNMASKED_RENDERER_WEBGL) : (c ? 'unknown' : 'no-webgl2'); }"""
@@ -51,7 +51,7 @@ def measure(seconds: float, scenario: str, warmup: float) -> dict[str, object]:
             text = getattr(msg, "text", "")
             m = _PERF.search(text)
             if m:
-                samples.append({"t": time.monotonic() - started, "fps": float(m[1]), "sim_ms": float(m[2]), "allies": int(m[3]), "enemies": int(m[4])})
+                samples.append({"t": time.monotonic() - started, "fps": float(m[1]), "sim_ms": float(m[2]), "allies": int(m[3]), "enemies": int(m[4]), "view_ms": float(m[5]) if m[5] else -1.0})
             elif getattr(msg, "type", "") == "error":
                 errors.append(text)
 
@@ -78,6 +78,7 @@ def measure(seconds: float, scenario: str, warmup: float) -> dict[str, object]:
             "fps_worst": ordered[0],
             "sim_ms_mean": round(statistics.fmean(s["sim_ms"] for s in window), 3),
             "sim_ms_max": max(s["sim_ms"] for s in window),
+            "view_ms_mean": round(statistics.fmean(s["view_ms"] for s in window), 3),
             "allies_range": [min(s["allies"] for s in window), max(s["allies"] for s in window)],
             "enemies_range": [min(s["enemies"] for s in window), max(s["enemies"] for s in window)],
         }
@@ -108,7 +109,7 @@ def main(argv: list[str] | None = None) -> int:
     else:
         verdict, code = "BELOW-TARGET", 1
     print(f"PERF-RESULT {verdict} mean={result.get('fps_mean')} p5={result.get('fps_p5')} worst={result.get('fps_worst')} "
-          f"sim_ms_mean={result.get('sim_ms_mean')} allies={result.get('allies_range')} enemies={result.get('enemies_range')} "
+          f"sim_ms_mean={result.get('sim_ms_mean')} view_ms_mean={result.get('view_ms_mean')} allies={result.get('allies_range')} enemies={result.get('enemies_range')} "
           f"renderer={renderer!r} load={tuple(round(x, 1) for x in result['load_avg'])} -> {path.relative_to(_ROOT)}")  # type: ignore[union-attr]
     return code
 

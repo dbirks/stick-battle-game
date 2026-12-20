@@ -49,6 +49,7 @@ var _perf_frames: int = 0
 var _perf_time: float = 0.0
 var _perf_sim_usec: int = 0
 var _perf_ticks: int = 0
+var _perf_view_usec: int = 0
 
 
 func _ready() -> void:
@@ -83,8 +84,10 @@ func _physics_process(_delta: float) -> void:
 
 
 func _process(delta: float) -> void:
+	var view_started: int = Time.get_ticks_usec()
 	for v: Node in _views:
 		v.call("refresh", _frame_events)
+	_perf_view_usec += Time.get_ticks_usec() - view_started
 	_frame_events = []
 	if _screen == "playing" and world.state.phase == "defeat" and not harness_mode:
 		_set_screen("result")
@@ -92,7 +95,8 @@ func _process(delta: float) -> void:
 		_perf_frames += 1
 		_perf_time += delta
 		if _perf_time >= 1.0:
-			print("PERF fps=%.1f sim_ms=%.3f allies=%d enemies=%d" % [_perf_frames / _perf_time, _perf_sim_usec / 1000.0 / maxi(_perf_ticks, 1), world.state.allies.size(), world.state.alive_enemy_count()])
+			print("PERF fps=%.1f sim_ms=%.3f allies=%d enemies=%d view_ms=%.3f" % [_perf_frames / _perf_time, _perf_sim_usec / 1000.0 / maxi(_perf_ticks, 1), world.state.allies.size(), world.state.alive_enemy_count(), _perf_view_usec / 1000.0 / maxi(_perf_frames, 1)])
+			_perf_view_usec = 0
 			_perf_frames = 0
 			_perf_time = 0.0
 			_perf_sim_usec = 0
