@@ -49,7 +49,10 @@ const ENEMY_GATE_FLOAT_FONT_SIZE: int = 48
 const GATE_FLOAT_PIXEL_SIZE: float = 0.007
 const GATE_FLOAT_OUTLINE_SIZE: int = 10
 const PICKUP_DEPTH: float = 2.5
-const PICKUP_LABEL_Y: float = 1.8
+const PICKUP_LABEL_Y: float = 1.85
+const PICKUP_BEACON_Y: float = 1.05
+const PICKUP_BEACON_BOB: float = 0.16
+const PICKUP_BEACON_SPEED: float = 4.0
 const PICKUP_ICON_FONT_SIZE: int = 128
 const PICKUP_NAME_FONT_SIZE: int = 80
 # fixed_size uses a one-metre reference distance. These small pixel sizes
@@ -59,10 +62,17 @@ const PICKUP_NAME_PIXEL_SIZE: float = 0.00040
 const PICKUP_ICON_OFFSET_Y: float = 84.0
 const STICK_GLYPH: String = "♟"
 const WEAPON_ICONS: Array[String] = ["•", "»", "⋔", "●"]
+const MAX_GATE_BURSTS: int = 48
+const GATE_SPARKLE_FRAMES: int = 20
+const GATE_SPARKLE_ALLY_COUNT: int = 10
+const GATE_SPARKLE_BAD_COUNT: int = 8
+const GATE_SPARKLE_ENEMY_COUNT: int = 4
+const GATE_SPARKLE_GRAVITY: float = 0.006
+const SPARKLE_BUFFER_FLOATS: int = 16
 
 var _world: BattleWorld
 var _strips: Dictionary = {} # strip id -> Node3D
-var _panel_mats: Dictionary = {} # strip id -> Array[StandardMaterial3D]
+var _panel_mats: Dictionary = {} # strip id -> Array[Material] (panel shader + frame material)
 var _panel_nodes: Dictionary = {} # strip id -> Array[MeshInstance3D]
 var _strip_labels: Dictionary = {} # strip id -> Array[Label3D]
 var _flash: Dictionary = {} # strip id -> remaining frames
@@ -84,6 +94,20 @@ var _float_slots: Dictionary = {} # aggregate key -> pool slot
 var _next_float: int = 0
 var _float_strips: PackedInt32Array = PackedInt32Array()
 var _float_panels: PackedInt32Array = PackedInt32Array()
+## Fixed-capacity sparkle pool. All arrays and the MultiMesh buffer are allocated
+## once; a refresh only rewrites the existing buffer.
+var _sparkle_instance: MultiMeshInstance3D
+var _sparkle_mm: MultiMesh
+var _sparkle_buffer: PackedFloat32Array = PackedFloat32Array()
+var _sparkle_origin: PackedFloat32Array = PackedFloat32Array()
+var _sparkle_velocity: PackedFloat32Array = PackedFloat32Array()
+var _sparkle_age: PackedFloat32Array = PackedFloat32Array()
+var _sparkle_life: PackedFloat32Array = PackedFloat32Array()
+var _sparkle_size: PackedFloat32Array = PackedFloat32Array()
+var _sparkle_bad: PackedByteArray = PackedByteArray()
+var _sparkle_strip: PackedInt32Array = PackedInt32Array()
+var _sparkle_colors: Array[Color] = []
+var _next_sparkle: int = 0
 var _float_rise: PackedFloat32Array = PackedFloat32Array()
 var _latest_ally_strip: int = -1
 var _latest_enemy_strip: int = -1
@@ -92,6 +116,7 @@ var _feedback_strip: int = -1
 var _live: Dictionary = {}
 var _expired_ids: Array[int] = []
 static var _badge_texture_cache: ImageTexture
+static var _depth_occluder_material_cache: ShaderMaterial
 
 
 func bind(world: BattleWorld) -> void:
@@ -99,6 +124,7 @@ func bind(world: BattleWorld) -> void:
 	_clear_node_dictionary(_strips)
 	_clear_node_dictionary(_group_badges)
 	_clear_node_dictionary(_pickups)
+	_clear_sparkles()
 	if _ally_badge != null:
 		_remove_node(_ally_badge)
 		_ally_badge = null
@@ -112,11 +138,13 @@ func bind(world: BattleWorld) -> void:
 	_latest_ally_strip = -1
 	_latest_enemy_strip = -1
 	_feedback_strip = -1
+	_ensure_sparkle_pool()
 
 
 func on_restart() -> void:
 	_flash.clear()
 	_pop.clear()
+	_reset_sparkles()
 	for i: int in _float_life.size():
 		if _float_life[i] > 0:
 			_retire_float(i)
@@ -129,6 +157,7 @@ func refresh(events: Array[Dictionary]) -> void:
 	if _world == null:
 		return
 	_ensure_float_pool()
+	_ensure_sparkle_pool()
 	var s: BattleState = _world.state
 	_refresh_latest_from_state(s)
 	# Age old effects first, so a new event gets a full lifetime and starts at
@@ -188,6 +217,9 @@ func _apply_events(events: Array[Dictionary]) -> void:
 			continue
 		var strip_id: int = int(ev.get("strip", -1))
 		var team: int = int(ev.get("team", BattleRules.ALLY))
+		# Sparkles belong to every valid crossing, not just the single strip
+		# selected for floating-text feedback.
+		_spawn_gate_sparkles(ev)
 		if team == BattleRules.ALLY:
 			_note_ally_strip(strip_id)
 		elif team == BattleRules.ENEMY and _enemy_gate_visible(ev):
@@ -200,6 +232,7 @@ func _apply_events(events: Array[Dictionary]) -> void:
 
 
 func _age_effects() -> void:
+	_age_sparkles()
 	_expired_ids.clear()
 	for id: int in _flash:
 		var frames: int = int(_flash[id]) - 1
@@ -322,7 +355,10 @@ static func _panel_height_for_z(strip_z: int) -> float:
 	if strip_z >= 0:
 		return PANEL_HEIGHT
 	var t: float = clampf(float(-strip_z) / float(-PASSED_HEIGHT_Z), 0.0, 1.0)
-	return lerpf(PANEL_HEIGHT, PASSED_PANEL_HEIGHT, t)
+	# Ease out cubically: the panel tucks into the road promptly instead of
+	# lingering as a full-height wall while it fades.
+	var e: float = 1.0 - pow(1.0 - t, 3.0)
+	return lerpf(PANEL_HEIGHT, PASSED_PANEL_HEIGHT, e)
 
 
 static func _panel_alpha_for_z(strip_z: int) -> float:
@@ -337,15 +373,26 @@ func _apply_effects() -> void:
 	for id: int in _strips:
 		var flashing: bool = _flash.has(id) and _is_feedback_strip(id)
 		var mats: Array = _panel_mats[id]
-		for mat: StandardMaterial3D in mats:
-			mat.emission_enabled = flashing
-			if flashing:
-				mat.emission = Color.WHITE
-				mat.emission_energy = 2.0
+		var pulse: float = 0.0
+		if flashing:
+			pulse = float(int(_flash[id])) / float(FLASH_FRAMES)
+		for mat: Material in mats:
+			if mat is ShaderMaterial:
+				var shader_mat: ShaderMaterial = mat as ShaderMaterial
+				shader_mat.set_shader_parameter("hit_pulse", pulse)
+			elif mat is StandardMaterial3D:
+				var frame_mat: StandardMaterial3D = mat as StandardMaterial3D
+				frame_mat.emission_enabled = flashing
+				if flashing:
+					frame_mat.emission = Color.WHITE
+					frame_mat.emission_energy_multiplier = 2.0
 		var pop_frames: int = int(_pop.get(id, 0))
 		var pop_scale: float = 1.0
 		if pop_frames > 0 and _is_feedback_strip(id):
-			pop_scale += 0.18 * float(pop_frames) / float(POP_FRAMES)
+			# Include the event frame as t=1/POP_FRAMES, so the crossing is
+			# immediately visible and the elastic curve returns to one at t=1.
+			var t: float = clampf(float(POP_FRAMES - pop_frames + 1) / float(POP_FRAMES), 0.0, 1.0)
+			pop_scale = 1.0 + sin(t * PI) * 0.22
 		var panels: Array = _panel_nodes[id]
 		for panel: MeshInstance3D in panels:
 			panel.scale = Vector3.ONE * pop_scale
@@ -359,6 +406,7 @@ func _apply_effects() -> void:
 	for i: int in _float_life.size():
 		if _float_life[i] > 0:
 			_update_float_visual(i)
+	_write_sparkles()
 
 
 func _sync_strips(s: BattleState) -> void:
@@ -386,6 +434,7 @@ func _sync_strips(s: BattleState) -> void:
 		_panel_mats.erase(id)
 		_panel_nodes.erase(id)
 		_strip_labels.erase(id)
+		_retire_sparkles_for_strip(id)
 
 
 func _update_strip_visual(strip: GateStrip) -> void:
@@ -404,8 +453,12 @@ func _update_strip_visual(strip: GateStrip) -> void:
 		var mesh: BoxMesh = panel.mesh as BoxMesh
 		mesh.size = Vector3(width, height, PANEL_DEPTH)
 		panel.position.y = height * 0.5
-		var material: StandardMaterial3D = panel.material_override as StandardMaterial3D
-		material.albedo_color = Color(base_color, panel_alpha)
+		var material: ShaderMaterial = panel.material_override as ShaderMaterial
+		if material != null:
+			material.set_shader_parameter("panel_color", Color(base_color, 1.0))
+			material.set_shader_parameter("alpha", panel_alpha)
+			material.set_shader_parameter("direction", -1.0 if p.op == "sub" or p.op == "div" else 1.0)
+			material.set_shader_parameter("is_mul", 1.0 if p.op == "mul" else 0.0)
 		var frame: MeshInstance3D = panel.get_node_or_null("TopFrame") as MeshInstance3D
 		if frame != null:
 			var frame_mesh: BoxMesh = frame.mesh as BoxMesh
@@ -445,10 +498,31 @@ func _update_float_visual(slot: int) -> void:
 			-float(strip.z) / 1000.0 + PANEL_DEPTH * 0.5)
 
 
+static func _depth_occluder_material() -> ShaderMaterial:
+	if _depth_occluder_material_cache != null:
+		return _depth_occluder_material_cache
+	# The visible hologram intentionally uses depth_draw_never. A transparent,
+	# invisible companion writes the same silhouette so depth-tested pickup
+	# labels behind a nearer gate cannot be drawn through it.
+	var shader: Shader = Shader.new()
+	shader.code = """shader_type spatial;
+render_mode unshaded, blend_mix, depth_draw_always, cull_disabled;
+void fragment() {
+	ALBEDO = vec3(0.0);
+	ALPHA = 0.0;
+}
+"""
+	var material: ShaderMaterial = ShaderMaterial.new()
+	material.shader = shader
+	material.render_priority = -10
+	_depth_occluder_material_cache = material
+	return material
+
+
 func _make_strip(strip: GateStrip) -> Node3D:
 	var node: Node3D = Node3D.new()
 	node.name = "Strip_%d" % strip.id
-	var mats: Array[StandardMaterial3D] = []
+	var mats: Array[Material] = []
 	var panels: Array[MeshInstance3D] = []
 	var strip_labels: Array[Label3D] = []
 	for i: int in strip.panels.size():
@@ -457,17 +531,27 @@ func _make_strip(strip: GateStrip) -> Node3D:
 		var base_color: Color = OP_COLORS.get(p.op, Color("#9e9e9e"))
 		var mesh: BoxMesh = BoxMesh.new()
 		mesh.size = Vector3(width, PANEL_HEIGHT, PANEL_DEPTH)
-		var mat: StandardMaterial3D = StandardMaterial3D.new()
-		mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-		mat.disable_fog = true
-		mat.albedo_color = Color(base_color, 0.60)
+		var mat: ShaderMaterial = ShaderMaterial.new()
+		mat.shader = load("res://view3d/gate_panel.gdshader") as Shader
+		mat.set_shader_parameter("panel_color", Color(base_color, 1.0))
+		mat.set_shader_parameter("alpha", NORMAL_PANEL_ALPHA)
+		mat.set_shader_parameter("direction", -1.0 if p.op == "sub" or p.op == "div" else 1.0)
+		mat.set_shader_parameter("is_mul", 1.0 if p.op == "mul" else 0.0)
+		mat.set_shader_parameter("hit_pulse", 0.0)
 		var panel: MeshInstance3D = MeshInstance3D.new()
 		panel.name = "Panel%d" % i
 		panel.mesh = mesh
 		panel.material_override = mat
 		panel.position = Vector3(_panel_center_x(p), PANEL_HEIGHT * 0.5, 0.0)
 		node.add_child(panel)
+		var occluder: MeshInstance3D = MeshInstance3D.new()
+		occluder.name = "DepthOccluder"
+		occluder.mesh = mesh
+		occluder.material_override = _depth_occluder_material()
+		# Stay a hair behind the visible front face so the translucent panel
+		# still passes the depth test while the occluder protects its rear.
+		occluder.position.z = -0.01
+		panel.add_child(occluder)
 		mats.append(mat)
 		panels.append(panel)
 		var frame_mesh: BoxMesh = BoxMesh.new()
@@ -727,6 +811,11 @@ func _sync_pickups(s: BattleState) -> void:
 			node = _make_pickup(pickup)
 			_pickups[pickup.id] = node
 		node.position = Vector3(_pickup_center_x(pickup), 0.04, -float(pickup.z) / 1000.0)
+		var beacon: MeshInstance3D = node.get_node_or_null("Beacon") as MeshInstance3D
+		if beacon != null:
+			var phase: float = _pickup_bob_phase()
+			beacon.position.y = PICKUP_BEACON_Y + sin(phase) * PICKUP_BEACON_BOB
+			beacon.rotation = Vector3(0.35, phase * 0.5, PI * 0.25)
 	_expired_ids.clear()
 	for id: int in _pickups:
 		if not _live.has(id):
@@ -738,6 +827,13 @@ func _sync_pickups(s: BattleState) -> void:
 
 static func _pickup_center_x(pickup: Pickup) -> float:
 	return (float(pickup.x0 + pickup.x1) * 0.5 - 5000.0) / 1000.0
+
+
+func _pickup_bob_phase(tick: int = -1) -> float:
+	var value: int = _world.state.tick if _world != null else 0
+	if tick >= 0:
+		value = tick
+	return float(value) * PICKUP_BEACON_SPEED / 60.0
 
 
 static func _weapon_color(weapon: int) -> Color:
@@ -773,6 +869,15 @@ func _make_pickup(pickup: Pickup) -> Node3D:
 	glow.material_override = _pickup_material(color, 0.30, 4.0)
 	glow.position.y = -0.02
 	node.add_child(glow)
+	var beacon: MeshInstance3D = MeshInstance3D.new()
+	beacon.name = "Beacon"
+	var beacon_mesh: BoxMesh = BoxMesh.new()
+	beacon_mesh.size = Vector3(0.34, 0.34, 0.34)
+	beacon.mesh = beacon_mesh
+	beacon.material_override = _pickup_material(color, 0.95, 4.0)
+	beacon.position = Vector3(0.0, PICKUP_BEACON_Y, 0.0)
+	beacon.rotation = Vector3(0.35, 0.0, PI * 0.25)
+	node.add_child(beacon)
 	var icon: Label3D = _make_pickup_label("WeaponIcon", WEAPON_ICONS[weapon],
 			PICKUP_ICON_FONT_SIZE, PICKUP_ICON_PIXEL_SIZE, color, Vector3(0.0, PICKUP_LABEL_Y, 0.0))
 	icon.offset = Vector2(0.0, PICKUP_ICON_OFFSET_Y)
@@ -792,12 +897,12 @@ static func _pickup_material(color: Color, alpha: float, energy: float) -> Stand
 	material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	material.disable_fog = true
-	material.no_depth_test = true
-	material.render_priority = 40
+	material.no_depth_test = false
+	material.render_priority = 0
 	material.albedo_color = Color(color, alpha)
 	material.emission_enabled = true
 	material.emission = color
-	material.emission_energy = energy
+	material.emission_energy_multiplier = energy
 	return material
 
 
@@ -812,12 +917,197 @@ static func _make_pickup_label(label_name: String, text: String, font_size: int,
 	label.modulate = color
 	label.outline_modulate = Color("#101522")
 	label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	label.no_depth_test = true
+	label.no_depth_test = false
 	label.fixed_size = true
-	label.render_priority = 60
-	label.outline_render_priority = 59
+	label.render_priority = 5
+	label.outline_render_priority = 4
 	label.position = at
 	return label
+
+func _ensure_sparkle_pool() -> void:
+	if _sparkle_instance != null and is_instance_valid(_sparkle_instance):
+		return
+	_sparkle_instance = MultiMeshInstance3D.new()
+	_sparkle_instance.name = "GateSparkles"
+	var quad: QuadMesh = QuadMesh.new()
+	quad.size = Vector2.ONE
+	var material: StandardMaterial3D = StandardMaterial3D.new()
+	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	material.vertex_color_use_as_albedo = true
+	material.albedo_color = Color.WHITE
+	material.billboard_mode = BaseMaterial3D.BILLBOARD_PARTICLES
+	material.cull_mode = BaseMaterial3D.CULL_DISABLED
+	material.no_depth_test = false
+	material.disable_fog = true
+	material.render_priority = 6
+	var mm: MultiMesh = MultiMesh.new()
+	mm.transform_format = MultiMesh.TRANSFORM_3D
+	mm.use_colors = true
+	mm.mesh = quad
+	mm.instance_count = MAX_GATE_BURSTS
+	mm.visible_instance_count = 0
+	mm.custom_aabb = AABB(Vector3(-10.0, -5.0, -100.0), Vector3(20.0, 15.0, 110.0))
+	_sparkle_instance.multimesh = mm
+	_sparkle_instance.material_override = material
+	add_child(_sparkle_instance)
+	_sparkle_mm = mm
+	_sparkle_buffer.resize(MAX_GATE_BURSTS * SPARKLE_BUFFER_FLOATS)
+	_sparkle_origin.resize(MAX_GATE_BURSTS * 3)
+	_sparkle_velocity.resize(MAX_GATE_BURSTS * 3)
+	_sparkle_age.resize(MAX_GATE_BURSTS)
+	_sparkle_life.resize(MAX_GATE_BURSTS)
+	_sparkle_size.resize(MAX_GATE_BURSTS)
+	_sparkle_bad.resize(MAX_GATE_BURSTS)
+	_sparkle_strip.resize(MAX_GATE_BURSTS)
+	_sparkle_colors.resize(MAX_GATE_BURSTS)
+	for i: int in MAX_GATE_BURSTS:
+		_sparkle_colors[i] = Color.WHITE
+		_sparkle_strip[i] = -1
+	mm.buffer = _sparkle_buffer
+
+
+func _clear_sparkles() -> void:
+	if _sparkle_instance != null:
+		_remove_node(_sparkle_instance)
+	_sparkle_instance = null
+	_sparkle_mm = null
+	_sparkle_buffer.clear()
+	_sparkle_origin.clear()
+	_sparkle_velocity.clear()
+	_sparkle_age.clear()
+	_sparkle_life.clear()
+	_sparkle_size.clear()
+	_sparkle_bad.clear()
+	_sparkle_strip.clear()
+	_sparkle_colors.clear()
+	_next_sparkle = 0
+
+
+func _reset_sparkles() -> void:
+	for i: int in _sparkle_life.size():
+		_sparkle_life[i] = 0.0
+		_sparkle_age[i] = 0.0
+		_sparkle_strip[i] = -1
+	if _sparkle_mm != null:
+		_sparkle_mm.visible_instance_count = 0
+	_next_sparkle = 0
+
+
+func _age_sparkles() -> void:
+	for i: int in _sparkle_life.size():
+		if _sparkle_life[i] <= 0.0:
+			continue
+		_sparkle_age[i] += 1.0
+		_sparkle_life[i] -= 1.0
+		if _sparkle_life[i] <= 0.0:
+			_sparkle_life[i] = 0.0
+			_sparkle_strip[i] = -1
+
+
+func _retire_sparkles_for_strip(strip_id: int) -> void:
+	for i: int in _sparkle_strip.size():
+		if _sparkle_life[i] > 0.0 and _sparkle_strip[i] == strip_id:
+			_sparkle_life[i] = 0.0
+			_sparkle_strip[i] = -1
+
+
+func _spawn_gate_sparkles(ev: Dictionary) -> void:
+	if _sparkle_mm == null:
+		return
+	var strip_id: int = int(ev.get("strip", -1))
+	var team: int = int(ev.get("team", BattleRules.ALLY))
+	if team == BattleRules.ENEMY and not _enemy_gate_visible(ev):
+		return
+	var strip: GateStrip = _find_strip(strip_id)
+	if strip == null:
+		return
+	var panel_index: int = int(ev.get("panel", 0))
+	if panel_index < 0 or panel_index >= strip.panels.size():
+		return
+	var panel: GatePanel = strip.panels[panel_index]
+	var op: String = String(ev.get("op", panel.op))
+	var enemy: bool = team == BattleRules.ENEMY
+	var bad: bool = op == "sub" or op == "div"
+	var count: int = GATE_SPARKLE_ENEMY_COUNT if enemy else (GATE_SPARKLE_BAD_COUNT if bad else GATE_SPARKLE_ALLY_COUNT)
+	var base_color: Color = ENEMY_COLOR if enemy else OP_COLORS.get(op, Color.WHITE)
+	for i: int in count:
+		var slot: int = _next_sparkle
+		_next_sparkle = (_next_sparkle + 1) % MAX_GATE_BURSTS
+		var offset: int = slot * 3
+		var angle: float = float((i * 47 + strip_id * 13 + panel_index * 29) % 360) * PI / 180.0
+		var spread: float = 0.035 if enemy else 0.055
+		var lift: float = 0.035 if bad else 0.075
+		if enemy:
+			lift *= 0.65
+		_sparkle_origin[offset] = _panel_center_x(panel)
+		_sparkle_origin[offset + 1] = 0.55 if bad else 0.85
+		# Start just in front of the hologram/depth companion so the burst is
+		# visible while it travels upward from the crossing panel.
+		_sparkle_origin[offset + 2] = -float(strip.z) / 1000.0 + PANEL_DEPTH * 1.25
+		_sparkle_velocity[offset] = cos(angle) * spread
+		_sparkle_velocity[offset + 1] = lift + float(i % 3) * 0.012
+		_sparkle_velocity[offset + 2] = sin(angle) * spread * 0.45
+		_sparkle_age[slot] = 0.0
+		_sparkle_life[slot] = float(GATE_SPARKLE_FRAMES)
+		_sparkle_size[slot] = 0.12 if enemy else 0.16
+		if bad:
+			_sparkle_size[slot] *= 1.15
+		_sparkle_bad[slot] = 1 if bad else 0
+		_sparkle_strip[slot] = strip_id
+		var color: Color = base_color
+		if not enemy and not bad and i % 4 == 0:
+			color = Color.WHITE
+		if not enemy and op == "mul" and i % 3 == 0:
+			color = Color("#ffd166")
+		if bad:
+			color = base_color
+			if i % 2 == 1:
+				color = Color("#ff6b6b")
+		_sparkle_colors[slot] = color
+
+
+func _write_sparkles() -> void:
+	if _sparkle_mm == null:
+		return
+	var count: int = 0
+	for i: int in MAX_GATE_BURSTS:
+		if _sparkle_life[i] <= 0.0:
+			continue
+		var offset: int = count * SPARKLE_BUFFER_FLOATS
+		var source: int = i * 3
+		var age: float = _sparkle_age[i]
+		var progress: float = clampf(age / float(GATE_SPARKLE_FRAMES), 0.0, 1.0)
+		var x: float = _sparkle_origin[source] + _sparkle_velocity[source] * age
+		var y: float = _sparkle_origin[source + 1] + _sparkle_velocity[source + 1] * age \
+				- 0.5 * GATE_SPARKLE_GRAVITY * age * age
+		var z: float = _sparkle_origin[source + 2] + _sparkle_velocity[source + 2] * age
+		var rotation: float = PI * 0.25 + age * 0.08 * (1.0 if i % 2 == 0 else -1.0)
+		var c: float = cos(rotation)
+		var s: float = sin(rotation)
+		var size: float = _sparkle_size[i] * (1.0 - 0.35 * progress)
+		var tall: float = size * (1.8 if _sparkle_bad[i] == 1 else 1.0)
+		_sparkle_buffer[offset + 0] = c * size
+		_sparkle_buffer[offset + 1] = -s * tall
+		_sparkle_buffer[offset + 2] = 0.0
+		_sparkle_buffer[offset + 3] = x
+		_sparkle_buffer[offset + 4] = s * size
+		_sparkle_buffer[offset + 5] = c * tall
+		_sparkle_buffer[offset + 6] = 0.0
+		_sparkle_buffer[offset + 7] = y
+		_sparkle_buffer[offset + 8] = 0.0
+		_sparkle_buffer[offset + 9] = 0.0
+		_sparkle_buffer[offset + 10] = 1.0
+		_sparkle_buffer[offset + 11] = z
+		var color: Color = Color(_sparkle_colors[i], 1.0 - progress)
+		_sparkle_buffer[offset + 12] = color.r
+		_sparkle_buffer[offset + 13] = color.g
+		_sparkle_buffer[offset + 14] = color.b
+		_sparkle_buffer[offset + 15] = color.a
+		count += 1
+	_sparkle_mm.visible_instance_count = count
+	_sparkle_mm.buffer = _sparkle_buffer
+
 
 func _ensure_float_pool() -> void:
 	if not _floats.is_empty():

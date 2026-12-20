@@ -16,14 +16,34 @@ const TOAST_OUTLINE_SIZE: int = 7
 const MAX_TOASTS: int = 3
 const MAX_GATE_PANELS: int = 3
 const TOP_BAR_HEIGHT: float = 224.0
+const START_BG_COLOR: Color = Color(0.86, 0.93, 1.0, 0.22)
+const RESULT_BG_COLOR: Color = Color(0.10, 0.025, 0.035, 0.68)
+const START_FILL_COLOR: Color = Color("#0f2447")
+const START_BORDER_COLOR: Color = Color("#38bdf8")
+const RETRY_FILL_COLOR: Color = Color("#3b1620")
+const RETRY_BORDER_COLOR: Color = Color("#f87171")
+const ARMY_BASE_BORDER: Color = Color("#2f7dff")
+const ARMY_GAIN_FLASH: Color = Color("#7dffd4")
+const ARMY_LOSS_FLASH: Color = Color("#ff6b6b")
+const BOSS_FILL_COLOR: Color = Color("#ff3b3b")
+const BOSS_HIT_COLOR: Color = Color("#fff0f0")
+const ARMY_POP_SECONDS: float = 0.36
+const BOSS_HIT_SECONDS: float = 0.24
+const CALLOUT_SECONDS: float = 1.1
+const SCREEN_FLASH_SECONDS: float = 0.3
+const SCREEN_FLASH_ALPHA: float = 0.12
 
 var _world: BattleWorld
 var top_bar: VBoxContainer
 var wave_label: Label
 var kills_label: Label
 var army_label: Label
+var army_backing: PanelContainer
 var weapon_label: Label
 var weapon_bar: ProgressBar
+var mute_button: Button
+var callout_banner: Label
+var screen_flash: ColorRect
 var gate_toast: Label
 var gate_toast_stack: VBoxContainer
 var boss_bar: ProgressBar
@@ -34,6 +54,23 @@ var start_button: Button
 var result_screen: Control
 var result_label: Label
 var retry_button: Button
+var muted: bool = false
+
+var army_style: StyleBoxFlat
+var weapon_fill_style: StyleBoxFlat
+var boss_fill_style: StyleBoxFlat
+var _last_army_count: int = -1
+var _last_boss_hp: int = -1
+var _army_pop_remaining: float = 0.0
+var _army_pop_peak: float = 1.0
+var _army_flash_color: Color = ARMY_GAIN_FLASH
+var _boss_hit_remaining: float = 0.0
+var _callout_remaining: float = 0.0
+var _screen_flash_remaining: float = 0.0
+var _screen_flash_color: Color = Color.WHITE
+var _idle_time: float = 0.0
+var _title_base_y: float = 0.0
+var _title_bob_ready: bool = false
 
 ## Three reusable labels keep toast churn off the per-frame path. GateToast is
 ## always the newest toast; GateToast2 and GateToast3 are older entries.
@@ -58,6 +95,9 @@ func _ready() -> void:
 func bind(world: BattleWorld) -> void:
 	_world = world
 	_clear_toasts()
+	_reset_effects()
+	_last_army_count = world.state.allies.size()
+	_last_boss_hp = -1
 	refresh([])
 
 
@@ -66,38 +106,51 @@ func refresh(events: Array[Dictionary]) -> void:
 		return
 	var s: BattleState = _world.state
 	_expire_toasts()
+	_update_army_pop(s.allies.size())
 	wave_label.text = "Wave %d" % (s.wave + 1)
 	kills_label.text = "Kills %d" % s.kills
 	army_label.text = "%s %d" % [STICK_GLYPH, s.allies.size()]
 	var weapon_index: int = clampi(s.weapon, 0, BattleRules.WEAPON_NAMES.size() - 1)
 	weapon_label.text = BattleRules.WEAPON_NAMES[weapon_index]
+	weapon_fill_style.bg_color = _weapon_color(weapon_index)
 	weapon_bar.visible = s.weapon_ticks > 0
 	if weapon_bar.visible:
 		weapon_bar.value = clampf(float(s.weapon_ticks) / float(BattleRules.WEAPON_TICKS), 0.0, 1.0)
 	_update_boss_bar(s)
+	_apply_callout_events(events)
 	_apply_gate_events(events)
+	_apply_screen_flash_events(events)
 	if result_screen.visible:
 		_update_result()
 
 
 func _process(delta: float) -> void:
-	if _toast_count == 0:
-		return
-	for i: int in _toast_count:
-		_toast_remaining[i] = maxf(0.0, _toast_remaining[i] - delta)
-	_expire_toasts()
+	_idle_time += delta
+	_animate_effects(delta)
+	if _toast_count > 0:
+		for i: int in _toast_count:
+			_toast_remaining[i] = maxf(0.0, _toast_remaining[i] - delta)
+		_expire_toasts()
 
 
 func on_restart() -> void:
 	_clear_toasts()
+	_reset_effects()
+	_last_army_count = -1
+	_last_boss_hp = -1
+	if _world != null:
+		_last_army_count = _world.state.allies.size()
 
 
 func show_screen(screen: String) -> void:
 	start_screen.visible = screen == "start"
 	result_screen.visible = screen == "result"
 	top_bar.visible = screen == "playing"
+	callout_banner.visible = screen == "playing" and _callout_remaining > 0.0
 	if screen != "playing":
 		_clear_toasts()
+		_clear_callout()
+		_clear_screen_flash()
 	if screen == "result":
 		_update_result()
 
@@ -120,7 +173,8 @@ func _build() -> void:
 	boss_bar.show_percentage = false
 	boss_bar.visible = false
 	boss_bar.add_theme_stylebox_override("background", _make_bar_style(Color("#241522")))
-	boss_bar.add_theme_stylebox_override("fill", _make_bar_style(Color("#ff3b3b")))
+	boss_fill_style = _make_bar_style(BOSS_FILL_COLOR)
+	boss_bar.add_theme_stylebox_override("fill", boss_fill_style)
 	boss_label = Label.new()
 	boss_label.name = "BossLabel"
 	boss_label.set_anchors_preset(Control.PRESET_FULL_RECT)
@@ -143,8 +197,15 @@ func _build() -> void:
 	wave_backing.add_child(wave_label)
 	status_row.add_child(wave_backing)
 	army_label = _make_top_label("ArmyLabel", "%s 0" % STICK_GLYPH)
-	var army_backing: PanelContainer = _make_top_backing("ArmyBacking")
+	army_backing = _make_top_backing("ArmyBacking")
 	army_backing.add_child(army_label)
+	army_style = army_backing.get_theme_stylebox("panel") as StyleBoxFlat
+	if army_style != null:
+		army_style.border_width_left = 2
+		army_style.border_width_top = 2
+		army_style.border_width_right = 2
+		army_style.border_width_bottom = 2
+		army_style.border_color = ARMY_BASE_BORDER
 	status_row.add_child(army_backing)
 	var spacer: Control = Control.new()
 	spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -154,6 +215,8 @@ func _build() -> void:
 	var kills_backing: PanelContainer = _make_top_backing("KillsBacking")
 	kills_backing.add_child(kills_label)
 	status_row.add_child(kills_backing)
+	mute_button = _make_mute_button()
+	status_row.add_child(mute_button)
 	top_bar.add_child(status_row)
 
 	var weapon_row: HBoxContainer = HBoxContainer.new()
@@ -175,7 +238,8 @@ func _build() -> void:
 	weapon_bar.show_percentage = false
 	weapon_bar.visible = false
 	weapon_bar.add_theme_stylebox_override("background", _make_bar_style(Color("#101522")))
-	weapon_bar.add_theme_stylebox_override("fill", _make_bar_style(Color("#55d6ff")))
+	weapon_fill_style = _make_bar_style(Color("#55d6ff"))
+	weapon_bar.add_theme_stylebox_override("fill", weapon_fill_style)
 	weapon_row.add_child(weapon_bar)
 	top_bar.add_child(weapon_row)
 
@@ -202,13 +266,37 @@ func _build() -> void:
 	gate_toast = _toast_labels[0]
 	top_bar.add_child(gate_toast_stack)
 
+	callout_banner = Label.new()
+	callout_banner.name = "CalloutBanner"
+	callout_banner.set_anchors_preset(Control.PRESET_TOP_WIDE)
+	callout_banner.offset_left = 12.0
+	callout_banner.offset_right = -12.0
+	callout_banner.offset_top = float(top_bar.offset_top) + TOP_BAR_HEIGHT + 4.0
+	callout_banner.offset_bottom = callout_banner.offset_top + 64.0
+	callout_banner.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	callout_banner.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	callout_banner.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	callout_banner.add_theme_font_size_override("font_size", 36)
+	callout_banner.add_theme_color_override("font_color", Color.WHITE)
+	callout_banner.add_theme_color_override("font_outline_color", Color("#101522"))
+	callout_banner.add_theme_constant_override("outline_size", 7)
+	callout_banner.visible = false
+	add_child(callout_banner)
+
+	screen_flash = ColorRect.new()
+	screen_flash.name = "ScreenFlash"
+	screen_flash.set_anchors_preset(Control.PRESET_FULL_RECT)
+	screen_flash.color = Color(0, 0, 0, 0)
+	screen_flash.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(screen_flash)
+
 	start_screen = Control.new()
 	start_screen.name = "StartScreen"
 	start_screen.set_anchors_preset(Control.PRESET_FULL_RECT)
 	start_screen.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var start_bg: ColorRect = ColorRect.new()
 	start_bg.name = "Background"
-	start_bg.color = Color(0.04, 0.05, 0.10, 0.88)
+	start_bg.color = START_BG_COLOR
 	start_bg.set_anchors_preset(Control.PRESET_FULL_RECT)
 	start_bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	start_screen.add_child(start_bg)
@@ -224,6 +312,9 @@ func _build() -> void:
 	title_label.text = "Stick Battle"
 	title_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	title_label.add_theme_font_size_override("font_size", 64)
+	title_label.add_theme_color_override("font_color", Color("#fff4d6"))
+	title_label.add_theme_color_override("font_outline_color", Color("#0c1428"))
+	title_label.add_theme_constant_override("outline_size", 10)
 	start_button = _make_button("StartButton", "Start", Vector2(220, 72), 34)
 	start_panel.add_child(title_label)
 	start_panel.add_child(start_button)
@@ -236,7 +327,7 @@ func _build() -> void:
 	result_screen.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var result_bg: ColorRect = ColorRect.new()
 	result_bg.name = "Background"
-	result_bg.color = Color(0.10, 0.04, 0.04, 0.88)
+	result_bg.color = RESULT_BG_COLOR
 	result_bg.set_anchors_preset(Control.PRESET_FULL_RECT)
 	result_bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	result_screen.add_child(result_bg)
@@ -252,6 +343,9 @@ func _build() -> void:
 	result_label.text = "Defeated on wave 1\nKills: 0"
 	result_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	result_label.add_theme_font_size_override("font_size", 36)
+	result_label.add_theme_color_override("font_color", Color("#fff4d6"))
+	result_label.add_theme_color_override("font_outline_color", Color("#0c1428"))
+	result_label.add_theme_constant_override("outline_size", 5)
 	retry_button = _make_button("RetryButton", "Retry", Vector2(180, 64), 30)
 	result_panel.add_child(result_label)
 	result_panel.add_child(retry_button)
@@ -266,12 +360,102 @@ func _make_button(button_name: String, text: String, min_size: Vector2, font_siz
 	button.name = button_name
 	button.text = text
 	button.custom_minimum_size = min_size.max(BUTTON_MIN_SIZE)
+	button.pivot_offset = button.custom_minimum_size * 0.5
 	button.add_theme_font_size_override("font_size", font_size)
+	button.add_theme_color_override("font_color", Color("#fffdf4"))
+	button.add_theme_color_override("font_hover_color", Color.WHITE)
+	button.add_theme_color_override("font_pressed_color", Color.WHITE)
+	button.add_theme_color_override("font_outline_color", Color("#0c1428"))
+	button.add_theme_constant_override("outline_size", 3)
+	var fill_color: Color = START_FILL_COLOR
+	var border_color: Color = START_BORDER_COLOR
+	if button_name == "RetryButton":
+		fill_color = RETRY_FILL_COLOR
+		border_color = RETRY_BORDER_COLOR
+	var normal_style: StyleBoxFlat = _make_button_style(fill_color, border_color)
+	var hover_style: StyleBoxFlat = _make_button_style(fill_color.lightened(0.06), border_color)
+	var pressed_style: StyleBoxFlat = _make_button_style(fill_color.darkened(0.10), border_color)
+	button.add_theme_stylebox_override("normal", normal_style)
+	button.add_theme_stylebox_override("hover", hover_style)
+	button.add_theme_stylebox_override("pressed", pressed_style)
+	button.add_theme_stylebox_override("focus", normal_style)
 	if button_name == "StartButton":
 		button.pressed.connect(func() -> void: start_pressed.emit())
 	else:
 		button.pressed.connect(func() -> void: retry_pressed.emit())
 	return button
+
+
+static func _make_button_style(fill_color: Color, border_color: Color) -> StyleBoxFlat:
+	var style: StyleBoxFlat = StyleBoxFlat.new()
+	style.bg_color = fill_color
+	style.border_color = border_color
+	style.border_width_left = 3
+	style.border_width_top = 3
+	style.border_width_right = 3
+	style.border_width_bottom = 3
+	style.corner_radius_top_left = 14
+	style.corner_radius_top_right = 14
+	style.corner_radius_bottom_left = 14
+	style.corner_radius_bottom_right = 14
+	style.content_margin_left = 18.0
+	style.content_margin_right = 18.0
+	style.content_margin_top = 8.0
+	style.content_margin_bottom = 8.0
+	style.shadow_color = Color(border_color.r, border_color.g, border_color.b, 0.28)
+	style.shadow_size = 6
+	style.shadow_offset = Vector2(0, 3)
+	return style
+
+
+func _make_mute_button() -> Button:
+	var button: Button = Button.new()
+	button.name = "MuteButton"
+	button.text = "SFX"
+	button.custom_minimum_size = Vector2(48, 40)
+	button.size_flags_vertical = Control.SIZE_SHRINK_CENTER
+	button.add_theme_font_size_override("font_size", 16)
+	button.add_theme_color_override("font_color", Color.WHITE)
+	button.add_theme_color_override("font_hover_color", Color.WHITE)
+	button.add_theme_color_override("font_pressed_color", Color.WHITE)
+	button.add_theme_color_override("font_outline_color", Color("#101522"))
+	button.add_theme_constant_override("outline_size", 2)
+	var style: StyleBoxFlat = StyleBoxFlat.new()
+	style.bg_color = Color("#101522")
+	style.border_color = Color("#38bdf8")
+	style.border_width_left = 1
+	style.border_width_top = 1
+	style.border_width_right = 1
+	style.border_width_bottom = 1
+	style.corner_radius_top_left = 10
+	style.corner_radius_top_right = 10
+	style.corner_radius_bottom_left = 10
+	style.corner_radius_bottom_right = 10
+	style.content_margin_left = 6.0
+	style.content_margin_right = 6.0
+	style.content_margin_top = 4.0
+	style.content_margin_bottom = 4.0
+	button.add_theme_stylebox_override("normal", style)
+	button.add_theme_stylebox_override("hover", style)
+	button.add_theme_stylebox_override("pressed", style)
+	button.add_theme_stylebox_override("focus", style)
+	button.pressed.connect(_toggle_mute)
+	muted = AudioServer.is_bus_mute(0)
+	_update_mute_visuals(button)
+	return button
+
+
+func _toggle_mute() -> void:
+	muted = not muted
+	AudioServer.set_bus_mute(0, muted)
+	_update_mute_visuals(mute_button)
+
+
+func _update_mute_visuals(button: Button) -> void:
+	if button == null:
+		return
+	button.text = "OFF" if muted else "SFX"
+	button.modulate = Color(0.62, 0.65, 0.72, 1.0) if muted else Color.WHITE
 
 
 func _update_result() -> void:
@@ -301,6 +485,11 @@ func _make_top_backing(backing_name: String) -> PanelContainer:
 	backing.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	var style: StyleBoxFlat = StyleBoxFlat.new()
 	style.bg_color = Color(0.025, 0.035, 0.07, 0.72)
+	style.border_color = Color("#263b5c")
+	style.border_width_left = 1
+	style.border_width_top = 1
+	style.border_width_right = 1
+	style.border_width_bottom = 1
 	style.corner_radius_top_left = 8
 	style.corner_radius_top_right = 8
 	style.corner_radius_bottom_left = 8
@@ -358,6 +547,197 @@ func _make_toast_segment_label(segment_name: String) -> Label:
 	return label
 
 
+func _update_army_pop(count: int) -> void:
+	if _last_army_count >= 0:
+		if count > _last_army_count:
+			_trigger_army_pop(1.24, ARMY_GAIN_FLASH)
+		elif count <= _last_army_count - 2:
+			_trigger_army_pop(1.14, ARMY_LOSS_FLASH)
+	_last_army_count = count
+
+
+func _trigger_army_pop(peak: float, flash_color: Color) -> void:
+	_army_pop_peak = peak
+	_army_pop_remaining = ARMY_POP_SECONDS
+	_army_flash_color = flash_color
+	if army_backing != null:
+		army_backing.pivot_offset = army_backing.size * 0.5
+		army_backing.scale = Vector2.ONE * peak
+	if army_style != null:
+		army_style.border_color = flash_color
+
+
+func _animate_effects(delta: float) -> void:
+	if start_button != null:
+		start_button.pivot_offset = start_button.size * 0.5
+	if start_screen != null and start_screen.visible:
+		if not _title_bob_ready:
+			_title_base_y = title_label.position.y
+			_title_bob_ready = true
+		var title_position: Vector2 = title_label.position
+		title_position.y = _title_base_y + sin(_idle_time * 2.2) * 4.0
+		title_label.position = title_position
+		if start_button != null:
+			start_button.scale = Vector2.ONE * (1.0 + sin(_idle_time * 3.0) * 0.03)
+	elif start_button != null:
+		start_button.scale = Vector2.ONE
+
+	if army_backing != null:
+		army_backing.pivot_offset = army_backing.size * 0.5
+		if _army_pop_remaining > 0.0:
+			_army_pop_remaining = maxf(0.0, _army_pop_remaining - delta)
+			var army_strength: float = _army_pop_remaining / ARMY_POP_SECONDS
+			var army_eased: float = army_strength * army_strength
+			army_backing.scale = Vector2.ONE * (1.0 + (_army_pop_peak - 1.0) * army_eased)
+			if army_style != null:
+				army_style.border_color = ARMY_BASE_BORDER.lerp(_army_flash_color, army_eased)
+		else:
+			army_backing.scale = Vector2.ONE
+			if army_style != null:
+				army_style.border_color = ARMY_BASE_BORDER
+
+	if boss_fill_style != null:
+		if _boss_hit_remaining > 0.0:
+			_boss_hit_remaining = maxf(0.0, _boss_hit_remaining - delta)
+		_apply_boss_flash()
+
+	if callout_banner != null:
+		if _callout_remaining > 0.0:
+			_callout_remaining = maxf(0.0, _callout_remaining - delta)
+			var callout_progress: float = clampf(1.0 - _callout_remaining / CALLOUT_SECONDS, 0.0, 1.0)
+			var callout_envelope: float = 1.0 - callout_progress
+			var elastic_scale: float = 1.0 + 0.28 * callout_envelope * cos(callout_progress * PI * 3.0)
+			callout_banner.pivot_offset = callout_banner.size * 0.5
+			callout_banner.scale = Vector2.ONE * maxf(0.75, elastic_scale)
+			var callout_modulate: Color = callout_banner.modulate
+			callout_modulate.a = clampf(_callout_remaining / 0.25, 0.0, 1.0)
+			callout_banner.modulate = callout_modulate
+			if _callout_remaining <= 0.0:
+				_clear_callout()
+		else:
+			_clear_callout()
+
+	if screen_flash != null and _screen_flash_remaining > 0.0:
+		_screen_flash_remaining = maxf(0.0, _screen_flash_remaining - delta)
+		var flash_strength: float = _screen_flash_remaining / SCREEN_FLASH_SECONDS
+		var flash_color: Color = _screen_flash_color
+		flash_color.a = SCREEN_FLASH_ALPHA * flash_strength
+		screen_flash.color = flash_color
+		if _screen_flash_remaining <= 0.0:
+			_clear_screen_flash()
+
+
+func _reset_effects() -> void:
+	_army_pop_remaining = 0.0
+	_army_pop_peak = 1.0
+	if army_backing != null:
+		army_backing.scale = Vector2.ONE
+		army_backing.pivot_offset = army_backing.size * 0.5
+	if army_style != null:
+		army_style.border_color = ARMY_BASE_BORDER
+	_boss_hit_remaining = 0.0
+	if boss_fill_style != null:
+		boss_fill_style.bg_color = BOSS_FILL_COLOR
+	_clear_callout()
+	_clear_screen_flash()
+
+
+func _clear_callout() -> void:
+	_callout_remaining = 0.0
+	if callout_banner == null:
+		return
+	callout_banner.visible = false
+	callout_banner.scale = Vector2.ONE
+	callout_banner.modulate = Color.WHITE
+
+
+func _clear_screen_flash() -> void:
+	_screen_flash_remaining = 0.0
+	if screen_flash != null:
+		screen_flash.color = Color(0, 0, 0, 0)
+
+
+func _trigger_screen_flash(flash_color: Color) -> void:
+	_screen_flash_color = flash_color
+	_screen_flash_remaining = SCREEN_FLASH_SECONDS
+	if screen_flash != null:
+		var initial_color: Color = flash_color
+		initial_color.a = SCREEN_FLASH_ALPHA
+		screen_flash.color = initial_color
+
+
+func _apply_boss_flash() -> void:
+	if boss_fill_style == null:
+		return
+	var strength: float = clampf(_boss_hit_remaining / BOSS_HIT_SECONDS, 0.0, 1.0)
+	boss_fill_style.bg_color = BOSS_FILL_COLOR.lerp(BOSS_HIT_COLOR, strength)
+
+
+static func _weapon_color(weapon_index: int) -> Color:
+	if weapon_index == BattleRules.RAPID:
+		return Color("#4ade80")
+	if weapon_index == BattleRules.SPREAD:
+		return Color("#60a5fa")
+	if weapon_index == BattleRules.HEAVY:
+		return Color("#fb923c")
+	return Color("#55d6ff")
+
+
+func _show_callout(text: String, color: Color) -> void:
+	if callout_banner == null:
+		return
+	callout_banner.text = text
+	callout_banner.add_theme_color_override("font_color", color)
+	callout_banner.visible = true
+	callout_banner.pivot_offset = callout_banner.size * 0.5
+	callout_banner.scale = Vector2.ONE * 1.28
+	callout_banner.modulate = Color.WHITE
+	_callout_remaining = CALLOUT_SECONDS
+
+
+static func _pickup_callout(weapon_index: int) -> String:
+	if weapon_index == BattleRules.RAPID:
+		return "RAPID FIRE!"
+	if weapon_index == BattleRules.SPREAD:
+		return "SPREAD SHOT!"
+	if weapon_index == BattleRules.HEAVY:
+		return "HEAVY CANNON!"
+	return "WEAPON!"
+
+
+func _apply_callout_events(events: Array[Dictionary]) -> void:
+	for event: Dictionary in events:
+		var event_type: String = String(event.get("type", ""))
+		if event_type == "pickup":
+			if bool(event.get("taken", false)):
+				var weapon_index: int = int(event.get("weapon", BattleRules.RIFLE))
+				_show_callout(_pickup_callout(weapon_index), _weapon_color(weapon_index))
+		elif event_type == "wave_start":
+			var wave: int = int(event.get("wave", -1))
+			if wave > 0:
+				_show_callout("WAVE %d" % (wave + 1), Color("#ffd166"))
+		elif event_type == "wave_cleared":
+			_show_callout("WAVE CLEAR!", Color("#4ade80"))
+
+
+func _apply_screen_flash_events(events: Array[Dictionary]) -> void:
+	for event: Dictionary in events:
+		var event_type: String = String(event.get("type", ""))
+		if event_type == "gate":
+			if event.has("team") and int(event["team"]) != BattleRules.ALLY:
+				continue
+			var op: String = String(event.get("op", ""))
+			var flash_color: Color = Color("#ff3b3b")
+			if op == "mul":
+				flash_color = Color("#55d6ff")
+			elif op == "add":
+				flash_color = Color("#4ade80")
+			_trigger_screen_flash(flash_color)
+		elif event_type == "pickup" and bool(event.get("taken", false)):
+			var weapon_index: int = int(event.get("weapon", BattleRules.RIFLE))
+			_trigger_screen_flash(_weapon_color(weapon_index))
+
+
 func _update_boss_bar(s: BattleState) -> void:
 	var total_hp: int = 0
 	var total_max_hp: int = 0
@@ -371,6 +751,10 @@ func _update_boss_bar(s: BattleState) -> void:
 				continue
 			total_hp += hp
 			total_max_hp += BattleRules.KIND_HP[BattleRules.BOSS]
+	if _last_boss_hp >= 0 and total_hp < _last_boss_hp:
+		_boss_hit_remaining = BOSS_HIT_SECONDS
+	_apply_boss_flash()
+	_last_boss_hp = total_hp
 	boss_bar.visible = total_max_hp > 0
 	if total_max_hp > 0:
 		boss_bar.value = clampf(float(total_hp) / float(total_max_hp), 0.0, 1.0)
@@ -568,3 +952,8 @@ func _layout_safe_area() -> void:
 	top_bar.offset_right = float(right - int(viewport_size.x))
 	top_bar.offset_top = float(top)
 	top_bar.offset_bottom = float(top) + TOP_BAR_HEIGHT
+	if callout_banner != null:
+		callout_banner.offset_left = float(left)
+		callout_banner.offset_right = float(right - int(viewport_size.x))
+		callout_banner.offset_top = float(top) + TOP_BAR_HEIGHT + 4.0
+		callout_banner.offset_bottom = callout_banner.offset_top + 64.0

@@ -10,8 +10,22 @@ static func prop_material() -> StandardMaterial3D:
 	return material
 
 
+static func sway_material(flutter: float) -> ShaderMaterial:
+	var material: ShaderMaterial = ShaderMaterial.new()
+	material.shader = load("res://view3d/prop_sway.gdshader") as Shader
+	material.set_shader_parameter("flutter", flutter)
+	return material
+
+
 static func terrain_material() -> StandardMaterial3D:
 	var material: StandardMaterial3D = prop_material()
+	material.cull_mode = BaseMaterial3D.CULL_DISABLED
+	return material
+
+
+static func ridge_material() -> StandardMaterial3D:
+	var material: StandardMaterial3D = prop_material()
+	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	material.cull_mode = BaseMaterial3D.CULL_DISABLED
 	return material
 
@@ -53,8 +67,51 @@ static func terrain_mesh() -> ArrayMesh:
 	return st.commit()
 
 
+static func ridge_mesh() -> ArrayMesh:
+	var st: SurfaceTool = SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	# An open U-shaped ridge wraps the far valley; the near center stays open
+	# so the road can vanish into the horizon instead of hitting a wall.
+	var segments: int = 28
+	var previous_base: Vector3 = Vector3.ZERO
+	var previous_peak: Vector3 = Vector3.ZERO
+	for i: int in range(segments + 1):
+		var angle: float = PI + PI * float(i) / float(segments)
+		var x: float = cos(angle) * 78.0
+		var z: float = -187.5 + sin(angle) * 17.5
+		var height: float = 7.0 + 6.0 * (0.5 + 0.5 * sin(float(i) * 1.37)) + 3.0 * (0.5 + 0.5 * cos(float(i) * 0.61))
+		var base: Vector3 = Vector3(x, -5.0, z)
+		var peak: Vector3 = Vector3(x, height, z)
+		if i > 0:
+			var tint: float = 0.5 + 0.5 * sin(float(i) * 0.43)
+			var color: Color = Color("#7385b5").lerp(Color("#c18e96"), tint * 0.55)
+			_ridge_segment(st, previous_base, previous_peak, base, peak, color)
+		previous_base = base
+		previous_peak = peak
+	for side: float in [-1.0, 1.0]:
+		var end_base: Vector3 = Vector3(side * 78.0, -5.0, -187.5)
+		var end_peak: Vector3 = Vector3(side * 78.0, 10.0, -187.5)
+		var near_base: Vector3 = Vector3(side * 78.0, -5.0, -170.0)
+		var near_peak: Vector3 = Vector3(side * 78.0, 6.0, -170.0)
+		_ridge_segment(st, end_base, end_peak, near_base, near_peak, Color("#9a88ad"))
+	return st.commit()
+
+
 static func _terrain_point(x: float, z: float) -> Vector3:
 	return Vector3(x, terrain_height(x), z)
+
+
+static func _ridge_segment(st: SurfaceTool, base_a: Vector3, peak_a: Vector3, base_b: Vector3, peak_b: Vector3, color: Color) -> void:
+	_colored_triangle(st, base_a, peak_a, peak_b, color)
+	_colored_triangle(st, base_a, peak_b, base_b, color.darkened(0.08))
+
+
+static func _colored_triangle(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3, color: Color) -> void:
+	for point: Vector3 in [a, b, c]:
+		st.set_color(color)
+		st.set_normal(Vector3.UP)
+		st.set_uv(Vector2(point.x * 0.8, point.y))
+		st.add_vertex(point)
 
 
 static func _triangle(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3) -> void:
@@ -110,6 +167,26 @@ static func house_mesh() -> ArrayMesh:
 	_box(st, Vector3(0.35, 0.35, 0.06), Vector3(-0.72, 0.9, 1.02), Color("#8fc7df"))
 	_box(st, Vector3(0.35, 0.35, 0.06), Vector3(0.72, 0.9, 1.02), Color("#8fc7df"))
 	_box(st, Vector3(0.3, 0.8, 0.3), Vector3(0.65, 2.1, -0.4), Color("#8b5a4a"))
+	return st.commit()
+
+
+static func pennant_mesh() -> ArrayMesh:
+	var st: SurfaceTool = SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	_box(st, Vector3(0.12, 2.0, 0.12), Vector3(0.0, 1.0, 0.0), Color("#8b6545"))
+	_colored_triangle(st, Vector3(0.0, 1.45, 0.0), Vector3(1.35, 1.35, 0.0), Vector3(0.85, 2.0, 0.0), Color("#f2c14e"))
+	_colored_triangle(st, Vector3(0.0, 1.45, 0.0), Vector3(0.85, 2.0, 0.0), Vector3(0.0, 2.1, 0.0), Color("#e76f51"))
+	return st.commit()
+
+
+static func bush_mesh() -> ArrayMesh:
+	var st: SurfaceTool = SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	_sphere(st, 0.45, 0.9, 6, 3, Vector3(0.0, 0.42, 0.0), Vector3(1.25, 0.75, 1.0), Color("#3c9b58"))
+	_sphere(st, 0.34, 0.68, 6, 3, Vector3(-0.42, 0.34, 0.08), Vector3(1.0, 0.8, 1.0), Color("#62b94f"))
+	_sphere(st, 0.36, 0.72, 6, 3, Vector3(0.42, 0.36, -0.08), Vector3(1.0, 0.85, 1.0), Color("#2f8750"))
+	_colored_triangle(st, Vector3(-0.65, 0.02, 0.0), Vector3(-0.48, 0.9, 0.08), Vector3(-0.25, 0.02, 0.0), Color("#79b94f"))
+	_colored_triangle(st, Vector3(0.25, 0.02, 0.0), Vector3(0.52, 0.82, -0.08), Vector3(0.68, 0.02, 0.0), Color("#8ac65a"))
 	return st.commit()
 
 

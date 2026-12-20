@@ -177,9 +177,16 @@ func test_gate_event_flashes_pops_and_anchors_panel_feedback() -> void:
 	}
 	view.refresh([event])
 	if panel != null:
-		var material: StandardMaterial3D = panel.material_override as StandardMaterial3D
-		assert_true(material != null and material.emission_enabled, "gate event flashes the panel")
+		var material: ShaderMaterial = panel.material_override as ShaderMaterial
+		assert_true(material != null and float(material.get_shader_parameter("hit_pulse")) > 0.0,
+				"gate event flashes the panel shader")
 		assert_true(panel.scale.x > 1.0, "gate event pops the panel")
+	var sparkles: MultiMeshInstance3D = view.get_node_or_null("GateSparkles") as MultiMeshInstance3D
+	assert_true(sparkles != null and sparkles.multimesh.instance_count == GateView.MAX_GATE_BURSTS,
+			"gate crossing has a capped pooled sparkle MultiMesh")
+	if sparkles != null:
+		assert_true(sparkles.multimesh.visible_instance_count >= 8,
+				"ally gate crossing emits a sparkle burst")
 	var floats: Array[Label3D] = _active_floats(view)
 	assert_eq(floats.size(), 1, "one gate event spawns one floating label")
 	if floats.size() == 1:
@@ -343,10 +350,10 @@ func test_pickups_move_show_weapon_and_leave_with_state() -> void:
 				"pickup shows the weapon icon")
 		assert_true(weapon_name != null and weapon_name.text == "rapid",
 				"pickup shows the weapon name")
-		assert_true(icon != null and icon.fixed_size and icon.no_depth_test,
-				"pickup icon stays fixed-size and draws over strip panels")
-		assert_true(weapon_name != null and weapon_name.fixed_size and weapon_name.no_depth_test,
-				"pickup name stays fixed-size and draws over strip panels")
+		assert_true(icon != null and icon.fixed_size and not icon.no_depth_test,
+				"pickup icon stays fixed-size and is depth tested")
+		assert_true(weapon_name != null and weapon_name.fixed_size and not weapon_name.no_depth_test,
+				"pickup name stays fixed-size and is depth tested")
 		pickup.z = 11000
 		view.refresh([])
 		assert_eq(node.position.z, -11.0, "pickup moves with state z")
@@ -429,9 +436,11 @@ func test_passed_strip_shrinks_and_fades_to_a_ground_line() -> void:
 			var mesh: BoxMesh = panel.mesh as BoxMesh
 			assert_true(absf(mesh.size.y - GateView.PASSED_PANEL_HEIGHT) < 0.0001,
 					"passed panel is reduced to a thin line")
-			var material: StandardMaterial3D = panel.material_override as StandardMaterial3D
-			assert_true(absf(material.albedo_color.a - GateView.PASSED_PANEL_ALPHA) < 0.0001,
-					"passed panel fades to alpha 0.12")
+			var material: ShaderMaterial = panel.material_override as ShaderMaterial
+			assert_true(material != null, "passed panel uses the holographic shader")
+			if material != null:
+				assert_true(absf(float(material.get_shader_parameter("alpha")) - GateView.PASSED_PANEL_ALPHA) < 0.0001,
+						"passed panel fades to alpha 0.12")
 			var frame: MeshInstance3D = panel.get_node_or_null("TopFrame") as MeshInstance3D
 			assert_true(frame != null and frame.mesh.size.y <= 0.05, "passed strip leaves a ground line")
 		var label: Label3D = node.get_node_or_null("GateLabel0") as Label3D
@@ -458,19 +467,36 @@ func test_pickup_pad_uses_full_lane_width_and_large_overlay_labels() -> void:
 			assert_true(absf(mesh.size.x - 6.0) < 0.0001, "pad spans the full x0..x1 lane width")
 			assert_true(absf(mesh.size.z - 2.5) < 0.0001, "pad is about 2.5 metres deep")
 			var material: StandardMaterial3D = pad.material_override as StandardMaterial3D
-			assert_true(material.no_depth_test and material.render_priority >= 40,
-					"pad draws over strip panels")
+			assert_true(material != null and not material.no_depth_test and material.render_priority == 0,
+					"pad is depth tested and does not override closer panels")
+			assert_true(material != null and material.emission_enabled and material.emission_energy_multiplier > 0.0,
+					"pad retains a subtle ground glow")
 		var icon: Label3D = node.get_node_or_null("WeaponIcon") as Label3D
 		var weapon_name: Label3D = node.get_node_or_null("WeaponName") as Label3D
 		assert_true(icon != null and icon.font_size >= GateView.PICKUP_ICON_FONT_SIZE,
 				"weapon icon is large")
 		assert_true(weapon_name != null and weapon_name.font_size >= GateView.PICKUP_NAME_FONT_SIZE,
 				"weapon name is large")
-		assert_true(icon != null and icon.no_depth_test and icon.fixed_size and icon.render_priority > 40,
-				"pickup icon is fixed-size and draws over strip panels")
-		assert_true(weapon_name != null and weapon_name.no_depth_test and weapon_name.fixed_size
-				and weapon_name.render_priority > 40, "pickup name is fixed-size and draws over strip panels")
+		assert_true(icon != null and not icon.no_depth_test and icon.fixed_size and icon.render_priority == 5,
+				"pickup icon is fixed-size and depth tested")
+		assert_true(weapon_name != null and not weapon_name.no_depth_test and weapon_name.fixed_size
+				and weapon_name.render_priority == 5, "pickup name is fixed-size and depth tested")
 		assert_true(icon != null and icon.offset.y > 0.0, "pickup icon is offset above its name")
+		assert_true(weapon_name != null and absf(weapon_name.position.y - GateView.PICKUP_LABEL_Y) < 0.0001,
+				"weapon name sits cleanly above the beacon")
+		var beacon: MeshInstance3D = node.get_node_or_null("Beacon") as MeshInstance3D
+		assert_true(beacon != null and beacon.mesh is BoxMesh, "pickup has a floating 3D beacon")
+		if beacon != null:
+			var beacon_material: StandardMaterial3D = beacon.material_override as StandardMaterial3D
+			assert_true(beacon_material != null and not beacon_material.no_depth_test,
+					"beacon is depth tested")
+			var first_y: float = beacon.position.y
+			assert_true(absf(first_y - GateView.PICKUP_BEACON_Y) < 0.0001,
+					"beacon starts at its reproducible tick-zero height")
+			world.state.tick += 15
+			view.refresh([])
+			assert_true(absf(beacon.position.y - first_y) > 0.0001,
+					"beacon bob is driven by simulation ticks")
 	view.free()
 
 
@@ -508,4 +534,67 @@ func test_enemy_feedback_only_uses_latest_strip() -> void:
 	if floats.size() == 1:
 		assert_eq(int(floats[0].get_meta("gate_strip", -1)), low_id_strip.id,
 				"older enemy strip stays hidden")
+	view.free()
+
+
+func test_holographic_panels_have_directions_and_depth_companions() -> void:
+	var world: BattleWorld = _make_world()
+	var view: GateView = _make_view(world)
+	view.refresh([])
+	var strip: GateStrip = world.state.strips[0]
+	var node: Node3D = view.get_node_or_null("Strip_%d" % strip.id) as Node3D
+	assert_true(node != null, "holographic strip exists")
+	if node != null:
+		var first: MeshInstance3D = node.get_node_or_null("Panel0") as MeshInstance3D
+		var second: MeshInstance3D = node.get_node_or_null("Panel1") as MeshInstance3D
+		assert_true(first != null and second != null, "both panels exist")
+		if first != null and second != null:
+			var first_mat: ShaderMaterial = first.material_override as ShaderMaterial
+			var second_mat: ShaderMaterial = second.material_override as ShaderMaterial
+			assert_true(first_mat != null and second_mat != null, "panels use ShaderMaterial")
+			if first_mat != null and second_mat != null:
+				assert_eq(float(first_mat.get_shader_parameter("direction")), 1.0,
+						"good panels flow upward")
+				assert_eq(float(second_mat.get_shader_parameter("is_mul")), 1.0,
+						"multiply panel enables cyan-gold shimmer")
+			var occluder: MeshInstance3D = first.get_node_or_null("DepthOccluder") as MeshInstance3D
+			assert_true(occluder != null, "panel has a depth-only occlusion companion")
+			if occluder != null:
+				var occluder_mat: ShaderMaterial = occluder.material_override as ShaderMaterial
+				assert_true(occluder_mat != null and occluder_mat.render_priority < 0,
+						"depth companion draws before labels")
+				assert_true(occluder_mat != null and occluder_mat.shader.code.contains("depth_draw_always"),
+						"depth companion writes depth without a visible slab")
+	view.free()
+
+
+func test_gate_sparkles_are_capped_and_restartable() -> void:
+	var world: BattleWorld = _make_world()
+	var view: GateView = _make_view(world)
+	var strip: GateStrip = world.state.strips[0]
+	var event: Dictionary = {
+		"type": "gate", "strip": strip.id, "team": BattleRules.ALLY, "group": -1,
+		"panel": 0, "op": "add", "n": 2, "crossers": [], "added": 2, "removed": [],
+	}
+	for _i: int in 6:
+		view.refresh([event])
+	var sparkles: MultiMeshInstance3D = view.get_node_or_null("GateSparkles") as MultiMeshInstance3D
+	assert_true(sparkles != null, "sparkle pool exists")
+	if sparkles != null:
+		assert_eq(sparkles.multimesh.instance_count, GateView.MAX_GATE_BURSTS,
+				"pool has exactly 48 quad slots")
+		assert_eq(sparkles.multimesh.visible_instance_count, GateView.MAX_GATE_BURSTS,
+				"repeated bursts never exceed the quad cap")
+	view.on_restart()
+	if sparkles != null:
+		assert_eq(sparkles.multimesh.visible_instance_count, 0, "restart clears active sparkles")
+	var group: EnemyGroup = world.state.groups[0]
+	var enemy_event: Dictionary = event.duplicate()
+	enemy_event["team"] = BattleRules.ENEMY
+	enemy_event["group"] = group.id
+	enemy_event["op"] = "sub"
+	view.refresh([enemy_event])
+	if sparkles != null:
+		assert_eq(sparkles.multimesh.visible_instance_count, GateView.GATE_SPARKLE_ENEMY_COUNT,
+				"visible enemy gate gets a smaller warning burst")
 	view.free()

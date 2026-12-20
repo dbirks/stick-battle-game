@@ -21,16 +21,42 @@ from harness.protocol import BATTLE_SCENE, MAX_STEP_TICKS
 from harness.scenario import _render_wrapper
 
 _LABEL = {"add": "+", "sub": "-", "mul": "x", "div": "/"}
+_KIND = {0: "grunt", 1: "brute", 2: "giant", 3: "boss"}
+_WEAPON = {0: "rifle", 1: "rapid", 2: "spread", 3: "heavy"}
+_BOSS_MAX_HP = 3000  # KIND_HP[BOSS], docs/contracts/battle.md
 
 
 def truth(state: dict) -> dict:
     """What a correct HUD shows for this canonical state."""
+    groups = []
+    for g in state["groups"]:
+        kind = g["kind"]
+        groups.append({
+            "id": g["id"],
+            "count": len(g["soldiers"]),
+            "z_m": g["z"] / 1000,
+            "x_m": round(g["x"] / 1000, 3),
+            "kind": _KIND.get(kind, str(kind)),
+            "hp_total": sum(s[3] for s in g["soldiers"]),
+        })
+    boss_soldiers = [s for g in state["groups"] if g["kind"] == 3 for s in g["soldiers"]]
+    boss_hp = {"hp": sum(s[3] for s in boss_soldiers), "max_hp": len(boss_soldiers) * _BOSS_MAX_HP} \
+        if boss_soldiers else None
+    pickups = [
+        {"id": p[0], "z_m": p[1] / 1000, "x0_m": p[2] / 1000, "x1_m": p[3] / 1000,
+         "weapon": _WEAPON.get(p[4], str(p[4]))}
+        for p in sorted(state["pickups"], key=lambda p: p[1])
+    ]
     return {
         "tick": state["tick"],
         "ally_count": len(state["allies"]),
-        "groups": [{"id": g["id"], "count": len(g["soldiers"]), "z_m": g["z"] / 1000} for g in state["groups"]],
+        "groups": groups,
         "wave_label": f"Wave {state['wave'] + 1}",
         "kills": state["kills"],
+        "weapon": _WEAPON.get(state["weapon"], str(state["weapon"])),
+        "weapon_ticks": state["weapon_ticks"],
+        "pickups": pickups,
+        "boss_hp": boss_hp,
         # Every strip on track, nearest first; "crossed" ones are behind or under the allies.
         "strips": [
             {"id": s["id"], "z_m": s["z"] / 1000, "crossed": s["ally_crossed"],
@@ -47,7 +73,12 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--ticks", default="600,1500,2400")
     ap.add_argument("--policy", default="scripted")
     ap.add_argument("--out", type=Path, default=Path("artifacts/shots"))
+    ap.add_argument("--fixture", type=Path, default=None,
+                    help="JSON fixture file passed to the session reset instead of a pure seeded run")
     args = ap.parse_args(argv)
+    fixture: dict | None = None
+    if args.fixture is not None:
+        fixture = json.loads(args.fixture.read_text())
     out = args.out.resolve()  # the game only writes screenshots inside the run dir
     out.mkdir(parents=True, exist_ok=True)
     targets = sorted(int(t) for t in args.ticks.split(","))
@@ -56,7 +87,7 @@ def main(argv: list[str] | None = None) -> int:
     policy = make_policy(args.policy, args.seed)
     with launch(LaunchConfig(run_dir=out, scene=BATTLE_SCENE, headless=False, godot_bin=godot)) as session:
         policy.reset(args.seed)
-        obs = session.reset(args.seed)
+        obs = session.reset(args.seed, fixture=fixture)
         tick = 0
         for target in targets:
             while tick < target and not obs.over:

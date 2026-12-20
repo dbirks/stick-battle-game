@@ -69,3 +69,55 @@ func test_follow_and_engage_shake_are_bounded() -> void:
 				"engage shake is short and capped at 0.1 m: %.4f" % shake.length())
 		assert_eq(world.state_hash(), hash_before, "refresh does not mutate simulation state")
 	viewport.queue_free()
+
+
+func test_camera_juice_and_wave_mood() -> void:
+	var fixture: Dictionary = _make_view()
+	var viewport: SubViewport = fixture["viewport"] as SubViewport
+	var arena: ArenaView = fixture["arena"] as ArenaView
+	var world: BattleWorld = fixture["world"] as BattleWorld
+	var camera: Camera3D = arena.get_node("ChaseCamera") as Camera3D
+	var world_environment: WorldEnvironment = arena.get_node("BattleEnvironment") as WorldEnvironment
+	var sun: DirectionalLight3D = arena.get_node("Sun") as DirectionalLight3D
+	assert_true(camera != null and world_environment != null and sun != null, "camera and mood nodes exist")
+	if camera == null or world_environment == null or sun == null:
+		viewport.queue_free()
+		return
+	var sky_material: ProceduralSkyMaterial = world_environment.environment.sky.sky_material as ProceduralSkyMaterial
+	var morning_top: Color = sky_material.sky_top_color
+	var morning_horizon: Color = sky_material.sky_horizon_color
+	var morning_sun: Color = sun.light_color
+	var morning_fog: Color = world_environment.environment.fog_light_color
+
+	world.state.squad_x = 10000
+	arena.refresh([])
+	var banked_roll: float = camera.rotation.z
+	assert_true(absf(banked_roll) > 0.0001, "lateral follow produces camera banking")
+	for i: int in range(240):
+		arena.refresh([])
+	assert_true(absf(camera.rotation.z) < 0.001, "banking returns toward level")
+
+	world.state.allies = Troops.new(BattleRules.ALLY, -1)
+	for i: int in range(600):
+		world.state.allies.add(i + 1, 5000, 0, BattleRules.ALLY_HP)
+	for i: int in range(120):
+		arena.refresh([])
+	assert_true(camera.fov >= 52.0 and camera.fov <= 60.0, "army FOV remains bounded")
+	assert_true(camera.fov > 55.0, "large army gently widens FOV")
+	var before_punch: float = camera.fov
+	arena.refresh([{"type": "gate", "team": BattleRules.ALLY, "op": "mul"}])
+	assert_true(camera.fov > before_punch and camera.fov <= 60.0, "mul gate gives a bounded FOV punch")
+
+	var boss: EnemyGroup = EnemyGroup.new(9999, 5000, 60000, 80, 4, BattleRules.BOSS)
+	boss.soldiers.add(10000, 5000, 60000, BattleRules.KIND_HP[BattleRules.BOSS], BattleRules.BOSS)
+	world.state.groups.append(boss)
+	world.state.wave = 4
+	var hash_before: String = world.state_hash()
+	for i: int in range(120):
+		arena.refresh([])
+	assert_true(sky_material.sky_top_color != morning_top, "boss wave shifts sky top color")
+	assert_true(sky_material.sky_horizon_color != morning_horizon, "boss wave shifts horizon color")
+	assert_true(sun.light_color != morning_sun, "boss wave shifts sunlight color")
+	assert_true(world_environment.environment.fog_light_color != morning_fog, "boss wave shifts fog color")
+	assert_eq(world.state_hash(), hash_before, "camera and mood refresh do not mutate simulation state")
+	viewport.queue_free()

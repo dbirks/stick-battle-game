@@ -257,3 +257,144 @@ func test_gate_toast_division_is_legible() -> void:
 	assert_eq(division.get_theme_color("font_outline_color"), Color("#101522"), "toast outline is dark")
 	assert_eq(hud.gate_toast.text, "÷3 → 695", "division toast retains its readable text representation")
 	hud.free()
+
+
+func test_start_screen_is_light_and_buttons_stay_dark() -> void:
+	var hud: Hud = Hud.new()
+	var start_bg: ColorRect = hud.start_screen.get_node("Background") as ColorRect
+	assert_true(start_bg.color.a <= 0.35, "start background lets the live diorama show through")
+	var start_style: StyleBoxFlat = hud.start_button.get_theme_stylebox("normal") as StyleBoxFlat
+	var start_max: float = maxf(start_style.bg_color.r, maxf(start_style.bg_color.g, start_style.bg_color.b))
+	assert_true(start_max <= 110.0 / 255.0, "StartButton keeps a dark fill")
+	assert_eq(hud.start_button.custom_minimum_size, Vector2(220, 72), "StartButton layout size is unchanged")
+	var retry_style: StyleBoxFlat = hud.retry_button.get_theme_stylebox("normal") as StyleBoxFlat
+	var retry_max: float = maxf(retry_style.bg_color.r, maxf(retry_style.bg_color.g, retry_style.bg_color.b))
+	assert_true(retry_max <= 110.0 / 255.0, "RetryButton keeps a dark fill")
+	assert_eq(hud.retry_button.custom_minimum_size, Vector2(180, 64), "RetryButton layout size is unchanged")
+	assert_eq(hud.title_label.get_theme_constant("outline_size"), 10, "title has a bold dark outline")
+	hud.free()
+
+
+func test_mute_button_toggles_audio_and_restores_cleanly() -> void:
+	AudioServer.set_bus_mute(0, false)
+	var hud: Hud = Hud.new()
+	var button: Button = hud.find_child("MuteButton", true, false) as Button
+	assert_true(button != null, "MuteButton exists")
+	if button == null:
+		AudioServer.set_bus_mute(0, false)
+		hud.free()
+		return
+	button.pressed.emit()
+	assert_true(hud.muted, "MuteButton toggles the public muted flag")
+	assert_true(AudioServer.is_bus_mute(0), "MuteButton mutes the master bus")
+	assert_eq(button.text, "OFF", "muted button has a reliable ASCII label")
+	button.pressed.emit()
+	assert_true(not hud.muted, "MuteButton toggles back on")
+	assert_true(not AudioServer.is_bus_mute(0), "MuteButton restores the master bus")
+	assert_eq(button.text, "SFX", "enabled button has its SFX label")
+	AudioServer.set_bus_mute(0, false)
+	hud.free()
+
+
+func test_weapon_bar_uses_weapon_colors() -> void:
+	var hud: Hud = Hud.new()
+	var world: BattleWorld = BattleWorld.new()
+	world.reset(1, {"allies": 7})
+	hud.bind(world)
+	var weapons: Array[int] = [BattleRules.RAPID, BattleRules.SPREAD, BattleRules.HEAVY]
+	for weapon: int in weapons:
+		world.state.weapon = weapon
+		world.state.weapon_ticks = 100
+		hud.refresh([])
+		var fill: StyleBoxFlat = hud.weapon_bar.get_theme_stylebox("fill") as StyleBoxFlat
+		assert_eq(fill.bg_color, Hud._weapon_color(weapon), "weapon bar uses the active weapon tint")
+	hud.free()
+
+
+func test_callout_banner_handles_pickups_and_wave_clear() -> void:
+	var hud: Hud = Hud.new()
+	var world: BattleWorld = BattleWorld.new()
+	hud.bind(world)
+	var banner: Label = hud.callout_banner
+	hud.refresh([{"type": "pickup", "weapon": BattleRules.RAPID, "taken": false}])
+	assert_true(not banner.visible, "an untaken pickup does not show a callout")
+	hud.refresh([{"type": "pickup", "weapon": BattleRules.SPREAD, "taken": true}])
+	assert_true(banner.visible, "a taken pickup shows a callout")
+	assert_eq(banner.text, "SPREAD SHOT!", "pickup callout names the weapon")
+	assert_eq(banner.get_theme_color("font_color"), Color("#60a5fa"), "pickup callout uses weapon color")
+	hud._process(1.11)
+	assert_true(not banner.visible, "pickup callout expires after about 1.1 seconds")
+	hud.refresh([{"type": "wave_cleared", "wave": 0}])
+	assert_true(banner.visible, "wave clear shows a callout")
+	assert_eq(banner.text, "WAVE CLEAR!", "wave clear callout text")
+	hud._process(1.11)
+	hud.refresh([{"type": "wave_start", "wave": 0}])
+	assert_true(not banner.visible, "the initial wave does not interrupt the opening")
+	hud.refresh([{"type": "wave_start", "wave": 1}])
+	assert_true(banner.visible, "later waves show a callout")
+	assert_eq(banner.text, "WAVE 2", "wave callout is 1-based")
+	hud.free()
+
+
+func test_army_pop_and_boss_hit_flash() -> void:
+	var hud: Hud = Hud.new()
+	var world: BattleWorld = BattleWorld.new()
+	world.reset(1, {"allies": 7})
+	hud.bind(world)
+	world.state.allies.add(100, 5000, 0, BattleRules.ALLY_HP)
+	hud.refresh([])
+	assert_eq(hud.army_backing.scale, Vector2.ONE * 1.24, "army growth punches the counter")
+	world.state.allies.truncate(3)
+	hud.refresh([])
+	assert_eq(hud.army_backing.scale, Vector2.ONE * 1.14, "sharp army loss punches the counter")
+	var group: EnemyGroup = EnemyGroup.new(1, 5000, 1000, 80, 0, BattleRules.BOSS)
+	group.soldiers.add(200, 5000, 1000, BattleRules.KIND_HP[BattleRules.BOSS], BattleRules.BOSS)
+	world.state.groups.append(group)
+	hud.refresh([])
+	group.soldiers.hp[0] = BattleRules.KIND_HP[BattleRules.BOSS] / 2
+	hud.refresh([])
+	var boss_fill: StyleBoxFlat = hud.boss_bar.get_theme_stylebox("fill") as StyleBoxFlat
+	assert_true(boss_fill.bg_color != Hud.BOSS_FILL_COLOR, "boss damage flashes the fill")
+	hud._process(0.25)
+	assert_eq(boss_fill.bg_color, Hud.BOSS_FILL_COLOR, "boss fill decays back to red")
+	hud.free()
+
+
+func test_status_row_and_mute_button_stay_inside_portrait_safe_area() -> void:
+	var tree: SceneTree = Engine.get_main_loop() as SceneTree
+	var viewport: SubViewport = SubViewport.new()
+	viewport.size = Vector2i(540, 960)
+	tree.root.add_child(viewport)
+	var hud: Hud = Hud.new()
+	viewport.add_child(hud)
+	hud.show_screen("playing")
+	var status_row: HBoxContainer = hud.find_child("StatusRow", true, false) as HBoxContainer
+	var mute_button: Button = hud.find_child("MuteButton", true, false) as Button
+	assert_true(status_row != null and mute_button != null, "status row and mute button exist")
+	if status_row != null and mute_button != null:
+		var status_rect: Rect2 = status_row.get_global_rect()
+		var mute_rect: Rect2 = mute_button.get_global_rect()
+		assert_true(status_rect.position.x >= 0.0 and status_rect.end.x <= 540.0,
+				"StatusRow stays inside the 540px safe area: %s" % str(status_rect))
+		assert_true(mute_rect.position.x >= 0.0 and mute_rect.end.x <= 540.0,
+				"MuteButton stays inside the 540px safe area: %s" % str(mute_rect))
+		assert_true(mute_rect.position.y >= 0.0 and mute_rect.end.y <= 960.0,
+				"MuteButton stays inside the vertical safe area: %s" % str(mute_rect))
+	viewport.queue_free()
+
+
+func test_screen_flash_is_subtle_for_ally_gates() -> void:
+	var hud: Hud = Hud.new()
+	var world: BattleWorld = BattleWorld.new()
+	hud.bind(world)
+	var ops: Array[String] = ["mul", "div"]
+	for op: String in ops:
+		hud.refresh([{
+			"type": "gate", "strip": 1, "team": BattleRules.ALLY, "panel": 0,
+			"op": op, "n": 2, "after": 96,
+		}])
+		assert_true(hud.screen_flash.color.a > 0.0, "ally gate triggers a screen flash")
+		assert_true(hud.screen_flash.color.a <= 0.20, "screen flash stays subtle")
+		hud._process(0.31)
+		assert_eq(hud.screen_flash.color.a, 0.0, "screen flash fades out")
+	hud.free()

@@ -28,6 +28,13 @@ var _last_tick: int = -1
 
 
 func setup(parent: Node3D) -> void:
+	var ridge: MeshInstance3D = MeshInstance3D.new()
+	ridge.name = "HorizonRidge"
+	ridge.mesh = ArenaGeometry.ridge_mesh()
+	ridge.material_override = ArenaGeometry.ridge_material()
+	ridge.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	parent.add_child(ridge)
+
 	var curb_positions: Array[Vector3] = []
 	var curb_bases: Array[Basis] = []
 	for side: float in [-1.0, 1.0]:
@@ -72,6 +79,25 @@ func setup(parent: Node3D) -> void:
 		var z: float = 2.0 - float(row) * 45.0 - float(row % 2) * 8.0
 		_spec(house_positions, house_bases, x, ArenaGeometry.terrain_height(x), z, 0.90 + float(row % 3) * 0.10, -side * PI * 0.5)
 
+	var pennant_positions: Array[Vector3] = []
+	var pennant_bases: Array[Basis] = []
+	for i: int in range(28):
+		var side: float = -1.0 if i % 2 == 0 else 1.0
+		var row: int = i / 2
+		var x: float = side * (5.75 + float(row % 2) * 0.45)
+		var z: float = 18.0 - float(row) * 15.0 - float((row * 5) % 4)
+		var yaw: float = 0.0 if side > 0.0 else PI
+		_spec(pennant_positions, pennant_bases, x, ArenaGeometry.terrain_height(x), z, 0.90 + float(row % 3) * 0.08, yaw)
+
+	var bush_positions: Array[Vector3] = []
+	var bush_bases: Array[Basis] = []
+	for i: int in range(32):
+		var side: float = -1.0 if i % 2 == 0 else 1.0
+		var row: int = i / 2
+		var x: float = side * (5.7 + float((row * 7) % 5) * 0.55)
+		var z: float = 14.0 - float(row) * 11.0 - float((row * 3) % 4)
+		_spec(bush_positions, bush_bases, x, ArenaGeometry.terrain_height(x), z, 0.75 + float(row % 4) * 0.12, float(i * 17) * 0.013)
+
 	var cloud_positions: Array[Vector3] = []
 	var cloud_bases: Array[Basis] = []
 	for i: int in range(7):
@@ -81,7 +107,11 @@ func setup(parent: Node3D) -> void:
 		_spec(cloud_positions, cloud_bases, x, y, z, 1.8 + float(i % 3) * 0.5)
 
 	var prop_material: StandardMaterial3D = ArenaGeometry.prop_material()
-	_make_layer(parent, "Trees", ArenaGeometry.tree_mesh(), prop_material, tree_positions, tree_bases, false)
+	var tree_sway_material: ShaderMaterial = ArenaGeometry.sway_material(0.0)
+	var pennant_sway_material: ShaderMaterial = ArenaGeometry.sway_material(1.0)
+	_make_layer(parent, "Trees", ArenaGeometry.tree_mesh(), tree_sway_material, tree_positions, tree_bases, false)
+	_make_layer(parent, "Pennants", ArenaGeometry.pennant_mesh(), pennant_sway_material, pennant_positions, pennant_bases, false)
+	_make_layer(parent, "Bushes", ArenaGeometry.bush_mesh(), prop_material, bush_positions, bush_bases, false)
 	_make_layer(parent, "Rocks", ArenaGeometry.rock_mesh(), prop_material, rock_positions, rock_bases, false)
 	_make_layer(parent, "Fences", ArenaGeometry.fence_mesh(), prop_material, fence_positions, fence_bases, false)
 	_make_layer(parent, "Houses", ArenaGeometry.house_mesh(), prop_material, house_positions, house_bases, false)
