@@ -24,6 +24,26 @@ func _make_view(world: BattleWorld) -> GateView:
 	return view
 
 
+func _make_camera_view(world: BattleWorld) -> Dictionary:
+	var tree: SceneTree = Engine.get_main_loop() as SceneTree
+	var viewport: SubViewport = SubViewport.new()
+	viewport.size = Vector2i(540, 960)
+	viewport.render_target_update_mode = SubViewport.UPDATE_ALWAYS
+	tree.root.add_child(viewport)
+	var camera: Camera3D = Camera3D.new()
+	camera.fov = ArenaView.CAMERA_FOV
+	camera.keep_aspect = Camera3D.KEEP_HEIGHT
+	camera.position = Vector3(0.0, ArenaView.CAMERA_HEIGHT, ArenaView.CAMERA_BACK)
+	camera.rotation_degrees = Vector3(ArenaView.CAMERA_PITCH, 0.0, 0.0)
+	viewport.add_child(camera)
+	camera.current = true
+	var view: GateView = GateView.new()
+	viewport.add_child(view)
+	view.bind(world)
+	view.refresh([])
+	return {"viewport": viewport, "view": view, "camera": camera}
+
+
 func _make_engaged_world() -> BattleWorld:
 	var world: BattleWorld = BattleWorld.new()
 	var s: BattleState = world.state
@@ -83,7 +103,7 @@ func test_panels_labels_and_count_bubbles() -> void:
 		assert_eq(ally_bubble.text, str(world.state.allies.size()), "ally bubble shows the ally count")
 		assert_true(absf(ally_bubble.position.y - GateView.BUBBLE_Y) < 0.0001, "ally bubble floats above the squad")
 		assert_true(ally_bubble.font_size >= 140 and ally_bubble.outline_size >= 12,
-				"ally count is large with a thick team outline")
+				"ally count is large with a thick outline")
 		assert_true(ally_bubble.font_size * ally_bubble.pixel_size >= 2.0,
 				"ally count is readable at the back of the track")
 	var group: EnemyGroup = world.state.groups[0]
@@ -93,7 +113,14 @@ func test_panels_labels_and_count_bubbles() -> void:
 		assert_eq(enemy_bubble.text, "9", "enemy bubble shows the exact group count")
 		assert_eq(enemy_bubble.position.z, -26.0, "bubble sits above the group depth")
 		assert_true(enemy_bubble.font_size >= 140 and enemy_bubble.outline_size >= 12,
-				"enemy count is large with a thick team outline")
+				"enemy count is large with a thick outline")
+		assert_eq(enemy_bubble.outline_modulate, Color("#101522"), "enemy count has a dark outline")
+		var backing: MeshInstance3D = enemy_bubble.get_node_or_null("BubbleBacking") as MeshInstance3D
+		assert_true(backing != null, "enemy count has a dark backing")
+		if backing != null:
+			var material: StandardMaterial3D = backing.material_override as StandardMaterial3D
+			assert_true(material != null and material.disable_fog,
+					"the backing material is verified to disable fog in Godot 4.7")
 	view.queue_free()
 
 
@@ -113,6 +140,43 @@ func test_engaged_bubble_uses_depth_and_stays_separated() -> void:
 		assert_eq(ally.text, "12", "ally bubble uses the exact state count")
 		assert_eq(enemy.text, "6", "enemy bubble uses the exact state count")
 	view.queue_free()
+
+
+func test_large_ally_bubble_clears_nearest_gate_labels() -> void:
+	var world: BattleWorld = BattleWorld.new()
+	var s: BattleState = world.state
+	s.allies.clear()
+	s.squad_x = 5000
+	for i: int in 300:
+		var offset: Vector2i = Formation.slot_offset(i, 300)
+		var ally: BSoldier = BSoldier.new(s.new_id(), BattleRules.ALLY, 5000 + offset.x,
+				-offset.y, BattleRules.ALLY_HP)
+		ally.slot = i
+		s.allies.append(ally)
+	var strip: GateStrip = GateStrip.make(s.new_id(), 2300, 0,
+			[["add", 3], ["add", 14], ["sub", 7]])
+	s.strips.append(strip)
+	var rig: Dictionary = _make_camera_view(world)
+	var viewport: SubViewport = rig["viewport"]
+	var view: GateView = rig["view"]
+	var camera: Camera3D = rig["camera"]
+	assert_eq(view.get_viewport().get_camera_3d(), camera, "the battle camera is active in the test viewport")
+	var ally_bubble: Label3D = view.find_child("AllyBubble", true, false) as Label3D
+	var strip_node: Node3D = view.get_node_or_null("Strip_%d" % strip.id) as Node3D
+	assert_true(ally_bubble != null and strip_node != null, "large-army fixture created both views")
+	if ally_bubble != null and strip_node != null:
+		var bubble_rect: Rect2 = GateView._bubble_screen_rect(ally_bubble,
+				ally_bubble.global_position, camera)
+		var overlaps: bool = false
+		for child: Node in strip_node.get_children():
+			if child is Label3D:
+				var panel_label: Label3D = child as Label3D
+				var panel_rect: Rect2 = GateView._bubble_screen_rect(panel_label,
+						panel_label.global_position, camera)
+				if GateView._screen_rects_overlap(bubble_rect, panel_rect):
+					overlaps = true
+		assert_true(not overlaps, "AllyBubble screen rect clears every nearest-strip panel label")
+	viewport.queue_free()
 
 
 func test_gate_event_flashes_the_strip() -> void:

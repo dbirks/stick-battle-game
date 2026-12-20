@@ -6,10 +6,20 @@ const PANEL_HEIGHT: float = 2.6
 const PANEL_DEPTH: float = 0.16
 const PANEL_GAP: int = 120 # track units trimmed from each side of a panel
 const BUBBLE_Y: float = 4.5
+const ALLY_BUBBLE_Y: float = 3.0
+const BUBBLE_MIN_Y: float = 2.0
 const BUBBLE_WORLD_HEIGHT: float = 3.0
 const BUBBLE_MIN_SEPARATION: float = 1.5
 const BUBBLE_PUSH_STEP: float = 0.25
 const BUBBLE_PUSH_STEPS: int = 120
+const BUBBLE_LOWER_STEP: float = 0.10
+const BUBBLE_RISE_STEP: float = 0.20
+const ALLY_BUBBLE_MIN_HEIGHT: float = 56.0
+const ALLY_BUBBLE_MAX_HEIGHT: float = 96.0
+const ENEMY_BUBBLE_MIN_HEIGHT: float = 30.0
+const ENEMY_BUBBLE_MAX_HEIGHT: float = 64.0
+const BUBBLE_MIN_PIXEL_SIZE: float = 0.002
+const BUBBLE_MAX_PIXEL_SIZE: float = 0.08
 const GATE_FONT_SIZE: int = 120
 const GATE_PIXEL_SIZE: float = 0.009
 const GATE_OUTLINE_SIZE: int = 18
@@ -187,6 +197,25 @@ static func _formation_center_z(soldiers: Array[BSoldier]) -> float:
 	return float(min_z + max_z) * 0.5
 
 
+static func _formation_center_x(soldiers: Array[BSoldier]) -> float:
+	if soldiers.is_empty():
+		return 5000.0
+	var total_x: int = 0
+	for soldier: BSoldier in soldiers:
+		total_x += soldier.x
+	return float(total_x) / float(soldiers.size())
+
+
+static func _rear_half_center_z(soldiers: Array[BSoldier]) -> float:
+	if soldiers.is_empty():
+		return 0.0
+	var first_rear: int = soldiers.size() / 2
+	var total_z: int = 0
+	for i: int in range(first_rear, soldiers.size()):
+		total_z += soldiers[i].z
+	return float(total_z) / float(soldiers.size() - first_rear)
+
+
 static func _ensure_world_separation(at: Vector3, ally_at: Vector3) -> Vector3:
 	if at.distance_to(ally_at) >= BUBBLE_MIN_SEPARATION:
 		return at
@@ -198,13 +227,28 @@ static func _ensure_world_separation(at: Vector3, ally_at: Vector3) -> Vector3:
 	return Vector3(at.x, at.y, ally_at.z - needed_z - 0.05)
 
 
+static func _bubble_world_height(label: Label3D) -> float:
+	# Include the outline so the collision rect also covers the dark backing.
+	return maxf(0.05, (float(label.font_size) + float(label.outline_size) * 2.0)
+			* label.pixel_size * 1.10)
+
+
+static func _bubble_world_width(label: Label3D) -> float:
+	var glyphs: float = maxf(1.0, float(label.text.length()))
+	return maxf(0.05, (glyphs * float(label.font_size) * 0.62
+			+ float(label.outline_size) * 2.0) * label.pixel_size)
+
+
 static func _bubble_screen_rect(label: Label3D, at: Vector3, camera: Camera3D) -> Rect2:
+	if camera == null:
+		return Rect2()
 	var center: Vector2 = camera.unproject_position(at)
-	var top: Vector2 = camera.unproject_position(at + Vector3(0.0, BUBBLE_WORLD_HEIGHT * 0.5, 0.0))
-	var bottom: Vector2 = camera.unproject_position(at - Vector3(0.0, BUBBLE_WORLD_HEIGHT * 0.5, 0.0))
+	var world_height: float = _bubble_world_height(label)
+	var top: Vector2 = camera.unproject_position(at + Vector3(0.0, world_height * 0.5, 0.0))
+	var bottom: Vector2 = camera.unproject_position(at - Vector3(0.0, world_height * 0.5, 0.0))
 	var height: float = maxf(1.0, absf(top.y - bottom.y))
-	# A conservative width estimate includes the thick team-colored outline.
-	var width: float = height * maxf(0.8, float(label.text.length()) * 0.85)
+	var world_width: float = _bubble_world_width(label)
+	var width: float = maxf(1.0, height * world_width / world_height)
 	return Rect2(center - Vector2(width, height) * 0.5, Vector2(width, height))
 
 
@@ -217,7 +261,101 @@ static func _screen_rects_overlap(a: Rect2, b: Rect2) -> bool:
 	return overlap_x and overlap_y
 
 
-func _avoid_ally_overlap(label: Label3D, at: Vector3, ally_at: Vector3,
+static func _fit_bubble(label: Label3D, at: Vector3, camera: Camera3D,
+		min_height: float, max_height: float) -> void:
+	if camera == null:
+		return
+	var rect: Rect2 = _bubble_screen_rect(label, at, camera)
+	if rect.size.y <= 0.0:
+		return
+	var target_height: float = clampf(rect.size.y, min_height, max_height)
+	if absf(target_height - rect.size.y) < 0.25:
+		return
+	label.pixel_size = clampf(label.pixel_size * target_height / rect.size.y,
+			BUBBLE_MIN_PIXEL_SIZE, BUBBLE_MAX_PIXEL_SIZE)
+
+
+static func _update_bubble_backing(label: Label3D) -> void:
+	var backing: MeshInstance3D = label.get_node_or_null("BubbleBacking") as MeshInstance3D
+	if backing == null:
+		return
+	var quad: QuadMesh = backing.mesh as QuadMesh
+	if quad == null:
+		return
+	quad.size = Vector2(_bubble_world_width(label) * 1.18,
+			_bubble_world_height(label) * 1.12)
+
+
+static func _overlaps_panel_labels(label: Label3D, at: Vector3,
+		panels: Array[Label3D], camera: Camera3D) -> bool:
+	var bubble_rect: Rect2 = _bubble_screen_rect(label, at, camera)
+	for panel: Label3D in panels:
+		var panel_rect: Rect2 = _bubble_screen_rect(panel, panel.global_position, camera)
+		if _screen_rects_overlap(bubble_rect, panel_rect):
+			return true
+	return false
+
+
+static func _nearest_ally_strip(s: BattleState) -> GateStrip:
+	var nearest: GateStrip = null
+	for strip: GateStrip in s.strips:
+		if not strip.ally_crossed and (nearest == null or strip.z < nearest.z):
+			nearest = strip
+	return nearest
+
+
+static func _place_ally_bubble(label: Label3D, anchor: Vector3,
+		panels: Array[Label3D], camera: Camera3D, count: int) -> Vector3:
+	if camera == null:
+		return anchor
+	var result: Vector3 = anchor
+	var max_height: float = clampf(112.0 - float(count) * 0.12, 72.0,
+			ALLY_BUBBLE_MAX_HEIGHT)
+	var min_height: float = minf(ALLY_BUBBLE_MIN_HEIGHT, max_height)
+	for _step: int in BUBBLE_PUSH_STEPS:
+		_fit_bubble(label, result, camera, min_height, max_height)
+		if not _overlaps_panel_labels(label, result, panels, camera):
+			return result
+		# The rear rows are closer to the chase camera. Move down and toward
+		# it, rather than floating the count up into the gate labels.
+		result.z = minf(result.z + BUBBLE_PUSH_STEP, camera.global_position.z - 0.75)
+		result.y = maxf(BUBBLE_MIN_Y, result.y - BUBBLE_LOWER_STEP)
+	# A final small-size fallback keeps the count over the crowd even in an
+	# unusually dense projection; normal battle poses clear in the loop above.
+	_fit_bubble(label, result, camera, 32.0, 32.0)
+	return result
+
+
+static func _place_enemy_bubble(label: Label3D, anchor: Vector3, ally_at: Vector3,
+		ally_label: Label3D, panels: Array[Label3D], others: Array[Label3D],
+		camera: Camera3D) -> Vector3:
+	if camera == null:
+		return _avoid_ally_overlap(label, anchor, ally_at, ally_label, camera)
+	var result: Vector3 = _ensure_world_separation(anchor, ally_at)
+	for _step: int in BUBBLE_PUSH_STEPS:
+		_fit_bubble(label, result, camera, ENEMY_BUBBLE_MIN_HEIGHT, ENEMY_BUBBLE_MAX_HEIGHT)
+		var clear: bool = not _overlaps_panel_labels(label, result, panels, camera)
+		var enemy_rect: Rect2 = _bubble_screen_rect(label, result, camera)
+		if clear:
+			var ally_rect: Rect2 = _bubble_screen_rect(ally_label, ally_at, camera)
+			clear = not _screen_rects_overlap(enemy_rect, ally_rect)
+		if clear:
+			for other: Label3D in others:
+				var other_rect: Rect2 = _bubble_screen_rect(other, other.global_position, camera)
+				if _screen_rects_overlap(enemy_rect, other_rect):
+					clear = false
+					break
+		if clear:
+			return result
+		# Rise above nearer gate labels and ease away from the ally bubble;
+		# x remains the crowd's center throughout.
+		result.y += BUBBLE_RISE_STEP
+		result.z -= BUBBLE_PUSH_STEP * 0.35
+	_fit_bubble(label, result, camera, ENEMY_BUBBLE_MIN_HEIGHT, ENEMY_BUBBLE_MAX_HEIGHT)
+	return result
+
+
+static func _avoid_ally_overlap(label: Label3D, at: Vector3, ally_at: Vector3,
 		ally_label: Label3D, camera: Camera3D) -> Vector3:
 	var result: Vector3 = _ensure_world_separation(at, ally_at)
 	if camera == null:
@@ -231,18 +369,43 @@ func _avoid_ally_overlap(label: Label3D, at: Vector3, ally_at: Vector3,
 	return _ensure_world_separation(result, ally_at)
 
 
+func _panel_labels(strip_id: int) -> Array[Label3D]:
+	var labels: Array[Label3D] = []
+	var node: Node3D = _strips.get(strip_id) as Node3D
+	if node == null:
+		return labels
+	for child: Node in node.get_children():
+		if child is Label3D:
+			labels.append(child as Label3D)
+	return labels
+
+
 func _sync_bubbles(s: BattleState) -> void:
 	if _ally_bubble == null:
 		_ally_bubble = _make_bubble("AllyBubble", ALLY_COLOR)
 	_ally_bubble.text = str(s.allies.size())
-	var ally_z: float = _formation_center_z(s.allies)
-	var ally_at: Vector3 = Vector3((float(s.squad_x) - 5000.0) / 1000.0, BUBBLE_Y, -ally_z / 1000.0)
-	_ally_bubble.position = ally_at
 	var camera: Camera3D = null
 	var viewport: Viewport = get_viewport()
 	if viewport != null:
 		camera = viewport.get_camera_3d()
+	var ally_center_x: float = _formation_center_x(s.allies)
+	if s.allies.is_empty():
+		ally_center_x = float(s.squad_x)
+	var ally_z: float = _formation_center_z(s.allies)
+	var ally_at: Vector3 = Vector3((ally_center_x - 5000.0) / 1000.0, BUBBLE_Y, -ally_z / 1000.0)
+	if camera != null and not s.allies.is_empty():
+		var rear_z: float = _rear_half_center_z(s.allies)
+		ally_at = Vector3((ally_center_x - 5000.0) / 1000.0, ALLY_BUBBLE_Y, -rear_z / 1000.0)
+	var ally_panels: Array[Label3D] = []
+	if camera != null:
+		var nearest: GateStrip = _nearest_ally_strip(s)
+		if nearest != null:
+			ally_panels = _panel_labels(nearest.id)
+	_ally_bubble.position = _place_ally_bubble(_ally_bubble, ally_at, ally_panels,
+			camera, s.allies.size())
+	_update_bubble_backing(_ally_bubble)
 	var live: Dictionary = {}
+	var placed_bubbles: Array[Label3D] = []
 	for g: EnemyGroup in s.groups:
 		live[g.id] = true
 		var label: Label3D = _group_bubbles.get(g.id)
@@ -251,8 +414,19 @@ func _sync_bubbles(s: BattleState) -> void:
 			_group_bubbles[g.id] = label
 		label.text = str(g.soldiers.size())
 		var enemy_z: float = _formation_center_z(g.soldiers)
-		var enemy_at: Vector3 = Vector3((float(g.x) - 5000.0) / 1000.0, BUBBLE_Y, -enemy_z / 1000.0)
-		label.position = _avoid_ally_overlap(label, enemy_at, ally_at, _ally_bubble, camera)
+		var enemy_center_x: float = _formation_center_x(g.soldiers)
+		if g.soldiers.is_empty():
+			enemy_center_x = float(g.x)
+		var enemy_at: Vector3 = Vector3((enemy_center_x - 5000.0) / 1000.0, BUBBLE_Y, -enemy_z / 1000.0)
+		var nearer_panels: Array[Label3D] = []
+		if camera != null:
+			for strip: GateStrip in s.strips:
+				if strip.z < g.z:
+					nearer_panels.append_array(_panel_labels(strip.id))
+		label.position = _place_enemy_bubble(label, enemy_at, _ally_bubble.position, _ally_bubble,
+				nearer_panels, placed_bubbles, camera)
+		_update_bubble_backing(label)
+		placed_bubbles.append(label)
 	for id: Variant in _group_bubbles.keys():
 		if not live.has(id):
 			_remove_node(_group_bubbles[id])
@@ -267,8 +441,28 @@ func _make_bubble(bubble_name: String, color: Color) -> Label3D:
 	label.pixel_size = BUBBLE_PIXEL_SIZE
 	label.outline_size = BUBBLE_OUTLINE_SIZE
 	label.modulate = Color.WHITE
-	label.outline_modulate = color
+	label.outline_modulate = Color("#101522")
 	label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	label.no_depth_test = true
+	label.render_priority = 20
+	label.outline_render_priority = 19
 	add_child(label)
+	# Label3D has no disable_fog property in Godot 4.7. This unshaded
+	# billboard backing does, so the dark pill remains readable in fog.
+	var backing: MeshInstance3D = MeshInstance3D.new()
+	backing.name = "BubbleBacking"
+	var quad: QuadMesh = QuadMesh.new()
+	quad.size = Vector2.ONE
+	backing.mesh = quad
+	var material: StandardMaterial3D = StandardMaterial3D.new()
+	material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	material.disable_fog = true
+	material.no_depth_test = true
+	material.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED
+	material.cull_mode = BaseMaterial3D.CULL_DISABLED
+	material.albedo_color = color.darkened(0.82)
+	material.render_priority = 10
+	backing.material_override = material
+	backing.position = Vector3(0.0, 0.0, -0.03)
+	label.add_child(backing)
 	return label
