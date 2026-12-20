@@ -1,0 +1,75 @@
+{
+  "schema": "battle-1",
+  "name": "battle_gate_mul",
+  "description": "20 allies hold the squad on the far right (target_x 1.0; the 6-column formation has half-width 5*225=1125, so the squad center clamps to TRACK_W 10000 - 1125 = 8875) and cross the same 2-panel strip [add 12 | mul 2] as battle_gate_add. squad_x 8875 is inside panel 1 [5000, 10000], so the mul applies: min(ARMY_CAP 300, 20 * 2) = 40 allies (contract 'Gates': mul is min(cap, c * n); the last panel includes TRACK_W). Ally crossing happens once per strip at tick 899 (observed): strip z=45000 at tick 0, -50/tick, crossing at strip.z <= 0. The far group at t=5000 keeps wave 0 open so no generated wave interferes.",
+  "seed": 102,
+  "fixture": {
+    "allies": 20,
+    "waves": [
+      {
+        "events": [
+          {
+            "t": 0,
+            "kind": "strip",
+            "panels": [
+              [
+                "add",
+                12
+              ],
+              [
+                "mul",
+                2
+              ]
+            ]
+          },
+          {
+            "t": 5000,
+            "kind": "group",
+            "count": 1,
+            "x": 5000,
+            "speed": 80
+          }
+        ]
+      }
+    ]
+  },
+  "steps": [
+    {
+      "action": {
+        "kind": "move",
+        "target_x": 1.0
+      },
+      "ticks": 60,
+      "expect": {
+        "allies": 20
+      }
+    },
+    {
+      "action": null,
+      "ticks": 600,
+      "expect": {
+        "allies": 20
+      }
+    },
+    {
+      "action": null,
+      "ticks": 400,
+      "expect": {
+        "allies": 40,
+        "events": {
+          "gate": 1
+        }
+      }
+    },
+    {
+      "action": null,
+      "ticks": 300,
+      "expect": {
+        "allies": 40,
+        "events": {
+          "gate": 0
+        }
+      }
+    }
+  ]
+}

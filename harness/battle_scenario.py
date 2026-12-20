@@ -1,0 +1,520 @@
+"""Deterministic, replayable battle scenarios with invariant checks.
+
+Runner: ``python -m harness.battle_scenario <files...> [--repeat N] [--out DIR]``
+
+Each scenario file uses schema "battle-1" (examples/scenarios/battle_*.json):
+
+    {"schema": "battle-1", "name", "description", "seed", "fixture": {...},
+     "steps": [{"action": null | {"kind": "move", "target_x": 0..1} | {"kind": "release"},
+                "ticks": 1..600,
+                "expect": {optional: "allies", "group_counts", "phase", "wave", "kills",
+                           "events": {"<type>": exact count in this step}}}]}
+
+For every scenario the runner resets the battle scene with the seed and fixture
+(docs/contracts/battle.md, canonical schema 3) through the harness adapter, runs the
+steps, checks ``expect`` against ``get_state()`` and the step's events, and after every
+step enforces the run invariants (InvariantTracker). A scenario with an empty ``steps``
+list is a reset-determinism check: reset twice with the same seed and fixture and
+require the same state hash (used by examples/scenarios/battle_restart.json).
+
+Exit codes: 0 all pass, 1 any expectation/invariant/determinism failure,
+2 bad scenario file, 3 infrastructure failure.
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from harness.adapters.godot_native import GodotSession, LaunchConfig, launch
+from harness.protocol import (
+    ARMY_CAP,
+    BATTLE_SCENE,
+    GROUP_CAP,
+    GATE_OPS,
+    MAX_STEP_TICKS,
+    Action,
+    MoveAction,
+    ProtocolError,
+    ReleaseAction,
+)
+
+SCHEMA = "battle-1"
+
+# BattleRules constants the invariants need (docs/contracts/battle.md "Rules").
+ALLY_HP_MAX = 30
+ENEMY_HP_MAX = 30
+TEAM_ENEMY = 1
+TRACK_W = 10000
+MAX_WAVE_EVENT_T = 36000
+MAX_PANEL_N = 100
+MAX_FIXTURE_WAVES = 50
+
+_TOP_KEYS = ("schema", "name", "description", "seed", "fixture", "steps")
+_EXPECT_KEYS = ("allies", "group_counts", "phase", "wave", "kills", "events")
+
+
+class ScenarioError(Exception):
+    """A scenario file is malformed; the runner exits 2."""
+
+
+@dataclass(frozen=True)
+class Step:
+    action: Action | None  # None = no input event; the held touch (if any) persists
+    ticks: int
+    expect: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class Scenario:
+    path: Path
+    name: str
+    description: str
+    seed: int
+    fixture: dict[str, Any]
+    steps: tuple[Step, ...]
+
+
+def _is_int(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _fail(detail: str) -> None:
+    raise ScenarioError(detail)
+
+
+def load_scenario(path: Path) -> Scenario:
+    """Parse and validate one scenario file; raises ScenarioError on anything bad."""
+    path = Path(path)
+    try:
+        raw = json.loads(path.read_text(encoding="utf-8"))
+    except OSError as exc:
+        _fail(f"cannot read {path}: {exc}")
+    except json.JSONDecodeError as exc:
+        _fail(f"invalid JSON: {exc}")
+    if not isinstance(raw, dict):
+        _fail("scenario must be a JSON object")
+    unknown = sorted(set(raw) - set(_TOP_KEYS))
+    if unknown:
+        _fail(f"unknown top-level keys {unknown}")
+    missing = [key for key in _TOP_KEYS if key not in raw]
+    if missing:
+        _fail(f"missing top-level keys {missing}")
+    if raw["schema"] != SCHEMA:
+        _fail(f"schema must be {SCHEMA!r}, got {raw['schema']!r}")
+    name = raw["name"]
+    if not isinstance(name, str) or not name or "/" in name or "\\" in name:
+        _fail("name must be a non-empty string without path separators")
+    description = raw["description"]
+    if not isinstance(description, str):
+        _fail("description must be a string")
+    seed = raw["seed"]
+    if not _is_int(seed):
+        _fail("seed must be an integer")
+    fixture = _parse_fixture(raw["fixture"])
+    steps_raw = raw["steps"]
+    if not isinstance(steps_raw, list):
+        _fail("steps must be a list")
+    steps = tuple(_parse_step(index, item) for index, item in enumerate(steps_raw))
+    return Scenario(path=path, name=name, description=description, seed=seed,
+                    fixture=fixture, steps=steps)
+
+
+def _parse_fixture(raw: Any) -> dict[str, Any]:
+    """Local mirror of BattleWorld.parse_fixture validation (game/simulation/battle)."""
+    if not isinstance(raw, dict):
+        _fail("fixture must be an object")
+    unknown = sorted(set(raw) - {"allies", "squad_x", "waves"})
+    if unknown:
+        _fail(f"unknown fixture keys {unknown}")
+    out: dict[str, Any] = {}
+    if "allies" in raw:
+        value = raw["allies"]
+        if not _is_int(value) or not 1 <= value <= ARMY_CAP:
+            _fail(f"allies must be an integer from 1 to {ARMY_CAP}, got {value!r}")
+        out["allies"] = value
+    if "squad_x" in raw:
+        value = raw["squad_x"]
+        if not _is_int(value) or not 0 <= value <= TRACK_W:
+            _fail(f"squad_x must be an integer from 0 to {TRACK_W}, got {value!r}")
+        out["squad_x"] = value
+    if "waves" in raw:
+        waves_raw = raw["waves"]
+        if not isinstance(waves_raw, list) or len(waves_raw) > MAX_FIXTURE_WAVES:
+            _fail(f"waves must be a list of at most {MAX_FIXTURE_WAVES} waves")
+        out["waves"] = [_parse_wave(index, wave) for index, wave in enumerate(waves_raw)]
+    return out
+
+
+def _parse_wave(index: int, raw: Any) -> dict[str, Any]:
+    if not isinstance(raw, dict) or not isinstance(raw.get("events"), list):
+        _fail(f"wave {index} must be an object with an 'events' list")
+    events = [_parse_wave_event(index, event) for event in raw["events"]]
+    return {"events": events}
+
+
+def _parse_wave_event(wave_index: int, raw: Any) -> dict[str, Any]:
+    where = f"wave {wave_index}"
+    if not isinstance(raw, dict):
+        _fail(f"{where}: event must be an object")
+    t = raw.get("t")
+    if not _is_int(t) or not 0 <= t <= MAX_WAVE_EVENT_T:
+        _fail(f"{where}: event t must be an integer from 0 to {MAX_WAVE_EVENT_T}, got {t!r}")
+    kind = raw.get("kind")
+    if kind == "group":
+        for key in ("count", "x", "speed"):
+            if key not in raw:
+                _fail(f"{where}: group event is missing {key}")
+        count, x, speed = raw["count"], raw["x"], raw["speed"]
+        if not _is_int(count) or not 1 <= count <= GROUP_CAP:
+            _fail(f"{where}: group count must be 1..{GROUP_CAP}, got {count!r}")
+        if not _is_int(x) or not 0 <= x <= TRACK_W:
+            _fail(f"{where}: group x must be 0..{TRACK_W}, got {x!r}")
+        if not _is_int(speed) or not 1 <= speed <= 150:
+            _fail(f"{where}: group speed must be 1..150, got {speed!r}")
+        extra = sorted(set(raw) - {"t", "kind", "count", "x", "speed"})
+        if extra:
+            _fail(f"{where}: unknown group event keys {extra}")
+        return {"t": t, "kind": "group", "count": count, "x": x, "speed": speed}
+    if kind == "strip":
+        panels = raw.get("panels")
+        if not isinstance(panels, list) or not 2 <= len(panels) <= 3:
+            _fail(f"{where}: strip needs 2 or 3 panels, got {panels!r}")
+        clean = [_parse_panel(wave_index, panel) for panel in panels]
+        extra = sorted(set(raw) - {"t", "kind", "panels"})
+        if extra:
+            _fail(f"{where}: unknown strip event keys {extra}")
+        return {"t": t, "kind": "strip", "panels": clean}
+    _fail(f"{where}: event kind must be 'group' or 'strip', got {kind!r}")
+
+
+def _parse_panel(wave_index: int, raw: Any) -> list[Any]:
+    where = f"wave {wave_index}"
+    if not isinstance(raw, list) or len(raw) != 2:
+        _fail(f"{where}: panel must be [op, n], got {raw!r}")
+    op, n = raw
+    if op not in GATE_OPS:
+        _fail(f"{where}: panel op must be one of {GATE_OPS}, got {op!r}")
+    if not _is_int(n) or not 1 <= n <= MAX_PANEL_N:
+        _fail(f"{where}: panel n must be 1..{MAX_PANEL_N}, got {n!r}")
+    if op in ("mul", "div") and n < 2:
+        _fail(f"{where}: {op} panels need n >= 2, got {n!r}")
+    return [op, n]
+
+
+def _parse_step(index: int, raw: Any) -> Step:
+    where = f"step {index}"
+    if not isinstance(raw, dict):
+        _fail(f"{where}: step must be an object")
+    unknown = sorted(set(raw) - {"action", "ticks", "expect"})
+    if unknown:
+        _fail(f"{where}: unknown keys {unknown}")
+    for key in ("action", "ticks"):
+        if key not in raw:
+            _fail(f"{where}: missing {key}")
+    ticks = raw["ticks"]
+    if not _is_int(ticks) or not 1 <= ticks <= MAX_STEP_TICKS:
+        _fail(f"{where}: ticks must be an integer from 1 to {MAX_STEP_TICKS}, got {ticks!r}")
+    action_raw = raw["action"]
+    action: Action | None
+    if action_raw is None:
+        action = None
+    elif isinstance(action_raw, dict):
+        action_kind = action_raw.get("kind")
+        action_keys = set(action_raw)
+        if action_kind == "move":
+            if action_keys != {"kind", "target_x"}:
+                _fail(f"{where}: move action keys must be exactly kind+target_x, got {sorted(action_keys)}")
+            target = action_raw["target_x"]
+            if not isinstance(target, (int, float)) or isinstance(target, bool) or not 0.0 <= float(target) <= 1.0:
+                _fail(f"{where}: move target_x must be a number in [0, 1], got {target!r}")
+            action = MoveAction(target_x=float(target))
+        elif action_kind == "release":
+            if action_keys != {"kind"}:
+                _fail(f"{where}: release action takes no other keys, got {sorted(action_keys)}")
+            action = ReleaseAction()
+        else:
+            _fail(f"{where}: action kind must be 'move' or 'release', got {action_kind!r}")
+    else:
+        _fail(f"{where}: action must be null, a move or a release object")
+    expect = _parse_expect(where, raw.get("expect"))
+    return Step(action=action, ticks=ticks, expect=expect)
+
+
+def _parse_expect(where: str, raw: Any) -> dict[str, Any]:
+    if raw is None:
+        return {}
+    if not isinstance(raw, dict):
+        _fail(f"{where}: expect must be an object or null")
+    unknown = sorted(set(raw) - set(_EXPECT_KEYS))
+    if unknown:
+        _fail(f"{where}: unknown expect keys {unknown}")
+    out: dict[str, Any] = {}
+    for key in ("allies", "wave", "kills"):
+        if key in raw:
+            if not _is_int(raw[key]):
+                _fail(f"{where}: expect.{key} must be an integer, got {raw[key]!r}")
+            out[key] = raw[key]
+    if "group_counts" in raw:
+        counts = raw["group_counts"]
+        if not isinstance(counts, list) or not all(_is_int(item) for item in counts):
+            _fail(f"{where}: expect.group_counts must be a list of integers, got {counts!r}")
+        out["group_counts"] = list(counts)
+    if "phase" in raw:
+        if raw["phase"] not in ("running", "defeat"):
+            _fail(f"{where}: expect.phase must be 'running' or 'defeat', got {raw['phase']!r}")
+        out["phase"] = raw["phase"]
+    if "events" in raw:
+        events = raw["events"]
+        if not isinstance(events, dict) or not all(
+            isinstance(key, str) and _is_int(value) for key, value in events.items()
+        ):
+            _fail(f"{where}: expect.events must map event types to exact counts, got {events!r}")
+        out["events"] = dict(events)
+    return out
+
+
+class InvariantTracker:
+    """Run-scoped battle invariants (docs/contracts/battle.md), checked after every step.
+
+    State checks (canonical schema 3 from ``get_state``):
+    - every soldier hp is within its team max (allies <= ALLY_HP, enemies <= ENEMY_HP)
+      and at least 1 (dead soldiers are removed in the same tick, step 10);
+    - counts are never negative (kills/ally_losses counters) and allies <= ARMY_CAP,
+      each group <= GROUP_CAP;
+    - all soldier ids are unique across allies and groups;
+    - state ``kills`` equals the number of enemy ``kill`` events seen since reset;
+    - ``phase == "defeat"`` iff there are no allies.
+    Event checks (cumulative over the whole run):
+    - each ``kill`` event id appears exactly once;
+    - ``gate`` events never repeat the same (strip, team, group).
+    """
+
+    def __init__(self) -> None:
+        self._kill_ids: set[int] = set()
+        self._gate_keys: set[tuple[int, int, int]] = set()
+        self._enemy_kills = 0
+
+    def check(self, state: dict[str, Any], events: list[dict[str, Any]]) -> list[str]:
+        violations: list[str] = []
+        allies = state["allies"]
+        groups = state["groups"]
+        # Accumulate this step's events first: the state already reflects kills and
+        # gate results applied in the same tick (contract tick order steps 5 and 10).
+        for event in events:
+            event_type = event.get("type")
+            if event_type == "kill":
+                kill_id = event["id"]
+                if kill_id in self._kill_ids:
+                    violations.append(f"duplicate kill id {kill_id}")
+                else:
+                    self._kill_ids.add(kill_id)
+                if event.get("team") == TEAM_ENEMY:
+                    self._enemy_kills += 1
+            elif event_type == "gate":
+                key = (event["strip"], event["team"], event["group"])
+                if key in self._gate_keys:
+                    violations.append(f"repeated gate {key} (strip, team, group)")
+                else:
+                    self._gate_keys.add(key)
+        seen_ids: set[int] = set()
+        if len(allies) > ARMY_CAP:
+            violations.append(f"ally count {len(allies)} > ARMY_CAP {ARMY_CAP}")
+        for row in allies:
+            self._check_soldier(row, ALLY_HP_MAX, seen_ids, violations, "ally")
+        for group in groups:
+            soldiers = group["soldiers"]
+            if len(soldiers) > GROUP_CAP:
+                violations.append(f"group {group['id']} count {len(soldiers)} > GROUP_CAP {GROUP_CAP}")
+            for row in soldiers:
+                self._check_soldier(row, ENEMY_HP_MAX, seen_ids, violations, f"group {group['id']}")
+        kills = state["kills"]
+        ally_losses = state["ally_losses"]
+        if kills < 0 or ally_losses < 0:
+            violations.append(f"negative count: kills={kills}, ally_losses={ally_losses}")
+        if kills != self._enemy_kills:
+            violations.append(f"state kills={kills} != enemy kill events seen={self._enemy_kills}")
+        defeat = state["phase"] == "defeat"
+        if defeat != (len(allies) == 0):
+            violations.append(f"phase={state['phase']!r} but ally count={len(allies)} (defeat iff allies are 0)")
+        return violations
+
+    @staticmethod
+    def _check_soldier(row: list[Any], hp_max: int, seen_ids: set[int],
+                       violations: list[str], where: str) -> None:
+        soldier_id, hp = row[0], row[3]
+        if not 1 <= hp <= hp_max:
+            violations.append(f"{where} soldier {soldier_id} hp {hp} out of bounds 1..{hp_max}")
+        if soldier_id in seen_ids:
+            violations.append(f"duplicate soldier id {soldier_id} ({where})")
+        else:
+            seen_ids.add(soldier_id)
+
+
+def evaluate_expect(expect: dict[str, Any], state: dict[str, Any],
+                    events: list[dict[str, Any]]) -> list[str]:
+    """Check one step's expect block against the canonical state and this step's events."""
+    failures: list[str] = []
+    actual_counts: dict[str, int] = {}
+    for event in events:
+        event_type = event.get("type")
+        if isinstance(event_type, str):
+            actual_counts[event_type] = actual_counts.get(event_type, 0) + 1
+    if "allies" in expect:
+        actual = len(state["allies"])
+        if actual != expect["allies"]:
+            failures.append(f"allies {actual} != expected {expect['allies']}")
+    if "group_counts" in expect:
+        actual = [len(group["soldiers"]) for group in state["groups"]]
+        if actual != expect["group_counts"]:
+            failures.append(f"group_counts {actual} != expected {expect['group_counts']}")
+    for key in ("phase", "wave", "kills"):
+        if key in expect:
+            actual = state[key]
+            if actual != expect[key]:
+                failures.append(f"{key} {actual!r} != expected {expect[key]!r}")
+    for event_type, expected in expect.get("events", {}).items():
+        actual = actual_counts.get(event_type, 0)
+        if actual != expected:
+            failures.append(f"event {event_type} count {actual} != expected {expected}")
+    return failures
+
+
+def _launch_config(run_dir: Path, out_dir: Path) -> LaunchConfig:
+    return LaunchConfig(run_dir=run_dir, scene=BATTLE_SCENE, headless=True)
+
+
+@dataclass
+class ScenarioRun:
+    failures: list[str]
+    hashes: list[str]
+    trace: list[dict[str, Any]]
+
+    @property
+    def final_hash(self) -> str | None:
+        return self.hashes[-1] if self.hashes else None
+
+
+def _wire(action: Action | None) -> dict[str, Any] | None:
+    return None if action is None else action.to_wire()
+
+
+def run_scenario(scenario: Scenario, session: GodotSession) -> ScenarioRun:
+    """Reset with seed+fixture, run every step, check expects and invariants."""
+    failures: list[str] = []
+    trace: list[dict[str, Any]] = []
+    hashes: list[str] = []
+    tracker = InvariantTracker()
+    session.reset(scenario.seed, scenario.fixture)
+    state, state_hash = session.get_state()
+    violations = tracker.check(state, [])
+    trace.append({"kind": "reset", "seed": scenario.seed, "fixture": scenario.fixture,
+                  "state": state, "state_hash": state_hash,
+                  "violations": violations})
+    hashes.append(state_hash)
+    if not scenario.steps:
+        # Reset-determinism scenario: a second reset with the same seed/fixture
+        # must produce the identical state hash.
+        session.reset(scenario.seed, scenario.fixture)
+        state2, hash2 = session.get_state()
+        fresh = InvariantTracker()
+        violations2 = fresh.check(state2, [])
+        trace.append({"kind": "reset-again", "state": state2, "state_hash": hash2,
+                      "violations": violations2})
+        hashes.append(hash2)
+        if hash2 != state_hash:
+            failures.append(f"reset determinism: hashes {state_hash[:12]} and {hash2[:12]} differ")
+        failures.extend(f"reset-again invariant: {v}" for v in violations2)
+        return ScenarioRun(failures=failures, hashes=hashes, trace=trace)
+    for index, step in enumerate(scenario.steps):
+        result = session.step(step.action, step.ticks)
+        state, step_hash = session.get_state()
+        step_failures = evaluate_expect(step.expect, state, result.events)
+        violations = tracker.check(state, result.events)
+        trace.append({"kind": "step", "step": index, "action": _wire(step.action),
+                      "ticks": step.ticks, "expect": step.expect, "events": result.events,
+                      "state": state, "state_hash": step_hash,
+                      "expect_failures": step_failures, "violations": violations})
+        hashes.append(step_hash)
+        failures.extend(f"step {index} expect: {f}" for f in step_failures)
+        failures.extend(f"step {index} invariant: {v}" for v in violations)
+    return ScenarioRun(failures=failures, hashes=hashes, trace=trace)
+
+
+def _write_trace(path: Path, trace: list[dict[str, Any]]) -> None:
+    with path.open("w", encoding="utf-8") as handle:
+        for entry in trace:
+            handle.write(json.dumps(entry, separators=(",", ":")) + "\n")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="python -m harness.battle_scenario",
+        description="Run deterministic battle scenarios with invariant checks "
+                    "(docs/contracts/battle.md).",
+    )
+    parser.add_argument("files", nargs="+", type=Path, help="scenario files (schema battle-1)")
+    parser.add_argument("--repeat", type=int, default=1,
+                        help="run each scenario N times in fresh sessions; the state-hash "
+                             "sequences must be identical (default 1)")
+    parser.add_argument("--out", type=Path, default=Path("artifacts/battle-scenarios"),
+                        help="output directory for traces and run dirs (default artifacts/battle-scenarios)")
+    args = parser.parse_args(argv)
+    if args.repeat < 1:
+        parser.error("--repeat must be >= 1")
+    scenarios: list[Scenario] = []
+    seen_names: dict[str, Path] = {}
+    for path in args.files:
+        try:
+            scenario = load_scenario(path)
+        except ScenarioError as exc:
+            print(f"FAIL {path}: {exc}")
+            return 2
+        if scenario.name in seen_names:
+            print(f"FAIL {path}: duplicate scenario name {scenario.name!r} "
+                  f"(first seen in {seen_names[scenario.name]})")
+            return 2
+        seen_names[scenario.name] = Path(path)
+        scenarios.append(scenario)
+    out_dir = Path(args.out)
+    out_dir.mkdir(parents=True, exist_ok=True)
+    hash_sequences: dict[str, list[list[str]]] = {scenario.name: [] for scenario in scenarios}
+    any_failure = False
+    for repeat in range(1, args.repeat + 1):
+        run_dir = out_dir / "runs" / f"repeat-{repeat}"
+        try:
+            with launch(_launch_config(run_dir, out_dir)) as session:
+                for scenario in scenarios:
+                    suffix = "" if repeat == 1 else f".r{repeat}"
+                    _write_trace(out_dir / f"{scenario.name}{suffix}.trace.jsonl", [])
+                    run = run_scenario(scenario, session)
+                    _write_trace(out_dir / f"{scenario.name}{suffix}.trace.jsonl", run.trace)
+                    hash_sequences[scenario.name].append(run.hashes)
+                    if run.failures:
+                        print(f"FAIL {scenario.name}: {run.failures[0]}")
+                        any_failure = True
+                    else:
+                        final = run.final_hash or ""
+                        print(f"PASS {scenario.name} (repeat {repeat}/{args.repeat}, "
+                              f"final hash {final[:12]})")
+        except ProtocolError as exc:
+            print(f"FAIL infrastructure: {exc}")
+            return 3
+    if args.repeat > 1:
+        for name, sequences in hash_sequences.items():
+            first = sequences[0]
+            for repeat_index, sequence in enumerate(sequences[1:], start=2):
+                if sequence != first:
+                    print(f"FAIL {name}: determinism: repeat {repeat_index} state-hash "
+                          f"sequence differs from repeat 1")
+                    any_failure = True
+                    break
+    return 1 if any_failure else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

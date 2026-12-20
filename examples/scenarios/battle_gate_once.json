@@ -1,0 +1,86 @@
+{
+  "schema": "battle-1",
+  "name": "battle_gate_once",
+  "description": "One strip [sub 10 | add 5] proves each team crosses it exactly once. The 10-soldier group (x=2000, speed 100) spawns at t=0 and catches the strip at tick 299 (observed; 60000 - 100*(t+1) <= 45000 - 50*(t+1)); x=2000 is in panel 0 [0, 5000), so sub applies: max(0, 10 - 10) = 0, the group is removed and emits group_destroyed (contract 'Gates': removed soldiers emit gate_loss and are not kills; a group reduced to 0 is removed). With the group gone there is no melee. The allies hold right (target_x 1.0, clamped to 9550 for the 3-column formation) and cross at tick 899 (observed) via panel 1: add 5 gives min(300, 5 + 5) = 10. The final step runs 600 more ticks: the strip despawned (z < DESPAWN_Z -6000 at ~tick 1020) and no crossing repeats, so zero gate events (crossing is once per strip for allies via ally_crossed, once per (strip, group) for enemies). The far group at t=5000 keeps wave 0 open.",
+  "seed": 104,
+  "fixture": {
+    "allies": 5,
+    "waves": [
+      {
+        "events": [
+          {
+            "t": 0,
+            "kind": "group",
+            "count": 10,
+            "x": 2000,
+            "speed": 100
+          },
+          {
+            "t": 0,
+            "kind": "strip",
+            "panels": [
+              [
+                "sub",
+                10
+              ],
+              [
+                "add",
+                5
+              ]
+            ]
+          },
+          {
+            "t": 5000,
+            "kind": "group",
+            "count": 1,
+            "x": 5000,
+            "speed": 80
+          }
+        ]
+      }
+    ]
+  },
+  "steps": [
+    {
+      "action": {
+        "kind": "move",
+        "target_x": 1.0
+      },
+      "ticks": 60,
+      "expect": {
+        "allies": 5
+      }
+    },
+    {
+      "action": null,
+      "ticks": 400,
+      "expect": {
+        "group_counts": [],
+        "events": {
+          "gate": 1,
+          "gate_loss": 10,
+          "group_destroyed": 1
+        }
+      }
+    },
+    {
+      "action": null,
+      "ticks": 500,
+      "expect": {
+        "allies": 10,
+        "events": {
+          "gate": 1
+        }
+      }
+    },
+    {
+      "action": null,
+      "ticks": 600,
+      "expect": {
+        "events": {
+          "gate": 0
+        }
+      }
+    }
+  ]
+}

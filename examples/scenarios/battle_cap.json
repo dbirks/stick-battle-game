@@ -1,0 +1,65 @@
+{
+  "schema": "battle-1",
+  "name": "battle_cap",
+  "description": "200 allies (the fixture maximum below ARMY_CAP) stand at squad_x 5000 (the 18-column formation half-width is 17*225 = 3825, so 5000 needs no clamping) and cross a strip [mul 2 | mul 2] at tick 899 (observed; strip z=45000 at tick 0, -50/tick, crossing at strip.z <= 0). squad_x 5000 is panel 1's x0, and the last panel includes TRACK_W, so panel 1 applies: min(ARMY_CAP 300, 200 * 2) = 300 (contract 'Gates': mul is min(cap, c * n); gate results are capped at ARMY_CAP). The far group at t=5000 keeps wave 0 open so no generated wave interferes.",
+  "seed": 106,
+  "fixture": {
+    "allies": 200,
+    "waves": [
+      {
+        "events": [
+          {
+            "t": 0,
+            "kind": "strip",
+            "panels": [
+              [
+                "mul",
+                2
+              ],
+              [
+                "mul",
+                2
+              ]
+            ]
+          },
+          {
+            "t": 5000,
+            "kind": "group",
+            "count": 1,
+            "x": 5000,
+            "speed": 80
+          }
+        ]
+      }
+    ]
+  },
+  "steps": [
+    {
+      "action": null,
+      "ticks": 600,
+      "expect": {
+        "allies": 200
+      }
+    },
+    {
+      "action": null,
+      "ticks": 400,
+      "expect": {
+        "allies": 300,
+        "events": {
+          "gate": 1
+        }
+      }
+    },
+    {
+      "action": null,
+      "ticks": 200,
+      "expect": {
+        "allies": 300,
+        "events": {
+          "gate": 0
+        }
+      }
+    }
+  ]
+}

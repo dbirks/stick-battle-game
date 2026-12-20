@@ -1,0 +1,16 @@
+{
+  "schema": "battle-1",
+  "name": "battle_restart",
+  "description": "Reset-determinism scenario (empty steps): the runner resets the world twice with the same seed and fixture and requires the identical state hash, proving restart is repeatable (contract 'Scene API' restart() + BattleWorld.reset). The fixture has a group at t=0 so a reset leaves a runnable state, but no steps are executed.",
+  "seed": 108,
+  "fixture": {
+    "allies": 5,
+    "waves": [
+      {"events": [
+        {"t": 0, "kind": "group", "count": 5, "x": 5000, "speed": 80},
+        {"t": 0, "kind": "strip", "panels": [["add", 5], ["add", 5]]}
+      ]}
+    ]
+  },
+  "steps": []
+}

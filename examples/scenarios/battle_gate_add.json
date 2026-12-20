@@ -1,0 +1,75 @@
+{
+  "schema": "battle-1",
+  "name": "battle_gate_add",
+  "description": "5 allies hold the squad on the far left (target_x 0.0, clamped to half-width 450 for the 3-column formation) and cross a 2-panel strip [add 12 | mul 2]. squad_x 450 is inside panel 0 [0, 5000), so the add applies: min(ARMY_CAP 300, 5 + 12) = 17 allies (contract 'Gates': add is min(cap, c + n); one crossing per strip via ally_crossed). The far group at t=5000 keeps wave 0 open so no generated wave can interfere before the crossing (tick 899, observed: the strip spawns at tick 0 with z=45000, decreases GATE_SPEED 50/tick and the crossing applies at strip.z <= ALLY_FRONT_Z 0, i.e. 45000/50 - 1 = 899). After the crossing the count stays 17: a second step shows no new gate and the same count.",
+  "seed": 101,
+  "fixture": {
+    "allies": 5,
+    "waves": [
+      {
+        "events": [
+          {
+            "t": 0,
+            "kind": "strip",
+            "panels": [
+              [
+                "add",
+                12
+              ],
+              [
+                "mul",
+                2
+              ]
+            ]
+          },
+          {
+            "t": 5000,
+            "kind": "group",
+            "count": 1,
+            "x": 5000,
+            "speed": 80
+          }
+        ]
+      }
+    ]
+  },
+  "steps": [
+    {
+      "action": {
+        "kind": "move",
+        "target_x": 0.0
+      },
+      "ticks": 60,
+      "expect": {
+        "allies": 5
+      }
+    },
+    {
+      "action": null,
+      "ticks": 600,
+      "expect": {
+        "allies": 5
+      }
+    },
+    {
+      "action": null,
+      "ticks": 400,
+      "expect": {
+        "allies": 17,
+        "events": {
+          "gate": 1
+        }
+      }
+    },
+    {
+      "action": null,
+      "ticks": 300,
+      "expect": {
+        "allies": 17,
+        "events": {
+          "gate": 0
+        }
+      }
+    }
+  ]
+}
