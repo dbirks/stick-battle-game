@@ -1,0 +1,158 @@
+extends Node3D
+## Composes the authoritative BattleWorld, the shared InputController and the view3d parts
+## (docs/contracts/battle.md "Scene API"). The view never writes game state.
+
+const PARTS: Array[String] = ["res://view3d/arena_view.gd", "res://view3d/crowd_view.gd", "res://view3d/gate_view.gd", "res://view3d/hud.gd"]
+## Fixed fixtures selectable by `?scenario=` (web) or `--scenario=` (native) for perf runs (ADR-0011).
+const SCENARIOS: Dictionary = {
+	"heavy": {"allies": 300, "waves": [{"events": [
+		{"t": 0, "kind": "group", "count": 200, "x": 3000, "speed": 150},
+		{"t": 0, "kind": "group", "count": 200, "x": 7000, "speed": 150},
+		{"t": 0, "kind": "strip", "panels": [["add", 5], ["mul", 2]]},
+	]}]},
+}
+
+var world: BattleWorld = BattleWorld.new()
+var input_controller: InputController
+var harness_mode: bool = false:
+	set(value):
+		harness_mode = value
+		if value:
+			_set_screen("playing")
+var seed: int = 1
+
+var _views: Array[Node] = []
+var _hud: Node
+var _screen: String = "start"
+var _frame_events: Array[Dictionary] = []
+var _fixture: Dictionary = {}
+var _perf: bool = false
+var _perf_frames: int = 0
+var _perf_time: float = 0.0
+var _perf_sim_usec: int = 0
+var _perf_ticks: int = 0
+
+
+func _ready() -> void:
+	Engine.physics_ticks_per_second = 60
+	input_controller = get_node("InputController") as InputController
+	input_controller.target_changed.connect(_on_target_changed)
+	var scenario: String = _scenario_name()
+	if SCENARIOS.has(scenario):
+		_fixture = (BattleWorld.parse_fixture(SCENARIOS[scenario]) as Dictionary).get("fixture", {})
+		_perf = true
+	world.reset(seed, _fixture)
+	for path: String in PARTS:
+		if ResourceLoader.exists(path):
+			var node: Node = (load(path) as GDScript).new()
+			add_child(node)
+			node.call("bind", world)
+			_views.append(node)
+			if node.has_signal("start_pressed"):
+				_hud = node
+				node.connect("start_pressed", _on_start)
+				node.connect("retry_pressed", _on_retry)
+	_set_screen("playing" if (_perf or harness_mode) else "start")
+
+
+func _physics_process(_delta: float) -> void:
+	if harness_mode or _screen != "playing":
+		return
+	var started: int = Time.get_ticks_usec()
+	_frame_events.append_array(advance_ticks(1))
+	_perf_sim_usec += Time.get_ticks_usec() - started
+	_perf_ticks += 1
+
+
+func _process(delta: float) -> void:
+	for v: Node in _views:
+		v.call("refresh", _frame_events)
+	_frame_events = []
+	if _screen == "playing" and world.state.phase == "defeat" and not harness_mode:
+		_set_screen("result")
+	if _perf:
+		_perf_frames += 1
+		_perf_time += delta
+		if _perf_time >= 1.0:
+			print("PERF fps=%.1f sim_ms=%.3f allies=%d enemies=%d" % [_perf_frames / _perf_time, _perf_sim_usec / 1000.0 / maxi(_perf_ticks, 1), world.state.allies.size(), world.state.alive_enemy_count()])
+			_perf_frames = 0
+			_perf_time = 0.0
+			_perf_sim_usec = 0
+			_perf_ticks = 0
+
+
+func advance_ticks(n: int) -> Array[Dictionary]:
+	var all_events: Array[Dictionary] = []
+	for _i: int in n:
+		all_events.append_array(world.step())
+	if harness_mode:
+		_frame_events.append_array(all_events)
+	return all_events
+
+
+func restart(new_seed: int = -1) -> void:
+	seed = seed + 1 if new_seed == -1 else new_seed
+	world.reset(seed, _fixture)
+	input_controller.clear()
+	world.set_target_x(-1)
+	_frame_events = []
+	for v: Node in _views:
+		if v.has_method("on_restart"):
+			v.call("on_restart")
+	if harness_mode or _screen != "start":
+		_set_screen("playing")
+
+
+func observation() -> Dictionary:
+	var s: BattleState = world.state
+	var size: Vector2 = get_viewport().get_visible_rect().size if get_viewport() != null else Vector2(540, 960)
+	var cols: int = Formation.cols_for(s.allies.size())
+	var groups: Array = []
+	for g: EnemyGroup in s.groups:
+		groups.append({"id": g.id, "count": g.soldiers.size(), "x": _norm(g.x, BattleRules.TRACK_W), "z": _norm(g.z, BattleRules.SPAWN_Z), "engaged": g.engaged})
+	var strips: Array = []
+	for st: GateStrip in s.strips:
+		var panels: Array = []
+		for p: GatePanel in st.panels:
+			panels.append({"x0": _norm(p.x0, BattleRules.TRACK_W), "x1": _norm(p.x1, BattleRules.TRACK_W), "op": p.op, "n": p.n})
+		strips.append({"id": st.id, "z": _norm(st.z, BattleRules.SPAWN_Z), "panels": panels, "ally_crossed": st.ally_crossed})
+	return {
+		"tick": s.tick, "viewport": [int(size.x), int(size.y)], "phase": s.phase, "wave": s.wave,
+		"kills": s.kills, "ally_losses": s.ally_losses, "over": s.phase == "defeat",
+		"allies": {"count": s.allies.size(), "x": _norm(s.squad_x, BattleRules.TRACK_W), "half_width": _norm((cols - 1) * BattleRules.HALF_SPACING, BattleRules.TRACK_W)},
+		"groups": groups, "strips": strips,
+	}
+
+
+func _norm(v: int, d: int) -> float:
+	return snappedf(float(v) / float(d), 0.0001)
+
+
+func _set_screen(name: String) -> void:
+	_screen = name
+	if _hud != null:
+		_hud.call("show_screen", name)
+
+
+func _on_start() -> void:
+	_set_screen("playing")
+
+
+func _on_retry() -> void:
+	restart()
+	_set_screen("playing")
+
+
+func _on_target_changed(target_x: int) -> void:
+	if _screen == "playing":
+		world.set_target_x(target_x)
+
+
+func _scenario_name() -> String:
+	if OS.has_feature("web"):
+		var q: Variant = JavaScriptBridge.eval("new URLSearchParams(window.location.search).get('scenario') || ''", true)
+		return String(q) if q != null else ""
+	for a: String in OS.get_cmdline_user_args():
+		if a.begins_with("--scenario="):
+			return a.get_slice("=", 1)
+	return ""
