@@ -35,3 +35,22 @@ Mix: Mistral Nano 9 of 14 (64%), Qwen 4 4 of 14 (29%), Muse Glimmer 1 of 14 (7%)
 - The workers' NOTES were the most valuable part of their reports: the sim worker corrected an off-by-one in the brief; the scene worker surfaced the runner flaw; the web worker refused to weaken a preset to pass.
 - Never trust a report alone. Each worker's checks were re-run here; one claim ("real Godot test ran") looked impossible and turned out true because another worker's files had already landed.
 - `--no-skills` kept the small models' prompts to the brief. None of them needed pstack skills.
+
+## 3D battle (goal set 2026-12-20, plan in docs/plan-3d.md)
+
+The orchestrator wrote the contract (docs/contracts/battle.md), the typed state, `BattleWorld`'s tick order, subsystem stubs, the view preview and `battle.tscn` first. Each worker then owned exactly one subsystem or view file plus its test file, with up to 5 running at once.
+
+| Wave | Task | Model | Outcome | Commit |
+|---|---|---|---|---|
+| 3d-w1 | formation, squad movement, march | mistral-5-nano-95b-a7b | done | 69ac1b5 |
+| 3d-w1 | gates: shared arithmetic, once per crossing | mistral-5-nano-95b-a7b | done | 7103dcb |
+| 3d-w1 | melee: front-row pairing, attrition | qwen4-35b-a3b | done; orchestrator fixed pairs drifting off the contact line (red/green test) | 429bfd7 |
+| 3d-w1 | arena, environment, chase camera | mistral-5-nano-95b-a7b | done (reported blocked by another worker's in-progress file) | fb06262 |
+| 3d-w1 | bridge: scene-owned fixture parsing | mistral-5-nano-95b-a7b | done (same false block) | 1c6236f |
+| 3d-w1 | fire: auto-fire, swept hits | mistral-5-nano-95b-a7b | done; 4-5 ms/tick stress figure | 72df04c |
+| 3d-w1 | waves: fixture and generated waves | qwen4-35b-a3b | done; orchestrator randomized the bad panel's side (it was always last) | 5b2f67c |
+| 3d-w1 | crowd: instanced stick figures | mistral-5-nano-95b-a7b | done | 392cef4 |
+
+Orchestrator units in this phase: POC scene rename (e28dc90), foundations (2064928), battle scene (f76fb43), GPU perf harness (955b07e), BattleObservation (harness), and a sim performance pass from 8.9 to 1.6 ms/tick with identical hashes (334b40f).
+
+Lesson: three workers reported `blocked` because the shared `make test-gd` loaded another worker's half-written file. Their own tests passed. Next time, briefs should verify with `--filter` plus import only, and the orchestrator runs the full suite at integration.
