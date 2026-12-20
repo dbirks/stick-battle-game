@@ -3,7 +3,7 @@
 - Status: Proposed (2026-12-19)
 - Date: 2026-12-19
 - Owner: Orchestrator
-- Implementation verification: Local image build and mobile touch smoke pass; CI run and cluster deployment pending.
+- Implementation verification: Image built in CI and verified; cluster deployment requested from the home-k8s agent.
 
 ## Context
 
@@ -30,5 +30,5 @@ The owner wants the game deployed to their home Kubernetes cluster, built by a G
 ## Verification
 
 - [x] Local: `docker build -f deploy/Dockerfile .`; the container serves `/healthz`, `.wasm` comes back as `application/wasm`, and the mobile Chromium touch smoke passes against it (`SBG_WEB_URL=http://127.0.0.1:18080`).
-- [ ] First CI run on main pushes `sha-` and `latest` tags.
+- [x] CI run 50573325431 on 26a6ca8: all steps green, pushed `sha-26a6ca8` and `latest` (digest `sha256:6329c7d0…0477`). Anonymous pull works (package is public). The pulled image passes `/healthz` and the mobile Chromium touch smoke.
 - [ ] home-k8s deployment reachable, and touch smoke passes against its URL.
