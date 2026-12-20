@@ -68,7 +68,8 @@ def test_repeated_gate_event_is_flagged() -> None:
     violations = tracker.check(_state(), [dict(gate)])
     assert any("repeated gate" in v for v in violations), violations
     # A different (strip, team, group) key is a new crossing, not a repeat.
-    other = {"type": "gate", "tick": 900, "strip": 7, "team": 1, "group": 9}
+    other = {"type": "gate", "tick": 900, "strip": 7, "team": 1, "group": 9,
+             "op": "div", "n": 2, "before": 40, "after": 20}
     assert tracker.check(_state(), [other]) == []
 
 
@@ -263,3 +264,15 @@ def test_battle_restart_repeat_two_is_deterministic(tmp_path: Path) -> None:
     assert code == 0
     assert (tmp_path / "battle_restart.trace.jsonl").exists()
     assert (tmp_path / "battle_restart.r2.trace.jsonl").exists()
+
+
+def test_invariant_flags_gate_math_that_breaks_the_contract() -> None:
+    """Orchestrator: a negative or otherwise wrong gate result is flagged from the event alone."""
+    from harness.battle_scenario import InvariantTracker
+
+    checker = InvariantTracker()
+    state = _state(allies=[], phase="defeat")
+    bad = {"type": "gate", "strip": 7, "team": 0, "group": -1, "op": "sub", "n": 10, "before": 5, "after": -5}
+    assert any("contract says 0" in v for v in checker.check(state, [bad]))
+    good = dict(bad, strip=8, after=0)
+    assert not any("contract says" in v for v in InvariantTracker().check(state, [good]))

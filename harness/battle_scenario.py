@@ -36,6 +36,7 @@ from harness.protocol import (
     BATTLE_SCENE,
     GROUP_CAP,
     GATE_OPS,
+    GatePanelObs,
     MAX_STEP_TICKS,
     Action,
     MoveAction,
@@ -48,6 +49,7 @@ SCHEMA = "battle-1"
 # BattleRules constants the invariants need (docs/contracts/battle.md "Rules").
 ALLY_HP_MAX = 30
 ENEMY_HP_MAX = 30
+TEAM_ALLY = 0
 TEAM_ENEMY = 1
 TRACK_W = 10000
 MAX_WAVE_EVENT_T = 36000
@@ -321,6 +323,15 @@ class InvariantTracker:
                     violations.append(f"repeated gate {key} (strip, team, group)")
                 else:
                     self._gate_keys.add(key)
+                # Independent check of the contract's gate math (harness/protocol.py), so a
+                # wrong result shows even when array sizes cannot go negative.
+                cap = ARMY_CAP if event["team"] == TEAM_ALLY else GROUP_CAP
+                panel = GatePanelObs(x0=0.0, x1=1.0, op=event["op"], n=int(event["n"]))
+                expected_after = panel.apply(int(event["before"]), cap)
+                if event["after"] != expected_after:
+                    violations.append(
+                        f"gate {key} {panel.label}: {event['before']} -> {event['after']}, contract says {expected_after}"
+                    )
         seen_ids: set[int] = set()
         if len(allies) > ARMY_CAP:
             violations.append(f"ally count {len(allies)} > ARMY_CAP {ARMY_CAP}")
