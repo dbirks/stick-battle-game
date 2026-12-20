@@ -5,6 +5,7 @@ import os
 import struct
 import time
 import zlib
+from collections.abc import Callable
 from pathlib import Path
 
 import pytest
@@ -15,10 +16,17 @@ from harness.web.serve import serve_dir
 _ROOT = Path(__file__).resolve().parents[2]
 _WEB = _ROOT / "artifacts/web"
 _SHOTS = _WEB / "shots"
-_PLAYER = (79, 195, 247)  # #4FC3F7
-_COIN = (255, 213, 79)  # #FFD54F
+Image = tuple[int, int, int, list[bytearray]]
 
-# SBG_WEB_URL points the smoke at an already-running server (e.g. the deploy image).
+# The view uses these team colors; lighting/fog changes their rendered RGB values.
+_ALLY = (47, 125, 255)  # #2F7DFF
+_ENEMY = (255, 59, 59)  # #FF3B3B
+_START = (195.0, 468.0)
+_RETRY = (195.0, 477.0)
+_DRAG_Y = 700.0
+_START_BOX = (68, 440, 322, 496)
+_RETRY_BOX = (68, 450, 322, 505)
+
 _EXTERNAL_URL = os.environ.get("SBG_WEB_URL")
 
 pytestmark = pytest.mark.skipif(
@@ -33,7 +41,7 @@ def _served() -> contextlib.AbstractContextManager[str]:
     return serve_dir(_WEB)
 
 
-def _png(data: bytes) -> tuple[int, int, int, list[bytearray]]:
+def _png(data: bytes) -> Image:
     """Decode a non-interlaced 8-bit RGB/RGBA PNG using only the stdlib."""
     assert data[:8] == b"\x89PNG\r\n\x1a\n"
     pos = 8
@@ -82,30 +90,6 @@ def _png(data: bytes) -> tuple[int, int, int, list[bytearray]]:
     return width, height, bpp, rows
 
 
-def _color_mean(image: tuple[int, int, int, list[bytearray]], color: tuple[int, int, int], bottom: bool = False) -> tuple[float, float, int]:
-    width, height, bpp, rows = image
-    points: list[tuple[int, int]] = []
-    for y in range(int(height * 0.8) if bottom else 0, height):
-        row = rows[y]
-        for x in range(width):
-            i = x * bpp
-            if tuple(row[i : i + 3]) == color:
-                points.append((x, y))
-    assert points, f"color {color} not found"
-    return (
-        sum(x for x, _ in points) / len(points) * 390 / width,
-        sum(y for _, y in points) / len(points) * 844 / height,
-        len(points),
-    )
-
-
-def _score_signature(image: tuple[int, int, int, list[bytearray]]) -> bytes:
-    width, height, bpp, rows = image
-    end_x = int(width * 0.6)
-    end_y = int(height * 0.1)
-    return b"".join(bytes(rows[y][: end_x * bpp]) for y in range(end_y))
-
-
 def _shot(page: Page, name: str) -> bytes:
     _SHOTS.mkdir(parents=True, exist_ok=True)
     data = page.screenshot(full_page=True, scale="css")
@@ -118,36 +102,84 @@ def _touch(cdp: CDPSession, kind: str, x: float = 0, y: float = 0) -> None:
     cdp.send("Input.dispatchTouchEvent", {"type": kind, "touchPoints": points})
 
 
-def _drag(page: Page, cdp: CDPSession, start_x: float, end_x: float, hold: int = 900) -> None:
-    _touch(cdp, "touchStart", start_x, 700)
-    for step in range(1, 7):
-        _touch(cdp, "touchMove", start_x + (end_x - start_x) * step / 6, 700)
-        page.wait_for_timeout(50)
-    page.wait_for_timeout(hold)
+def _tap(page: Page, cdp: CDPSession, x: float, y: float) -> None:
+    _touch(cdp, "touchStart", x, y)
+    page.wait_for_timeout(150)
     _touch(cdp, "touchEnd")
 
 
-def _mouse_drag(page: Page, start_x: float, end_x: float) -> None:
-    page.mouse.move(start_x, 700)
-    page.mouse.down()
-    for step in range(1, 7):
-        page.mouse.move(start_x + (end_x - start_x) * step / 6, 700)
-        page.wait_for_timeout(50)
-    page.wait_for_timeout(900)
-    page.mouse.up()
+def _ally_centroid(image: Image) -> tuple[float, float, int] | None:
+    """Find soldiers, excluding the ally count bubble above them."""
+    width, height, bpp, rows = image
+    points: list[tuple[int, int]] = []
+    for y in range(int(height * 0.65), int(height * 0.85)):
+        row = rows[y]
+        for x in range(width):
+            i = x * bpp
+            r, g, b = row[i : i + 3]
+            if b > 140 and r < 140 and b - r > 60 and b - g > 35:
+                points.append((x, y))
+    if len(points) < 12:
+        return None
+    return (
+        sum(x for x, _ in points) / len(points) * 390 / width,
+        sum(y for _, y in points) / len(points) * 844 / height,
+        len(points),
+    )
+
+
+def _enemy_count(image: Image) -> int:
+    """Count red/pink soldiers, not the yellow rails or orange gate panels."""
+    width, height, bpp, rows = image
+    count = 0
+    for y in range(height):
+        row = rows[y]
+        for x in range(width):
+            i = x * bpp
+            r, g, b = row[i : i + 3]
+            if r > 120 and r - g >= 25 and r - b >= 5 and b > g + 5 and g < 200:
+                count += 1
+    return count
+
+
+def _region_stats(image: Image, box: tuple[int, int, int, int]) -> tuple[tuple[float, float, float], int]:
+    width, height, bpp, rows = image
+    x0, y0, x1, y1 = box
+    x1, y1 = min(x1, width), min(y1, height)
+    values: list[tuple[int, int, int]] = []
+    for y in range(max(0, y0), y1):
+        row = rows[y]
+        for x in range(max(0, x0), x1):
+            i = x * bpp
+            values.append((row[i], row[i + 1], row[i + 2]))
+    if not values:
+        return (0.0, 0.0, 0.0), 0
+    mean = tuple(sum(value[c] for value in values) / len(values) for c in range(3))
+    bright = sum(1 for value in values if min(value) > 180)
+    return mean, bright
+
+
+def _button_visible(image: Image, box: tuple[int, int, int, int], background: tuple[int, int, int, int] | None = None) -> bool:
+    mean, bright = _region_stats(image, box)
+    if bright < 40 or max(mean) > 110:
+        return False
+    if background is not None:
+        other, _ = _region_stats(image, background)
+        if max(abs(mean[c] - other[c]) for c in range(3)) < 4:
+            return False
+    return True
 
 
 def _boot(page: Page, messages: list[str], url: str) -> None:
-    page.goto(url, wait_until="domcontentloaded", timeout=30000)
-    page.locator("canvas").wait_for(state="visible", timeout=30000)
-    deadline = time.monotonic() + 30
+    first_message = len(messages)
+    page.goto(url, wait_until="domcontentloaded", timeout=60000)
+    page.locator("canvas").wait_for(state="visible", timeout=60000)
+    deadline = time.monotonic() + 60
     while time.monotonic() < deadline:
-        if any("Godot Engine v4.7.2" in line for line in messages):
-            break
+        if any("Godot Engine v4.7.2" in line for line in messages[first_message:]):
+            return
         page.wait_for_timeout(100)
-    else:
-        pytest.fail(f"Godot engine console line not seen: {messages}")
-    page.wait_for_timeout(1000)
+    pytest.fail(f"Godot engine console line not seen: {messages[first_message:]}")
 
 
 def _context(browser: Browser) -> BrowserContext:
@@ -157,41 +189,6 @@ def _context(browser: Browser) -> BrowserContext:
         is_mobile=True,
         has_touch=True,
     )
-
-
-def _wait_coin(page: Page) -> tuple[tuple[int, int, int, list[bytearray]], float]:
-    # Real-time browser play: screenshots slow down under host load, so accept a coin anywhere above the
-    # ground (it falls straight down, so its x is already its landing x) instead of only an early one.
-    deadline = time.monotonic() + 20
-    while time.monotonic() < deadline:
-        data = page.screenshot(full_page=True, scale="css")
-        image = _png(data)
-        try:
-            coin = _color_mean(image, _COIN)
-        except AssertionError:
-            coin = (0.0, 844.0, 0)
-        if coin[2] and coin[1] < 844 * 0.75:
-            return image, coin[0]
-        page.wait_for_timeout(100)
-    pytest.fail("no early falling coin became visible")
-
-
-def _catch_coin(page: Page, cdp: CDPSession, boot_score: bytes, right_data: bytes) -> None:
-    if _score_signature(_png(right_data)) != boot_score:
-        # A coin was already caught during the drags: the score label changed in drag-left/right.png.
-        # No separate catch.png, so no screenshot claims to show a moment it does not.
-        (_SHOTS / "catch.png").unlink(missing_ok=True)
-        return
-    for _ in range(8):
-        image, coin_x = _wait_coin(page)
-        player_x = _color_mean(image, _PLAYER, bottom=True)[0]
-        _drag(page, cdp, player_x, coin_x, hold=1900)
-        page.wait_for_timeout(200)
-        data = page.screenshot(full_page=True, scale="css")
-        if _score_signature(_png(data)) != boot_score:
-            (_SHOTS / "catch.png").write_bytes(data)
-            return
-    pytest.fail("real touch tracking did not change the visible score after a coin landing")
 
 
 def _listen(page: Page, messages: list[str], errors: list[str]) -> None:
@@ -210,6 +207,53 @@ def _assert_clean(messages: list[str], errors: list[str]) -> None:
     assert not [line for line in messages if line.startswith("error:")], messages
 
 
+def _poll_image(page: Page, name: str, predicate: Callable[[Image], bool], timeout: float, failure: str) -> Image:
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        image = _png(_shot(page, name))
+        if predicate(image):
+            return image
+        page.wait_for_timeout(150)
+    pytest.fail(failure)
+
+
+def _drag(
+    page: Page,
+    cdp: CDPSession | None,
+    start_x: float,
+    end_x: float,
+    name: str,
+    accept: Callable[[float], bool],
+) -> float:
+    """Hold a drag while polling the rendered army position."""
+    if cdp is None:
+        page.mouse.move(start_x, _DRAG_Y)
+        page.mouse.down()
+    else:
+        _touch(cdp, "touchStart", start_x, _DRAG_Y)
+    try:
+        for step in range(1, 7):
+            x = start_x + (end_x - start_x) * step / 6
+            if cdp is None:
+                page.mouse.move(x, _DRAG_Y)
+            else:
+                _touch(cdp, "touchMove", x, _DRAG_Y)
+            page.wait_for_timeout(50)
+        deadline = time.monotonic() + 25
+        while time.monotonic() < deadline:
+            image = _png(_shot(page, name))
+            centroid = _ally_centroid(image)
+            if centroid is not None and accept(centroid[0]):
+                return centroid[0]
+            page.wait_for_timeout(150)
+        pytest.fail(f"army did not reach the requested drag position in {name}")
+    finally:
+        if cdp is None:
+            page.mouse.up()
+        else:
+            _touch(cdp, "touchEnd")
+
+
 def test_chromium_web_smoke() -> None:
     with _served() as url, sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=True)
@@ -221,31 +265,67 @@ def test_chromium_web_smoke() -> None:
         cdp = context.new_cdp_session(page)
         try:
             _boot(page, messages, url)
-            boot_data = _shot(page, "boot.png")
-            boot_image = _png(boot_data)
-            boot_x = _color_mean(boot_image, _PLAYER, bottom=True)[0]
-            boot_score = _score_signature(boot_image)
+            _poll_image(
+                page,
+                "boot.png",
+                lambda image: _button_visible(image, _START_BOX, (80, 410, 310, 435)),
+                15,
+                "start screen/button did not render",
+            )
+            _tap(page, cdp, *_START)
+            playing = _poll_image(
+                page,
+                "playing.png",
+                lambda image: _ally_centroid(image) is not None,
+                10,
+                "Start touch did not reveal blue allies in the lower half",
+            )
+            start_centroid = _ally_centroid(playing)
+            assert start_centroid is not None
+            start_x = start_centroid[0]
 
-            _drag(page, cdp, 195, 60)
-            left_data = _shot(page, "drag-left.png")
-            left_x = _color_mean(_png(left_data), _PLAYER, bottom=True)[0]
-            _drag(page, cdp, 60, 374)
-            right_data = _shot(page, "drag-right.png")
-            right_x = _color_mean(_png(right_data), _PLAYER, bottom=True)[0]
-            assert left_x < boot_x - 20, (boot_x, left_x)
+            left_x = _drag(page, cdp, start_x, 60, "drag-left.png", lambda x: x < start_x - 25)
+            right_x = _drag(
+                page,
+                cdp,
+                60,
+                374,
+                "drag-right.png",
+                lambda x: x > left_x + 25 and x > start_x + 20,
+            )
+            assert left_x < start_x - 20, (start_x, left_x)
             assert right_x > left_x + 20, (left_x, right_x)
-            assert right_x > boot_x + 20, (boot_x, right_x)
+            assert right_x > start_x + 20, (start_x, right_x)
+            (_WEB / "centroids.txt").write_text(
+                f"start={start_x:.2f} left={left_x:.2f} right={right_x:.2f}\n", encoding="utf-8"
+            )
 
-            _catch_coin(page, cdp, boot_score, right_data)
-            _touch(cdp, "touchStart", 344, 30)
-            page.wait_for_timeout(80)
-            _touch(cdp, "touchEnd")
-            page.wait_for_timeout(500)
-            restart_data = _shot(page, "restart.png")
-            restart_image = _png(restart_data)
-            assert page.locator("canvas").is_visible()
-            assert abs(_color_mean(restart_image, _PLAYER, bottom=True)[0] - boot_x) < 20
-            assert _score_signature(restart_image) == boot_score
+            _poll_image(
+                page,
+                "enemies.png",
+                lambda image: _enemy_count(image) >= 20,
+                60,
+                "no red enemy group became visible within 60 s",
+            )
+
+            # battle.gd exposes a deterministic one-ally defeat fixture in web builds.
+            _boot(page, messages, url + "?scenario=defeat")
+            _poll_image(
+                page,
+                "defeat.png",
+                lambda image: _button_visible(image, _RETRY_BOX),
+                90,
+                "defeat scenario did not show the Retry screen within 90 s",
+            )
+            _tap(page, cdp, *_RETRY)
+            _poll_image(
+                page,
+                "restart.png",
+                lambda image: _ally_centroid(image) is not None
+                and not _button_visible(image, _RETRY_BOX),
+                10,
+                "Retry touch did not return to a playable battle",
+            )
             _assert_clean(messages, errors)
         finally:
             (_WEB / "console.txt").write_text("\n".join(messages + errors) + "\n", encoding="utf-8")
@@ -267,11 +347,26 @@ def test_webkit_web_smoke() -> None:
         _listen(page, messages, errors)
         try:
             _boot(page, messages, url)
-            boot = _png(_shot(page, "webkit-boot.png"))
-            boot_x = _color_mean(boot, _PLAYER, bottom=True)[0]
-            _mouse_drag(page, boot_x, 60)
-            dragged = _png(_shot(page, "webkit-drag.png"))
-            assert _color_mean(dragged, _PLAYER, bottom=True)[0] < boot_x - 20
+            _poll_image(
+                page,
+                "webkit-boot.png",
+                lambda image: _button_visible(image, _START_BOX, (80, 410, 310, 435)),
+                15,
+                "WebKit start screen/button did not render",
+            )
+            page.touchscreen.tap(*_START)
+            playing = _poll_image(
+                page,
+                "webkit-playing.png",
+                lambda image: _ally_centroid(image) is not None,
+                10,
+                "WebKit Start touch did not reveal allies",
+            )
+            start_centroid = _ally_centroid(playing)
+            assert start_centroid is not None
+            start_x = start_centroid[0]
+            left_x = _drag(page, None, start_x, 60, "webkit-drag.png", lambda x: x < start_x - 20)
+            assert left_x < start_x - 20, (start_x, left_x)
             _assert_clean(messages, errors)
         finally:
             (_WEB / "webkit-console.txt").write_text("\n".join(messages + errors) + "\n", encoding="utf-8")
