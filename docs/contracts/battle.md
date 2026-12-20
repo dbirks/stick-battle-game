@@ -51,6 +51,7 @@ Enemy kinds (ADR-0016), arrays indexed by kind `GRUNT 0, BRUTE 1, GIANT 2, BOSS 
 | `KIND_SIZE` | 1 | 2 | 3 | 4 | formation spacing multiplier and view scale |
 | `KIND_RADIUS` | 0 | 300 | 600 | 900 | extra bullet hit radius |
 | `KIND_SPEED` | - | 110 | 90 | 80 | speed of generated big groups |
+| `KIND_GROUP_CAP` | 200 | 48 | 12 | 4 | most soldiers in one group of this kind (fixtures and gate growth), so the group fits on the track |
 
 Weapons (ADR-0016), indexed `RIFLE 0, RAPID 1, SPREAD 2, HEAVY 3`:
 
@@ -124,7 +125,7 @@ For `n` soldiers:
 
 ## Gates (per soldier, ADR-0014)
 
-- A strip spans the track. With `k` panels (2 or 3), panel `j` covers `x0 = j * TRACK_W / k` to `x1 = (j + 1) * TRACK_W / k`. A soldier is under the panel whose `[x0, x1)` holds its x; the last panel includes `TRACK_W`.
+- A strip spans the track. With `k` panels (2 or 3), panel `j` covers `x0 = j * TRACK_W / k` to `x1 = (j + 1) * TRACK_W / k`. A soldier is under the panel whose `[x0, x1)` holds its x; `x < 0` counts as the first panel and `x >= TRACK_W` as the last.
 - Each tick, strips move `z -= GATE_SPEED`. Then, for each strip in id order, crossings resolve for the allies, then for each group in id order.
 - **Who crosses (once per strip and soldier).** An ally `i` crosses strip `S` when `S.z <= z[i]` and `gate[i] < S.id`. An enemy `i` crosses when `z[i] <= S.z` and `gate[i] > S.id`. Crossing sets `gate[i] = S.id`. Strips never pass each other, so allies meet strips in increasing id order and (faster) enemies in decreasing id order: one integer per soldier is enough.
 - **Strip spawn:** every existing enemy with `z <= S.z` (already past the new strip) gets `gate = min(gate, S.id)`, so it never crosses `S`. Waves calls `Gates.on_strip_spawned(state, strip)` right after adding the strip.
@@ -133,7 +134,7 @@ For `n` soldiers:
   - `add n`: if `seen == 0`, `min(n, room)` newcomers join (once per strip and team).
   - `sub n`: crosser `j` is removed when `seen + j < n`.
   - `div k`: crosser `j` is removed when `(seen + j) % k != 0` (the first of every `k` stays).
-- **Caps.** Allies: `cap = ARMY_CAP`. A group: `cap = min(GROUP_CAP, before + max(0, MAX_ALIVE_ENEMIES - living enemies))`. `room = max(0, cap - before)`, where `before` is the army's live size just before this panel applies. An army's panels apply in index order.
+- **Caps.** Allies: `cap = ARMY_CAP`. A group: `cap = min(KIND_GROUP_CAP[group.kind], before + max(0, MAX_ALIVE_ENEMIES - living enemies))` (`KIND_GROUP_CAP[GRUNT]` = `GROUP_CAP`). `room = max(0, cap - before)`, where `before` is the army's live size just before this panel applies. An army's panels apply in index order.
 - **New soldiers** (clones, newcomers) get new ids and are appended (the next slots). They start at their crosser's position (newcomers at the first crosser's), with full HP for their kind (the group's kind; allies `ALLY_HP`), `cd = 0`, `foe = -1` and `gate = S.id`. So they count as having crossed `S` and every strip the army met before it, and a strip still sweeping the back rows never multiplies them again.
 - **Removed soldiers** each emit `gate_loss` `{id, team}`, are not counted as kills or `ally_losses`, and free their melee partners (`foe = -1`). Removal keeps order (compact).
 - **Event:** one `gate` per panel and army that had crossers this tick: `{strip, team, group (-1 for allies), panel, op, n, seen, crossers: [ids], added, removed: [ids], before, after, cap}`, with `after = before + added - removed.size()`. Clones and newcomers are not in `crossers`.
@@ -142,7 +143,7 @@ For `n` soldiers:
 
 ## Pickups (`Pickups`, `pickups.gd`, ADR-0016)
 
-- Each tick (step 5b), every pickup moves `z -= GATE_SPEED`. A pickup resolves on the first tick its `z <= ALLY_FRONT_Z`: if any ally of the front row (`slot < cols(allies)`) has `x` in `[x0, x1)`, the army takes it: `weapon = pickup.weapon`, `weapon_ticks = WEAPON_TICKS`, and it emits `pickup` `{id, weapon, taken: true}`. Otherwise it emits `{id, weapon, taken: false}`. Either way the pickup is removed. A new pickup replaces the current weapon and restarts the timer.
+- Each tick (step 5b), every pickup moves `z -= GATE_SPEED`. A pickup resolves on the first tick its `z <= ALLY_FRONT_Z`: if any ally of the front row (index `< cols(allies.size())` in the current army, so a removal earlier in the same tick is accounted for; independent review 2026-12-20) has `x` in `[x0, x1)`, the army takes it: `weapon = pickup.weapon`, `weapon_ticks = WEAPON_TICKS`, and it emits `pickup` `{id, weapon, taken: true}`. Otherwise it emits `{id, weapon, taken: false}`. Either way the pickup is removed. A new pickup replaces the current weapon and restarts the timer.
 ## Melee
 
 For each engaged group, in id order:
@@ -186,7 +187,7 @@ For each engaged group, in id order:
   - `{"t", "kind": "group", "count", "x", "speed", "enemy": "grunt" | "brute" | "giant" | "boss"}` (`enemy` defaults to grunt). The group gets that `kind`; its soldiers get `KIND_HP[kind]`; formation offsets use `KIND_SIZE`. Emits `group_spawn` `{id, count, x}`.
   - `{"t", "kind": "strip", "panels": [[op, n], ...]}`. Emits `strip_spawn` `{id}`.
   - `{"t", "kind": "pickup", "x", "weapon": "rapid" | "spread" | "heavy"}`: spawns a `Pickup` at `STRIP_SPAWN_Z` centred on `x`. Emits `pickup_spawn` `{id, weapon}` (weapon as its index).
-- Emission (ADR-0013): each tick, pending events with `t <= wave_tick` are emitted in pending order. A due group that would take the living enemies above `MAX_ALIVE_ENEMIES` stays pending, and every later group waits behind it. A due strip waits while the newest live strip has `z > STRIP_SPAWN_Z - STRIP_MIN_GAP`, and later strips wait behind it. Pickups never wait. A wave cannot clear while any event is pending.
+- At wave start, pending events are stable-sorted by `t` (equal `t` keep their listed order). Emission (ADR-0013): each tick, pending events with `t <= wave_tick` are emitted in pending order. A due group that would take the living enemies above `MAX_ALIVE_ENEMIES` stays pending, and every later group waits behind it. A due strip waits while the newest live strip has `z > STRIP_SPAWN_Z - STRIP_MIN_GAP`, and later strips wait behind it. Pickups never wait. A wave cannot clear while any event is pending.
 - Fixture waves run first; then waves are generated from the RNG.
 - Generated wave `w` (0-based). Draw every value with `rng.next() % range`, in exactly this order:
   1. `budget = 8 + 6 * w + 3 * w * w + rng % 4` grunts in `max(1 + rng % min(3, 1 + w / 2), ceil(budget / GROUP_CAP))` grunt groups of near-equal size (the first `budget % count` groups get one extra). Each grunt group draws `x = 1500 + rng % 7001`, `speed = 110 + rng % 41`, `t = lead + group_index * (60 + rng % 61)`, with `lead = GROUP_LEAD` in waves 0 and 1, else 0.

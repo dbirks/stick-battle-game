@@ -51,7 +51,15 @@ func test_badges_match_state_and_have_no_dark_plates() -> void:
 	if ally != null:
 		assert_eq(ally.text, str(world.state.allies.size()), "badge text equals army size")
 		assert_eq(ally.modulate, GateView.ALLY_COLOR, "ally badge is team coloured")
-		assert_true(ally.get_node_or_null("BadgeGlyph") != null, "ally badge has a stick glyph")
+		assert_true(ally.no_depth_test, "ally badge draws over strip panels")
+		assert_true(ally.outline_size > 0 and ally.outline_modulate == GateView.BADGE_OUTLINE_COLOR,
+				"ally badge has a dark outline for contrast over blue soldiers")
+		var ally_glyph: Label3D = ally.get_node_or_null("BadgeGlyph") as Label3D
+		assert_true(ally_glyph != null, "ally badge has a stick glyph")
+		if ally_glyph != null:
+			assert_true(ally_glyph.no_depth_test, "ally glyph draws over strip panels")
+			assert_true(ally_glyph.outline_size > 0 and ally_glyph.outline_modulate == GateView.BADGE_OUTLINE_COLOR,
+					"ally glyph has a dark outline")
 		assert_true(ally.position.z > 1.0, "ally badge is just behind the rear centre")
 	var group: EnemyGroup = world.state.groups[0]
 	var enemy: Label3D = view.get_node_or_null("GroupBadge_%d" % group.id) as Label3D
@@ -59,7 +67,11 @@ func test_badges_match_state_and_have_no_dark_plates() -> void:
 	if enemy != null:
 		assert_eq(enemy.text, str(group.soldiers.size()), "enemy badge equals group size")
 		assert_eq(enemy.modulate, GateView.ENEMY_COLOR, "enemy badge is team coloured")
-		assert_true(enemy.get_node_or_null("BadgeGlyph") != null, "enemy badge has a stick glyph")
+		assert_true(enemy.no_depth_test, "enemy badge draws over strip panels")
+		var enemy_glyph: Label3D = enemy.get_node_or_null("BadgeGlyph") as Label3D
+		assert_true(enemy_glyph != null, "enemy badge has a stick glyph")
+		if enemy_glyph != null:
+			assert_true(enemy_glyph.no_depth_test, "enemy glyph draws over strip panels")
 		assert_true(absf(enemy.position.z + 26.9) < 0.0001, "enemy badge is above the rear row")
 	assert_true(view.find_child("BubbleBacking", true, false) == null, "old dark bubble backing is gone")
 	assert_true(view.find_child("BadgeBacking", true, false) == null, "no badge backing plate is created")
@@ -81,8 +93,14 @@ func test_enemy_badges_only_show_near_groups() -> void:
 	far.z = 40000
 	far.soldiers.z[0] = 40000
 	view.refresh([])
-	assert_true(view.get_node_or_null("GroupBadge_%d" % far.id) != null,
-			"group at z=40000 gets a badge")
+	var far_badge: Label3D = view.get_node_or_null("GroupBadge_%d" % far.id) as Label3D
+	assert_true(far_badge != null, "group at z=40000 gets a badge")
+	if far_badge != null:
+		assert_eq(far_badge.text, "1", "one-soldier group keeps its count badge")
+		assert_true(far_badge.no_depth_test, "one-soldier enemy badge draws over strip panels")
+		var far_glyph: Label3D = far_badge.get_node_or_null("BadgeGlyph") as Label3D
+		assert_true(far_glyph != null and far_glyph.no_depth_test,
+				"one-soldier enemy glyph also draws over strip panels")
 	view.free()
 
 
@@ -288,6 +306,10 @@ func test_pickups_move_show_weapon_and_leave_with_state() -> void:
 				"pickup shows the weapon icon")
 		assert_true(weapon_name != null and weapon_name.text == "rapid",
 				"pickup shows the weapon name")
+		assert_true(icon != null and icon.fixed_size and icon.no_depth_test,
+				"pickup icon stays fixed-size and draws over strip panels")
+		assert_true(weapon_name != null and weapon_name.fixed_size and weapon_name.no_depth_test,
+				"pickup name stays fixed-size and draws over strip panels")
 		pickup.z = 11000
 		view.refresh([])
 		assert_eq(node.position.z, -11.0, "pickup moves with state z")
@@ -407,8 +429,11 @@ func test_pickup_pad_uses_full_lane_width_and_large_overlay_labels() -> void:
 				"weapon icon is large")
 		assert_true(weapon_name != null and weapon_name.font_size >= GateView.PICKUP_NAME_FONT_SIZE,
 				"weapon name is large")
-		assert_true(icon != null and icon.no_depth_test and icon.render_priority > 40,
-				"pickup labels draw over strip panels")
+		assert_true(icon != null and icon.no_depth_test and icon.fixed_size and icon.render_priority > 40,
+				"pickup icon is fixed-size and draws over strip panels")
+		assert_true(weapon_name != null and weapon_name.no_depth_test and weapon_name.fixed_size
+				and weapon_name.render_priority > 40, "pickup name is fixed-size and draws over strip panels")
+		assert_true(icon != null and icon.offset.y > 0.0, "pickup icon is offset above its name")
 	view.free()
 
 

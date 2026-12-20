@@ -86,7 +86,8 @@ def test_gate_events_may_repeat_for_disjoint_crossers() -> None:
     assert tracker.check(_state(), [first]) == []
     # Multiple ticks/panels for one army are normal with per-soldier gates.
     second = _gate(tick=11, panel=1, crossers=[3, 4], before=4, after=6)
-    assert tracker.check(_state(), [second]) == []
+    state = _state(allies=[_ally(1), _ally(2), _ally(3), _ally(4)])
+    assert tracker.check(state, [second]) == []
 
 
 def test_negative_count_is_flagged() -> None:
@@ -167,12 +168,16 @@ def test_mul_gate_re_derives_added_with_cap_room() -> None:
 
 
 def test_add_gate_first_crossing_and_later_crossing() -> None:
+    # First crossing (seen 0): add 12 applies once; the later crossing (seen 2, the
+    # running crosser total) adds nothing.
+    state = _state(allies=[_ally(1), _ally(2), _ally(3)])
+    tracker = InvariantTracker()
     first = _gate(op="add", n=12, before=5, crossers=[1, 2], added=12, after=17)
-    assert InvariantTracker().check(_state(), [first]) == []
-    later = _gate(op="add", n=12, seen=1, before=5, crossers=[3], added=0, after=5)
-    assert InvariantTracker().check(_state(), [later]) == []
-    bad = _gate(op="add", n=12, seen=1, before=5, crossers=[3], added=2, after=7)
-    violations = InvariantTracker().check(_state(), [bad])
+    assert tracker.check(state, [first]) == []
+    later = _gate(tick=11, op="add", n=12, seen=2, before=17, crossers=[3], added=0, after=17)
+    assert tracker.check(state, [later]) == []
+    bad = _gate(tick=11, op="add", n=12, seen=2, before=17, crossers=[3], added=2, after=19)
+    violations = InvariantTracker().check(state, [bad])
     assert any("add added" in v for v in violations), violations
 
 
@@ -183,25 +188,40 @@ def test_add_gate_cannot_remove_crossers() -> None:
     assert any("add removed" in v for v in violations), violations
 
 
+def _sub_stream() -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """A valid ally stream: one crosser at tick 9, then seen=1 removes the first two of four."""
+    prior = _gate(tick=9, op="mul", n=2, seen=0, crossers=[1], added=1, before=3, after=4)
+    main = _gate(op="sub", n=3, seen=1, crossers=[2, 3, 4, 5], added=0,
+                 removed=[2, 3], before=10, after=8)
+    state = _state(allies=[_ally(i) for i in range(1, 7)])
+    return [prior, main, _loss(2), _loss(3)], state
+
+
 def test_sub_gate_uses_seen_and_crosser_index() -> None:
-    # seen=1, n=3 removes crosser indices 0 and 1: ids 1 and 2.
-    event = _gate(op="sub", n=3, seen=1, crossers=[1, 2, 3, 4], added=0,
-                  removed=[1, 2], before=10, after=8)
-    events = [event, _loss(1), _loss(2)]
-    assert InvariantTracker().check(_state(), events) == []
-    bad = dict(event, removed=[2], after=9)
-    violations = InvariantTracker().check(_state(), [bad, _loss(2)])
+    # The tick-9 crosser makes seen 1 for (strip, team, panel); seen=1, n=3 then
+    # removes crosser indices 0 and 1 of the tick-10 event: ids 2 and 3.
+    events, state = _sub_stream()
+    assert InvariantTracker().check(state, events) == []
+    bad = dict(events[1], removed=[3], after=9)
+    violations = InvariantTracker().check(state, [events[0], bad, _loss(3)])
     assert any("sub removed" in v for v in violations), violations
 
 
+def _div_stream() -> tuple[list[dict[str, Any]], dict[str, Any]]:
+    """A valid ally stream ending in a div whose seen makes it remove ids 2, 4 and 6."""
+    prior = _gate(tick=9, op="mul", n=2, seen=0, crossers=[1], added=1, before=3, after=4)
+    main = _gate(op="div", n=2, seen=1, crossers=[2, 3, 4, 5, 6], added=0,
+                 removed=[2, 4, 6], before=10, after=7)
+    state = _state(allies=[_ally(i) for i in range(1, 8)])
+    return [prior, main, _loss(2), _loss(4), _loss(6)], state
+
+
 def test_div_gate_uses_seen_and_crosser_index() -> None:
-    # seen=1, n=2 removes odd (seen+j) values: ids 1, 3 and 5.
-    event = _gate(op="div", n=2, seen=1, crossers=[1, 2, 3, 4, 5], added=0,
-                  removed=[1, 3, 5], before=10, after=7)
-    events = [event, _loss(1), _loss(3), _loss(5)]
-    assert InvariantTracker().check(_state(), events) == []
-    bad = dict(event, removed=[1, 3], after=8)
-    violations = InvariantTracker().check(_state(), [bad, _loss(1), _loss(3)])
+    # seen=1, n=2 removes the (seen+j) odd crossers of the tick-10 event: ids 2, 4, 6.
+    events, state = _div_stream()
+    assert InvariantTracker().check(state, events) == []
+    bad = dict(events[1], removed=[2, 4], after=8)
+    violations = InvariantTracker().check(state, [events[0], bad, _loss(2), _loss(4)])
     assert any("div removed" in v for v in violations), violations
 
 
@@ -215,6 +235,8 @@ def test_gate_caps_are_team_specific() -> None:
     bad_ally = _gate(cap=ARMY_CAP - 1)
     violations = InvariantTracker().check(_state(), [bad_ally])
     assert any("ally cap" in v for v in violations), violations
+    # Group 50 never appears in a state, so its kind is unknown: the relaxed bounds
+    # before <= cap <= GROUP_CAP apply.
     good_group = _gate(team=1, group=50, cap=10)
     assert InvariantTracker().check(_state(), [good_group]) == []
     for cap in (1, 201):
@@ -224,16 +246,144 @@ def test_gate_caps_are_team_specific() -> None:
         assert any("group cap" in v for v in violations), violations
 
 
+# --- Cross-step gate state (review-fix-oracle) ------------------------------------------
+
+
+def test_seen_counter_must_accumulate_across_ticks() -> None:
+    """A sim that resets seen per tick repeats seen 0 instead of the running total."""
+    tracker = InvariantTracker()
+    first = _gate(op="mul", n=2, crossers=[1, 2], added=2, before=2, after=4)
+    state_a = _state(allies=[_ally(1), _ally(2)])
+    assert tracker.check(state_a, [first]) == []
+    second_ok = _gate(tick=11, op="mul", n=2, seen=2, crossers=[3, 4], added=2,
+                      before=4, after=6)
+    state_b = _state(allies=[_ally(i) for i in range(1, 5)])
+    assert tracker.check(state_b, [second_ok]) == []
+    bad = _gate(tick=11, op="mul", n=2, seen=0, crossers=[3, 4], added=2,
+                before=4, after=6)
+    violations = tracker.check(state_b, [bad])
+    assert any("running total" in v for v in violations), violations
+
+
+def test_enemy_seen_is_shared_across_groups() -> None:
+    """A sim that keeps seen per group repeats seen 0 for the second group."""
+    state_a = _state(groups=[_group(50, [_enemy(101)]), _group(51, [_enemy(201)])])
+    first = _gate(team=1, group=50, strip=6, op="mul", n=2, seen=0,
+                  crossers=[101], added=1, before=1, after=2, cap=200)
+    state_b = _state(groups=[_group(50, [_enemy(101), _enemy(999)]),
+                             _group(51, [_enemy(201)])])
+    second_ok = _gate(tick=11, team=1, group=51, strip=6, op="mul", n=2, seen=1,
+                      crossers=[201], added=1, before=1, after=2, cap=200)
+    state_c = _state(groups=[_group(50, [_enemy(101), _enemy(999)]),
+                             _group(51, [_enemy(201), _enemy(998)])])
+    tracker = InvariantTracker()
+    assert tracker.check(state_a, []) == []
+    assert tracker.check(state_b, [first]) == []
+    assert tracker.check(state_c, [second_ok]) == []
+    per_group = _gate(tick=11, team=1, group=51, strip=6, op="mul", n=2, seen=0,
+                      crossers=[201], added=1, before=1, after=2, cap=200)
+    violations = tracker.check(state_c, [per_group])
+    assert any("running total" in v for v in violations), violations
+
+
+def test_enemy_cap_is_re_derived_from_kind_and_alive_room() -> None:
+    # A brute group (kind 1): KIND_GROUP_CAP[1] = 48, and with 1 living enemy the
+    # headroom never binds, so cap must be exactly 48.
+    state_a = _state(groups=[_group(50, [_enemy(101)], kind=1)])
+    assert InvariantTracker().check(state_a, []) == []
+    good = _gate(team=1, group=50, strip=6, op="mul", n=2, seen=0,
+                 crossers=[101], added=1, before=1, after=2, cap=48)
+    state_b = _state(groups=[_group(50, [_enemy(101), _enemy(999)], kind=1)])
+    assert InvariantTracker().check(state_b, [good]) == []
+    bad = _gate(team=1, group=50, strip=6, op="mul", n=2, seen=0,
+                crossers=[101], added=1, before=1, after=2, cap=47)
+    violations = InvariantTracker().check(state_b, [bad])
+    assert any("group cap" in v for v in violations), violations
+
+
+def test_enemy_cap_uses_alive_headroom() -> None:
+    # 600 living enemies leave no headroom: cap == before == 200, nothing may be added.
+    ids = iter(range(1000, 1600))
+    groups = [_group(gid, [_enemy(next(ids)) for _ in range(200)]) for gid in (900, 901, 902)]
+    state = _state(groups=groups)
+    assert InvariantTracker().check(state, []) == []
+    good = _gate(team=1, group=902, strip=6, op="mul", n=2, seen=0,
+                 crossers=[1400], added=0, before=200, after=200, cap=200)
+    assert InvariantTracker().check(state, [good]) == []
+    bad = _gate(team=1, group=902, strip=6, op="mul", n=2, seen=0,
+                crossers=[1400], added=0, before=200, after=200, cap=150)
+    violations = InvariantTracker().check(state, [bad])
+    assert any("group cap" in v for v in violations), violations
+
+
+def test_gate_events_of_one_tick_chain_before_to_after() -> None:
+    state = _state(allies=[_ally(i) for i in range(1, 5)])
+    first = _gate(op="mul", n=2, crossers=[1, 2], added=2, before=2, after=4)
+    ok = _gate(panel=1, op="mul", n=2, seen=0, crossers=[3, 4], added=2, before=4, after=6)
+    assert InvariantTracker().check(state, [first, ok]) == []
+    broken = _gate(panel=1, op="mul", n=2, seen=0, crossers=[3, 4], added=2,
+                   before=5, after=7)
+    violations = InvariantTracker().check(state, [first, broken])
+    assert any("previous after" in v for v in violations), violations
+
+
+def test_stray_gate_loss_is_flagged() -> None:
+    violations = InvariantTracker().check(_state(), [_loss(1)])
+    assert any("stray gate_loss" in v for v in violations), violations
+    # A removal with its loss is fine.
+    event = _gate(op="sub", n=1, crossers=[1, 2], added=0, removed=[1], before=2, after=1)
+    assert InvariantTracker().check(_state(), [event, _loss(1)]) == []
+
+
+def test_crossers_must_be_unique_ordered_and_known() -> None:
+    state = _state(allies=[_ally(1), _ally(2)])
+    dup = _gate(crossers=[1, 1], added=1)
+    violations = InvariantTracker().check(state, [dup])
+    assert any("duplicate crosser" in v for v in violations), violations
+    unordered = _gate(crossers=[2, 1], added=2)
+    violations = InvariantTracker().check(state, [unordered])
+    assert any("index order" in v for v in violations), violations
+    unknown = _gate(crossers=[77], added=1)
+    violations = InvariantTracker().check(state, [unknown])
+    assert any("not a known soldier id" in v for v in violations), violations
+
+
+def test_strip_state_counters_must_match_event_totals() -> None:
+    strip = {"id": 6, "z": 1000, "wave": 0, "ally_crossed": True,
+             "ally_seen": [2, 0], "enemy_seen": [0, 0],
+             "panels": [[0, 5000, "mul", 2], [5000, 10000, "add", 3]]}
+    event = _gate(op="mul", n=2, crossers=[1, 2], added=2, before=2, after=4)
+    state = _state(allies=[_ally(1), _ally(2)], strips=[strip])
+    assert InvariantTracker().check(state, [event]) == []
+    wrong = dict(strip, ally_seen=[3, 0])
+    violations = InvariantTracker().check(
+        _state(allies=[_ally(1), _ally(2)], strips=[wrong]), [event])
+    assert any("running crosser total" in v for v in violations), violations
+
+
+def test_living_enemy_replay_must_match_state() -> None:
+    # The gate event claims added=1 but the state shows no clone: the replay diverges.
+    state_a = _state(groups=[_group(50, [_enemy(101)])])
+    tracker = InvariantTracker()
+    assert tracker.check(state_a, []) == []
+    event = _gate(team=1, group=50, strip=6, op="mul", n=2, seen=0,
+                  crossers=[101], added=1, before=1, after=2, cap=200)
+    state_b = _state(groups=[_group(50, [_enemy(101)])])
+    violations = tracker.check(state_b, [event])
+    assert any("living enemies replayed" in v for v in violations), violations
+
+
 def test_soldier_cannot_cross_same_strip_twice_across_steps() -> None:
     tracker = InvariantTracker()
-    assert tracker.check(_state(), [_gate()]) == []
+    state = _state(allies=[_ally(1), _ally(2), _ally(3)])
+    assert tracker.check(state, [_gate()]) == []
     second = _gate(tick=11, panel=1, crossers=[1, 3], before=4, after=6)
-    violations = tracker.check(_state(), [second])
+    violations = tracker.check(state, [second])
     assert any("crossed strip 6 twice" in v for v in violations), violations
     # The same soldier may cross a different strip.
     other_strip = InvariantTracker()
-    assert other_strip.check(_state(), [_gate()]) == []
-    assert other_strip.check(_state(), [_gate(strip=7, crossers=[1, 3], before=4, after=6)]) == []
+    assert other_strip.check(state, [_gate()]) == []
+    assert other_strip.check(state, [_gate(strip=7, crossers=[1, 3], before=4, after=6)]) == []
 
 
 def test_gate_loss_must_match_same_tick_team_and_be_unique() -> None:

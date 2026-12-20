@@ -27,8 +27,10 @@ static func make(p_id: int, p_z: int, p_wave: int, specs: Array) -> GateStrip:
 	strip.enemy_seen.resize(k)
 	return strip
 
-## Index of the panel whose [x0, x1) holds x; the last panel includes TRACK_W.
+## Index of the panel whose [x0, x1) holds x; x < 0 is the first panel, x >= TRACK_W the last.
 func panel_index(x: int) -> int:
+	if x < 0:
+		return 0
 	for j: int in panels.size():
 		if x >= panels[j].x0 and x < panels[j].x1:
 			return j

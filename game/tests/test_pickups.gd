@@ -75,3 +75,37 @@ func test_second_pickup_replaces_weapon_and_restarts_timer() -> void:
 	assert_eq(state.pickups.size(), 0, "both resolved pickups are gone")
 	assert_eq(state.events, [{"type": "pickup", "tick": 1, "id": 21,
 		"weapon": BattleRules.HEAVY, "taken": true}], "second pickup emits its own event")
+
+func test_gate_removal_refreshes_front_row_before_pickup() -> void:
+	# Regression: 10 allies start around fixture squad_x=2500. The strip and rapid pickup
+	# both spawn at t=0 and reach z=0 on tick 599. sub 4 removes the old front row first;
+	# the survivors' current indices 0..2 are then the front row for the pickup.
+	# The future group keeps this fixture wave pending, preventing generated-wave interference.
+	var world: BattleWorld = BattleWorld.new()
+	world.reset(23, {
+		"allies": 10,
+		"squad_x": 2500,
+		"waves": [{"events": [
+			{"t": 0, "kind": "strip", "panels": [["sub", 4], ["add", 1]]},
+			{"t": 0, "kind": "pickup", "x": 2500, "weapon": "rapid"},
+			{"t": 36000, "kind": "group", "count": 1, "x": 5000, "speed": 1},
+		]}],
+	})
+	var pickup_event: Dictionary = {}
+	var gate_event: Dictionary = {}
+	for i: int in 600:
+		var events: Array[Dictionary] = world.step()
+		for event: Dictionary in events:
+			if int(event["tick"]) != 599:
+				continue
+			if String(event["type"]) == "pickup":
+				pickup_event = event
+			elif String(event["type"]) == "gate" and int(event["team"]) == BattleRules.ALLY:
+				gate_event = event
+	assert_eq(int(pickup_event.get("tick", -1)), 599, "pickup resolves at tick 599")
+	assert_eq(pickup_event.get("taken", false), true, "current front-row indices take the pickup")
+	assert_eq(int(pickup_event.get("weapon", -1)), BattleRules.RAPID, "pickup event is rapid")
+	assert_eq(world.state.weapon, BattleRules.RAPID, "rapid equipped")
+	assert_eq(world.state.allies.size(), 6, "sub 4 removes four allies before pickup")
+	assert_eq(int(gate_event.get("after", -1)), 6, "gate leaves six allies")
+	assert_eq((gate_event.get("removed", []) as Array).size(), 4, "gate removed four")

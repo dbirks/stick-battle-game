@@ -95,6 +95,8 @@ static func _parse_wave(w: Variant) -> Dictionary:
 			var enemy: String = String(e.get("enemy", "grunt"))
 			if not (enemy in BattleRules.KIND_NAMES):
 				return {"error": "enemy must be one of %s" % str(BattleRules.KIND_NAMES)}
+			if int(e["count"]) > BattleRules.KIND_GROUP_CAP[BattleRules.KIND_NAMES.find(enemy)]:
+				return {"error": "a %s group has at most %d soldiers" % [enemy, BattleRules.KIND_GROUP_CAP[BattleRules.KIND_NAMES.find(enemy)]]}
 			events.append({"t": int(e["t"]), "kind": "group", "count": int(e["count"]), "x": int(e["x"]), "speed": int(e["speed"]), "enemy": enemy})
 		elif kind == "pickup":
 			if not _is_int(e.get("x")) or int(e["x"]) < 0 or int(e["x"]) > BattleRules.TRACK_W:

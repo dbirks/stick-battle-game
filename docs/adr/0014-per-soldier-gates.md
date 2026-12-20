@@ -22,9 +22,9 @@ Per-soldier crossing, with per-panel rules applied to that panel's crossers in i
 - `×k`: each crosser gains k-1 clones beside it.
 - `÷k`: of every k crossers, k-1 are removed (floor; the first of each k survives).
 - `+n`: n new soldiers join behind the panel when its first soldier crosses.
-- `−n`: the first n crossers (by id) are removed.
+- `−n`: the first n crossers (in index order, counted across ticks) are removed.
 
-All of this happens in the tick of crossing, within the caps (`ARMY_CAP` and the alive-enemy cap). Enemies follow the same rule. A strip records crossed soldier ids, so no soldier is ever applied twice. Results are integer and deterministic, and every removal emits `gate_loss`.
+All of this happens in the tick of crossing, within the caps (`ARMY_CAP` and the alive-enemy cap). Enemies follow the same rule. Each soldier carries the id of the last strip it crossed (the `gate` column; strips never pass each other, so allies meet them in increasing and enemies in decreasing id order), so no soldier is ever applied twice; a strip keeps per-panel running counters (`ally_seen`, `enemy_seen`). Results are integer and deterministic, and every removal emits `gate_loss`.
 
 ## Consequences and risks
 

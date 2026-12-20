@@ -50,6 +50,9 @@ const KIND_INTERVAL: Array[int] = [33, 45, 60, 60]
 const KIND_SIZE: Array[int] = [1, 2, 3, 4]  # formation spacing and view scale multiplier
 const KIND_RADIUS: Array[int] = [0, 300, 600, 900]  # extra bullet hit radius
 const KIND_SPEED: Array[int] = [0, 110, 90, 80]  # generated big groups' speed (grunts draw theirs)
+## Most soldiers in one group of each kind, so a group of big enemies always fits on the track
+## (independent review 2026-12-20: a 200-brute group stood off the track, out of bullet reach).
+const KIND_GROUP_CAP: Array[int] = [200, 48, 12, 4]
 
 ## Weapons (ADR-0016), indexed by weapon: fire interval, bullets per shot, x step between them, damage.
 const RIFLE := 0

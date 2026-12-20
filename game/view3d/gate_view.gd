@@ -26,6 +26,7 @@ const GATE_OUTLINE_SIZE: int = 18
 const BADGE_FONT_SIZE: int = 96
 const BADGE_PIXEL_SIZE: float = 0.006
 const BADGE_OUTLINE_SIZE: int = 12
+const BADGE_OUTLINE_COLOR: Color = Color("#101522")
 const BADGE_REAR_OFFSET: int = 900
 const BADGE_SCREEN_MARGIN: float = 120.0
 const BADGE_MIN_PROJECT_DEPTH: float = 14.0
@@ -47,6 +48,11 @@ const PICKUP_DEPTH: float = 2.5
 const PICKUP_LABEL_Y: float = 1.8
 const PICKUP_ICON_FONT_SIZE: int = 128
 const PICKUP_NAME_FONT_SIZE: int = 80
+# fixed_size uses a one-metre reference distance. These small pixel sizes
+# keep the labels roughly 45–50 px (icon) and 30 px (name) on a portrait view.
+const PICKUP_ICON_PIXEL_SIZE: float = 0.00042
+const PICKUP_NAME_PIXEL_SIZE: float = 0.00040
+const PICKUP_ICON_OFFSET_Y: float = 84.0
 const STICK_GLYPH: String = "♟"
 const WEAPON_ICONS: Array[String] = ["•", "»", "⋔", "●"]
 
@@ -533,7 +539,7 @@ func _make_badge(badge_name: String, color: Color) -> Label3D:
 	label.pixel_size = BADGE_PIXEL_SIZE
 	label.outline_size = BADGE_OUTLINE_SIZE
 	label.modulate = color
-	label.outline_modulate = color.darkened(0.65)
+	label.outline_modulate = BADGE_OUTLINE_COLOR
 	label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
@@ -549,7 +555,7 @@ func _make_badge(badge_name: String, color: Color) -> Label3D:
 	glyph.pixel_size = BADGE_PIXEL_SIZE
 	glyph.outline_size = BADGE_OUTLINE_SIZE
 	glyph.modulate = color
-	glyph.outline_modulate = color.darkened(0.65)
+	glyph.outline_modulate = BADGE_OUTLINE_COLOR
 	glyph.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	glyph.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	glyph.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
@@ -692,12 +698,13 @@ func _make_pickup(pickup: Pickup) -> Node3D:
 	glow.position.y = -0.02
 	node.add_child(glow)
 	var icon: Label3D = _make_pickup_label("WeaponIcon", WEAPON_ICONS[weapon],
-			PICKUP_ICON_FONT_SIZE, 0.008, color, Vector3(0.0, PICKUP_LABEL_Y + 0.65, 0.0))
+			PICKUP_ICON_FONT_SIZE, PICKUP_ICON_PIXEL_SIZE, color, Vector3(0.0, PICKUP_LABEL_Y, 0.0))
+	icon.offset = Vector2(0.0, PICKUP_ICON_OFFSET_Y)
 	icon.set_meta("weapon_icon", WEAPON_ICONS[weapon])
 	node.add_child(icon)
 	var weapon_name: String = String(BattleRules.WEAPON_NAMES[weapon])
 	var name_label: Label3D = _make_pickup_label("WeaponName", weapon_name,
-			PICKUP_NAME_FONT_SIZE, 0.007, Color.WHITE, Vector3(0.0, PICKUP_LABEL_Y, 0.0))
+			PICKUP_NAME_FONT_SIZE, PICKUP_NAME_PIXEL_SIZE, Color.WHITE, Vector3(0.0, PICKUP_LABEL_Y, 0.0))
 	name_label.set_meta("weapon_name", weapon_name)
 	node.add_child(name_label)
 	add_child(node)
@@ -730,6 +737,7 @@ static func _make_pickup_label(label_name: String, text: String, font_size: int,
 	label.outline_modulate = Color("#101522")
 	label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	label.no_depth_test = true
+	label.fixed_size = true
 	label.render_priority = 60
 	label.outline_render_priority = 59
 	label.position = at

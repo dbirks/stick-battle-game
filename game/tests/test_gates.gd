@@ -52,16 +52,6 @@ func _gate_events(state: BattleState) -> Array[Dictionary]:
 func _team_of(event: Dictionary) -> int:
 	return int(event["team"])
 
-func test_apply_op_math() -> void:
-	# apply_op is unchanged legacy whole-army arithmetic (kept for other callers/tests).
-	assert_eq(Gates.apply_op(5, "add", 12, BattleRules.ARMY_CAP), 17, "add")
-	assert_eq(Gates.apply_op(5, "sub", 8, BattleRules.ARMY_CAP), 0, "sub floor")
-	# 600 * 2 = 1200 > 1000 -> capped; 200 * 2 = 400 < 1000 -> exact.
-	assert_eq(Gates.apply_op(600, "mul", 2, BattleRules.ARMY_CAP), 1000, "multiply cap")
-	assert_eq(Gates.apply_op(200, "mul", 2, BattleRules.ARMY_CAP), 400, "multiply exact")
-	assert_eq(Gates.apply_op(7, "div", 2, BattleRules.ARMY_CAP), 3, "divide floor")
-	assert_eq(Gates.apply_op(0, "div", 2, BattleRules.ARMY_CAP), 0, "divide zero")
-
 func test_two_panel_split_mul_and_sub() -> void:
 	# Panels of a 2-panel strip: [0,5000) mul 2 and [5000,10000) sub 3.
 	# 4 allies at x=1000 (panel 0), 6 at x=8000 (panel 1), all at z=0.
@@ -309,6 +299,28 @@ func test_ally_cap_1000() -> void:
 	assert_eq(part.allies.size(), 1000, "995 + 5 clones = 1000")
 	var pe: Dictionary = _gate_events(part)[0]
 	assert_eq(int(pe["added"]), 5, "room 5 filled by the first 5 crossers")
+
+func test_brute_group_cap_applies_to_each_mul_panel() -> void:
+	# 30 brutes, 15 in each panel. Both panels use mul 2. The kind cap is 48:
+	# panel 0: before=30, room=48-30=18, so 15 clones -> after=45.
+	# panel 1: before=45, room=3, so only the first 3 of 15 crossers clone -> after=48.
+	var state: BattleState = _make_state(0)
+	var group: EnemyGroup = _add_group(state, 30, 2500, 0, 100, BattleRules.BRUTE)
+	var xs: PackedInt32Array = group.soldiers.x
+	for i: int in range(15, 30):
+		xs[i] = 7500
+	group.soldiers.x = xs
+	_add_strip(state, 90, [["mul", 2], ["mul", 2]])
+	Gates.update(state)
+	assert_eq(group.soldiers.size(), 48, "30 + 15 + 3 = 48, never above brute cap")
+	var gates: Array[Dictionary] = _gate_events(state)
+	assert_eq(gates.size(), 2, "both mul panels fired")
+	assert_eq(int(gates[0]["cap"]), 48, "first brute panel uses KIND_GROUP_CAP")
+	assert_eq(int(gates[0]["added"]), 15, "30 + 15 = 45")
+	assert_eq(int(gates[0]["after"]), 45, "first panel after")
+	assert_eq(int(gates[1]["cap"]), 48, "second brute panel uses KIND_GROUP_CAP")
+	assert_eq(int(gates[1]["added"]), 3, "45 + 3 = 48")
+	assert_eq(int(gates[1]["after"]), 48, "second panel after")
 
 func test_enemy_caps_alive_and_group() -> void:
 	# Group A: 100 grunts at (2500, 54000) speed 150; group B: 450 at (7000, 54000)

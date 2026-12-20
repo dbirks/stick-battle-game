@@ -8,20 +8,6 @@ class_name Gates extends RefCounted
 ## sweeping the back rows never multiplies them again. Per panel and army, the running
 ## team counters ally_seen/enemy_seen make sub/div/add apply across ticks.
 
-static func apply_op(count: int, op: String, n: int, cap: int) -> int:
-	match op:
-		"add":
-			return mini(cap, count + n)
-		"sub":
-			return maxi(0, count - n)
-		"mul":
-			return mini(cap, count * n)
-		"div":
-			if n <= 0:
-				return count
-			return maxi(count, 0) / n
-	return count
-
 ## Called by Waves right after a strip is added: every enemy soldier already at or below
 ## the strip (z <= S.z) gets gate = min(gate, S.id), so it never crosses S.
 static func on_strip_spawned(state: BattleState, strip: GateStrip) -> void:
@@ -150,7 +136,7 @@ static func _apply_panels(state: BattleState, strip: GateStrip, t: Troops, team:
 		var before: int = t.size()
 		var cap: int
 		if enemy:
-			cap = mini(BattleRules.GROUP_CAP,
+			cap = mini(BattleRules.KIND_GROUP_CAP[kind],
 				before + maxi(0, BattleRules.MAX_ALIVE_ENEMIES - state.alive_enemy_count()))
 		else:
 			cap = BattleRules.ARMY_CAP
