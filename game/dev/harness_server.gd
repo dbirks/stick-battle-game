@@ -199,18 +199,18 @@ func _reset(request: Dictionary, id: Variant) -> void:
 	if not _valid_int(request.get("seed")):
 		_send_error(id, "bad_request", "seed must be an integer")
 		return
-	var fixture: Dictionary = {}
-	if request.has("fixture"):
-		var fixture_error: String = _fixture_error(request["fixture"])
-		if not fixture_error.is_empty():
-			_send_error(id, "bad_request", fixture_error)
-			return
-		fixture = _normalize_fixture(request["fixture"])
 	var scene: Node = get_tree().current_scene
 	var world: Object = _world()
 	if scene == null or world == null or not scene.has_method("restart"):
 		_send_error(id, "internal", "Game scene is unavailable")
 		return
+	var fixture: Dictionary = {}
+	if request.has("fixture"):
+		var parsed: Dictionary = world.call("parse_fixture", request["fixture"])
+		if parsed.has("error"):
+			_send_error(id, "bad_request", str(parsed["error"]))
+			return
+		fixture = parsed["fixture"]
 	var seed_value: int = int(request["seed"])
 	_touch_down = false
 	_touch_position = Vector2.ZERO
@@ -310,6 +310,7 @@ func _screenshot(request: Dictionary, id: Variant) -> void:
 
 func _send_hello(id: Variant) -> void:
 	var version: Dictionary = Engine.get_version_info()
+	var scene: Node = get_tree().current_scene
 	var capabilities: Dictionary = {
 		"state": true,
 		"exact_step": true,
@@ -317,7 +318,12 @@ func _send_hello(id: Variant) -> void:
 		"touch": true,
 		"pixels": DisplayServer.get_name() != "headless",
 	}
-	_send_ok(id, {"protocol": 1, "engine": version["string"], "capabilities": capabilities})
+	_send_ok(id, {
+		"protocol": 1,
+		"engine": version["string"],
+		"capabilities": capabilities,
+		"scene": scene.scene_file_path,
+	})
 
 
 func _world() -> Object:
@@ -377,43 +383,6 @@ func _valid_action(action: Variant) -> bool:
 		return false
 	var target: float = float(action_dict["target_x"])
 	return target >= 0.0 and target <= 1.0
-
-
-func _fixture_error(value: Variant) -> String:
-	if typeof(value) != TYPE_DICTIONARY:
-		return "fixture must be an object"
-	var fixture: Dictionary = value
-	for key: Variant in fixture.keys():
-		if key != "player_x" and key != "spawn_xs":
-			return "Unknown fixture key"
-	if fixture.has("player_x"):
-		var player_x: Variant = fixture["player_x"]
-		if not _valid_int(player_x) or int(player_x) < 0 or int(player_x) > 10000:
-			return "player_x must be an integer from 0 to 10000"
-	if fixture.has("spawn_xs"):
-		if typeof(fixture["spawn_xs"]) != TYPE_ARRAY:
-			return "spawn_xs must be an array"
-		var spawn_xs: Array = fixture["spawn_xs"]
-		if spawn_xs.size() > 100:
-			return "spawn_xs cannot contain more than 100 items"
-		for item: Variant in spawn_xs:
-			if not _valid_int(item) or int(item) < 0 or int(item) > 10000:
-				return "spawn_xs items must be integers from 0 to 10000"
-	return ""
-
-
-func _normalize_fixture(value: Variant) -> Dictionary:
-	var source: Dictionary = value
-	var fixture: Dictionary = {}
-	if source.has("player_x"):
-		fixture["player_x"] = int(source["player_x"])
-	if source.has("spawn_xs"):
-		var normalized: Array[int] = []
-		var spawn_xs: Array = source["spawn_xs"]
-		for item: Variant in spawn_xs:
-			normalized.append(int(item))
-		fixture["spawn_xs"] = normalized
-	return fixture
 
 
 func _valid_path(value: Variant) -> bool:

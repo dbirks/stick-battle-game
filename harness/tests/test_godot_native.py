@@ -181,6 +181,13 @@ def test_real_godot_launch(tmp_path: Path) -> None:
 
 
 @requires_real_godot
+def test_real_godot_hello_reports_current_scene(tmp_path: Path, real_token: str) -> None:
+    with launch(_real_config(tmp_path, "hello-scene")) as session:
+        response = session._request("hello", token=real_token)
+        assert response["scene"] == POC_SCENE
+
+
+@requires_real_godot
 def test_real_godot_reconnects_after_client_closes(tmp_path: Path, real_token: str) -> None:
     session = launch(_real_config(tmp_path, "reconnect"))
     process = session._process

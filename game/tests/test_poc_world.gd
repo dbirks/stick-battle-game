@@ -225,6 +225,54 @@ func test_pinned_state_hash_schema2() -> void:
 		w.step()
 	assert_eq(w.state_hash(), PINNED_HASH, "pinned state_hash at tick 1500")
 
+func test_parse_fixture_accepts_and_normalizes_old_valid_fixtures() -> void:
+	assert_eq(PocWorld.parse_fixture({}), {"fixture": {}}, "empty fixture remains valid")
+	var parsed: Dictionary = PocWorld.parse_fixture({
+		"player_x": 1000.0,
+		"spawn_xs": [0, 10000.0, 2500],
+	})
+	assert_true(parsed.has("fixture"), "old valid fixture is accepted")
+	var fixture: Dictionary = parsed["fixture"]
+	assert_eq(fixture["player_x"], 1000, "integral float player_x is normalized to int")
+	assert_eq(typeof(fixture["player_x"]), TYPE_INT, "player_x output is an int")
+	var spawn_xs: Array[int] = fixture["spawn_xs"]
+	assert_eq(spawn_xs, [0, 10000, 2500], "spawn_xs values are normalized to ints")
+	for x: int in spawn_xs:
+		assert_eq(typeof(x), TYPE_INT, "spawn_xs output contains ints")
+	var max_items: Array[int] = []
+	for i: int in range(100):
+		max_items.append(i)
+	assert_true(PocWorld.parse_fixture({"spawn_xs": max_items}).has("fixture"),
+		"100 spawn_xs items remain valid")
+
+func test_parse_fixture_rejects_old_invalid_fixtures_with_same_messages() -> void:
+	var oversized: Array[int] = []
+	for i: int in range(101):
+		oversized.append(i)
+	var cases: Array = [
+		[null, "fixture must be an object"],
+		[[], "fixture must be an object"],
+		[{"bogus": 1}, "Unknown fixture key"],
+		[{"player_x": -1}, "player_x must be an integer from 0 to 10000"],
+		[{"player_x": 10001}, "player_x must be an integer from 0 to 10000"],
+		[{"player_x": 1.5}, "player_x must be an integer from 0 to 10000"],
+		[{"player_x": true}, "player_x must be an integer from 0 to 10000"],
+		[{"player_x": NAN}, "player_x must be an integer from 0 to 10000"],
+		[{"player_x": INF}, "player_x must be an integer from 0 to 10000"],
+		[{"spawn_xs": "x"}, "spawn_xs must be an array"],
+		[{"spawn_xs": oversized}, "spawn_xs cannot contain more than 100 items"],
+		[{"spawn_xs": [-1]}, "spawn_xs items must be integers from 0 to 10000"],
+		[{"spawn_xs": [10001]}, "spawn_xs items must be integers from 0 to 10000"],
+		[{"spawn_xs": [1.5]}, "spawn_xs items must be integers from 0 to 10000"],
+		[{"spawn_xs": ["1"]}, "spawn_xs items must be integers from 0 to 10000"],
+		[{"spawn_xs": [true]}, "spawn_xs items must be integers from 0 to 10000"],
+		[{"spawn_xs": [NAN]}, "spawn_xs items must be integers from 0 to 10000"],
+		[{"spawn_xs": [INF]}, "spawn_xs items must be integers from 0 to 10000"],
+	]
+	for case: Array in cases:
+		var result: Dictionary = PocWorld.parse_fixture(case[0])
+		assert_eq(result, {"error": case[1]}, "invalid fixture message for %s" % str(case[0]))
+
 func test_fixture_remaining_changes_hash() -> void:
 	# Two worlds identical except for unused fixture spawns: before schema 2
 	# they had equal canonical state (and hash); now they must hash differently.

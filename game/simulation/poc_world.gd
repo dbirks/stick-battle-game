@@ -110,6 +110,42 @@ func step() -> Array[Dictionary]:
 	tick += 1
 	return events
 
+## Validates and normalizes a harness fixture using the POC fixture rules.
+static func parse_fixture(value: Variant) -> Dictionary:
+	if typeof(value) != TYPE_DICTIONARY:
+		return {"error": "fixture must be an object"}
+	var source: Dictionary = value
+	for key: Variant in source.keys():
+		if key != "player_x" and key != "spawn_xs":
+			return {"error": "Unknown fixture key"}
+	var fixture: Dictionary = {}
+	if source.has("player_x"):
+		var player_x: Variant = source["player_x"]
+		var valid_player_x: bool = typeof(player_x) == TYPE_INT
+		if typeof(player_x) == TYPE_FLOAT:
+			var number: float = player_x
+			valid_player_x = is_finite(number) and number == floor(number) and number >= -9.223372036854775e18 and number < 9.223372036854775e18
+		if not valid_player_x or int(player_x) < 0 or int(player_x) > WIDTH:
+			return {"error": "player_x must be an integer from 0 to 10000"}
+		fixture["player_x"] = int(player_x)
+	if source.has("spawn_xs"):
+		if typeof(source["spawn_xs"]) != TYPE_ARRAY:
+			return {"error": "spawn_xs must be an array"}
+		var spawn_xs: Array = source["spawn_xs"]
+		if spawn_xs.size() > 100:
+			return {"error": "spawn_xs cannot contain more than 100 items"}
+		var normalized: Array[int] = []
+		for item: Variant in spawn_xs:
+			var valid_item: bool = typeof(item) == TYPE_INT
+			if typeof(item) == TYPE_FLOAT:
+				var number: float = item
+				valid_item = is_finite(number) and number == floor(number) and number >= -9.223372036854775e18 and number < 9.223372036854775e18
+			if not valid_item or int(item) < 0 or int(item) > WIDTH:
+				return {"error": "spawn_xs items must be integers from 0 to 10000"}
+			normalized.append(int(item))
+		fixture["spawn_xs"] = normalized
+	return {"fixture": fixture}
+
 func canonical() -> Dictionary:
 	var fixture_remaining: Array = _fixture_spawn_xs.slice(spawned)
 	return {
