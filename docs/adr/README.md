@@ -25,4 +25,5 @@ Record choices such as engine/version/renderer, deterministic simulation and tic
 - [0009 – 3D presentation over a ground-plane deterministic simulation](0009-3d-presentation.md) — Proposed.
 - [0010 – Instanced procedural crowds with shader animation](0010-instanced-crowd-rendering.md) — Proposed.
 - [0011 – Measure web performance in Chromium on the host GPU](0011-gpu-browser-perf-testing.md) — Proposed.
+- [0012 – Nemotron chooses gates, once per strip](0012-battle-gate-chooser.md) — Proposed.
 - [ADR template](template.md).
