@@ -2,7 +2,95 @@ class_name Gates extends RefCounted
 ## Worker `gates`: strip movement, crossings, gate math (contract "Gates").
 
 static func apply_op(count: int, op: String, n: int, cap: int) -> int:
+	match op:
+		"add":
+			return mini(cap, count + n)
+		"sub":
+			return maxi(0, count - n)
+		"mul":
+			return mini(cap, count * n)
+		"div":
+			if n <= 0:
+				return count
+			return maxi(count, 0) / n
 	return count
 
+## Called by Waves right after a strip is added: groups already past it (z < strip.z) are marked crossed.
+static func on_strip_spawned(state: BattleState, strip: GateStrip) -> void:
+	for group: EnemyGroup in state.groups:
+		if group.z < strip.z and not strip.crossed.has(group.id):
+			strip.crossed.append(group.id)
+	strip.crossed.sort()
+
 static func update(state: BattleState) -> void:
-	pass
+	var kept_strips: Array[GateStrip] = []
+	for strip: GateStrip in state.strips:
+		strip.z -= BattleRules.GATE_SPEED
+		# Use a snapshot because a gate can destroy a group while groups are crossed.
+		var groups_snapshot: Array[EnemyGroup] = state.groups.duplicate()
+		for group: EnemyGroup in groups_snapshot:
+			if group.z <= strip.z and not strip.crossed.has(group.id):
+				strip.crossed.append(group.id)
+				strip.crossed.sort()
+				_apply_enemy(state, strip, group)
+		if strip.z <= BattleRules.ALLY_FRONT_Z and not strip.ally_crossed:
+			_apply_allies(state, strip)
+		if strip.z >= BattleRules.DESPAWN_Z:
+			kept_strips.append(strip)
+	state.strips = kept_strips
+
+static func _apply_allies(state: BattleState, strip: GateStrip) -> void:
+	strip.ally_crossed = true
+	var panel: GatePanel = strip.panel_at(state.squad_x)
+	var before: int = state.allies.size()
+	var after: int = apply_op(before, panel.op, panel.n, BattleRules.ARMY_CAP)
+	_resize_soldiers(state, state.allies, before, after, BattleRules.ALLY, -1,
+		state.squad_x, BattleRules.ALLY_FRONT_Z, true)
+	_emit_gate(state, strip, panel, BattleRules.ALLY, -1, before, after)
+	if state.allies.is_empty():
+		state.set_defeat()
+
+static func _apply_enemy(state: BattleState, strip: GateStrip, group: EnemyGroup) -> void:
+	var panel: GatePanel = strip.panel_at(group.x)
+	var before: int = group.soldiers.size()
+	var after: int = apply_op(before, panel.op, panel.n, BattleRules.GROUP_CAP)
+	_resize_soldiers(state, group.soldiers, before, after, BattleRules.ENEMY, group.id,
+		group.x, group.z, false)
+	_emit_gate(state, strip, panel, BattleRules.ENEMY, group.id, before, after)
+	if group.soldiers.is_empty():
+		state.emit("group_destroyed", {"group": group.id})
+		state.groups.erase(group)
+
+static func _emit_gate(state: BattleState, strip: GateStrip, panel: GatePanel, team: int,
+		group_id: int, before: int, after: int) -> void:
+	state.emit("gate", {
+		"strip": strip.id,
+		"team": team,
+		"group": group_id,
+		"op": panel.op,
+		"n": panel.n,
+		"before": before,
+		"after": after,
+	})
+
+static func _resize_soldiers(state: BattleState, soldiers: Array[BSoldier], before: int,
+		after: int, team: int, group_id: int, center_x: int, front_z: int, ally: bool) -> void:
+	if after > before:
+		for i: int in range(before, after):
+			var offset: Vector2i = Formation.slot_offset(i, after)
+			var x: int = center_x + offset.x
+			var z: int = front_z - offset.y if ally else front_z + offset.y
+			var hp: int = BattleRules.ALLY_HP if team == BattleRules.ALLY else BattleRules.ENEMY_HP
+			var soldier: BSoldier = BSoldier.new(state.new_id(), team, x, z, hp, group_id)
+			soldier.slot = i
+			soldier.cd = 0
+			soldier.foe_id = -1
+			soldiers.append(soldier)
+	elif after < before:
+		while soldiers.size() > after:
+			var index: int = soldiers.size() - 1
+			var removed: BSoldier = soldiers[index]
+			state.emit("gate_loss", {"id": removed.id, "team": team})
+			soldiers.remove_at(index)
+	for i: int in soldiers.size():
+		soldiers[i].slot = i
