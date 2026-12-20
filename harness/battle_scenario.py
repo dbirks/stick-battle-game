@@ -11,7 +11,7 @@ Each scenario file uses schema "battle-1" (examples/scenarios/battle_*.json):
                            "events": {"<type>": exact count in this step}}}]}
 
 For every scenario the runner resets the battle scene with the seed and fixture
-(docs/contracts/battle.md, canonical schema 3) through the harness adapter, runs the
+(docs/contracts/battle.md, canonical schema 4) through the harness adapter, runs the
 steps, checks ``expect`` against ``get_state()`` and the step's events, and after every
 step enforces the run invariants (InvariantTracker). A scenario with an empty ``steps``
 list is a reset-determinism check: reset twice with the same seed and fixture and
@@ -37,7 +37,6 @@ from harness.protocol import (
     GROUP_CAP,
     GATE_OPS,
     MAX_ALIVE_ENEMIES,
-    GatePanelObs,
     MAX_STEP_TICKS,
     Action,
     MoveAction,
@@ -49,7 +48,9 @@ SCHEMA = "battle-1"
 
 # BattleRules constants the invariants need (docs/contracts/battle.md "Rules").
 ALLY_HP_MAX = 30
-ENEMY_HP_MAX = 30
+KIND_HP = (30, 300, 1000, 3000)
+ENEMY_KINDS = ("grunt", "brute", "giant", "boss")
+PICKUP_WEAPONS = ("rapid", "spread", "heavy")
 TEAM_ALLY = 0
 TEAM_ENEMY = 1
 TRACK_W = 10000
@@ -179,10 +180,14 @@ def _parse_wave_event(wave_index: int, raw: Any) -> dict[str, Any]:
             _fail(f"{where}: group x must be 0..{TRACK_W}, got {x!r}")
         if not _is_int(speed) or not 1 <= speed <= 150:
             _fail(f"{where}: group speed must be 1..150, got {speed!r}")
-        extra = sorted(set(raw) - {"t", "kind", "count", "x", "speed"})
+        enemy = raw.get("enemy", "grunt")
+        if enemy not in ENEMY_KINDS:
+            _fail(f"{where}: enemy must be one of {ENEMY_KINDS}, got {enemy!r}")
+        extra = sorted(set(raw) - {"t", "kind", "count", "x", "speed", "enemy"})
         if extra:
             _fail(f"{where}: unknown group event keys {extra}")
-        return {"t": t, "kind": "group", "count": count, "x": x, "speed": speed}
+        return {"t": t, "kind": "group", "count": count, "x": x, "speed": speed,
+                "enemy": enemy}
     if kind == "strip":
         panels = raw.get("panels")
         if not isinstance(panels, list) or not 2 <= len(panels) <= 3:
@@ -192,7 +197,18 @@ def _parse_wave_event(wave_index: int, raw: Any) -> dict[str, Any]:
         if extra:
             _fail(f"{where}: unknown strip event keys {extra}")
         return {"t": t, "kind": "strip", "panels": clean}
-    _fail(f"{where}: event kind must be 'group' or 'strip', got {kind!r}")
+    if kind == "pickup":
+        x = raw.get("x")
+        if not _is_int(x) or not 0 <= x <= TRACK_W:
+            _fail(f"{where}: pickup x must be an integer from 0 to {TRACK_W}, got {x!r}")
+        weapon = raw.get("weapon")
+        if weapon not in PICKUP_WEAPONS:
+            _fail(f"{where}: pickup weapon must be one of {PICKUP_WEAPONS}, got {weapon!r}")
+        extra = sorted(set(raw) - {"t", "kind", "x", "weapon"})
+        if extra:
+            _fail(f"{where}: unknown pickup event keys {extra}")
+        return {"t": t, "kind": "pickup", "x": x, "weapon": weapon}
+    _fail(f"{where}: event kind must be 'group', 'strip' or 'pickup', got {kind!r}")
 
 
 def _parse_panel(wave_index: int, raw: Any) -> list[Any]:
@@ -284,30 +300,33 @@ def _parse_expect(where: str, raw: Any) -> dict[str, Any]:
 class InvariantTracker:
     """Run-scoped battle invariants (docs/contracts/battle.md), checked after every step.
 
-    State checks (canonical schema 3 from ``get_state``):
-    - every soldier hp is within its team max (allies <= ALLY_HP, enemies <= ENEMY_HP)
-      and at least 1 (dead soldiers are removed in the same tick, step 10);
-    - counts are never negative (kills/ally_losses counters) and allies <= ARMY_CAP,
-      each group <= GROUP_CAP, living enemies in all groups <= MAX_ALIVE_ENEMIES (ADR-0013);
+    State checks (canonical schema 4 from ``get_state``):
+    - soldier rows have nine fields and bullets have six; hp is within the row's kind max;
+    - counts are never negative and allies/groups/living enemies respect their caps;
     - all soldier ids are unique across allies and groups;
-    - state ``kills`` equals the number of enemy ``kill`` events seen since reset, and
-      ``ally_losses`` the number of ally ``kill`` events (gate losses count in neither);
+    - state ``kills`` and ``ally_losses`` reconcile with kill events (gate losses do not count);
     - ``phase == "defeat"`` iff there are no allies.
     Event checks (cumulative over the whole run):
     - each ``kill`` event id appears exactly once;
-    - ``gate`` events never repeat the same (strip, team, group).
+    - each soldier crosses a given strip at most once;
+    - every gate result is re-derived from its crossers, seen counter and cap;
+    - every removed soldier has exactly one same-tick, same-team ``gate_loss``.
     """
 
     def __init__(self) -> None:
         self._kill_ids: set[int] = set()
-        self._gate_keys: set[tuple[int, int, int]] = set()
+        self._crossed: set[tuple[int, int]] = set()
         self._enemy_kills = 0
         self._ally_kills = 0
 
     def check(self, state: dict[str, Any], events: list[dict[str, Any]]) -> list[str]:
         violations: list[str] = []
+        if state.get("schema") != 4:
+            violations.append(f"canonical schema {state.get('schema')!r} != 4")
         allies = state["allies"]
         groups = state["groups"]
+        gate_losses: dict[tuple[Any, Any, Any], int] = {}
+        removals: dict[tuple[Any, Any, Any], int] = {}
         # Accumulate this step's events first: the state already reflects kills and
         # gate results applied in the same tick (contract tick order steps 5 and 10).
         for event in events:
@@ -322,26 +341,22 @@ class InvariantTracker:
                     self._enemy_kills += 1
                 elif event.get("team") == TEAM_ALLY:
                     self._ally_kills += 1
+            elif event_type == "gate_loss":
+                key = (event.get("tick"), event["id"], event.get("team"))
+                gate_losses[key] = gate_losses.get(key, 0) + 1
             elif event_type == "gate":
-                key = (event["strip"], event["team"], event["group"])
-                if key in self._gate_keys:
-                    violations.append(f"repeated gate {key} (strip, team, group)")
-                else:
-                    self._gate_keys.add(key)
-                # Independent check of the contract's gate math (harness/protocol.py), so a
-                # wrong result shows even when array sizes cannot go negative.
-                team_max = ARMY_CAP if event["team"] == TEAM_ALLY else GROUP_CAP
-                # The game reports the cap it used: enemy growth is clamped to the room
-                # under MAX_ALIVE_ENEMIES (ADR-0013), never above the team maximum.
-                cap = int(event.get("cap", team_max))
-                if not int(event["before"]) <= cap <= team_max:
-                    violations.append(f"gate {key} cap {cap} outside {event['before']}..{team_max}")
-                panel = GatePanelObs(x0=0.0, x1=1.0, op=event["op"], n=int(event["n"]))
-                expected_after = panel.apply(int(event["before"]), cap)
-                if event["after"] != expected_after:
-                    violations.append(
-                        f"gate {key} {panel.label}: {event['before']} -> {event['after']}, contract says {expected_after}"
-                    )
+                self._check_gate(event, violations)
+                for soldier_id in event.get("removed", []):
+                    key = (event.get("tick"), soldier_id, event.get("team"))
+                    removals[key] = removals.get(key, 0) + 1
+        for (tick, soldier_id, team), removal_count in removals.items():
+            loss_count = gate_losses.get((tick, soldier_id, team), 0)
+            if removal_count != 1 or loss_count != 1:
+                violations.append(
+                    f"gate_loss for soldier {soldier_id} team {team} tick {tick}: "
+                    f"expected one removal and one loss, got {removal_count} removals and {loss_count} losses"
+                )
+
         seen_ids: set[int] = set()
         if len(allies) > ARMY_CAP:
             violations.append(f"ally count {len(allies)} > ARMY_CAP {ARMY_CAP}")
@@ -352,7 +367,11 @@ class InvariantTracker:
             if len(soldiers) > GROUP_CAP:
                 violations.append(f"group {group['id']} count {len(soldiers)} > GROUP_CAP {GROUP_CAP}")
             for row in soldiers:
-                self._check_soldier(row, ENEMY_HP_MAX, seen_ids, violations, f"group {group['id']}")
+                self._check_soldier(row, None, seen_ids, violations, f"group {group['id']}", enemy=True)
+        for bullet in state["bullets"]:
+            if not isinstance(bullet, list) or len(bullet) != 6:
+                size = len(bullet) if isinstance(bullet, list) else type(bullet).__name__
+                violations.append(f"bullet row must have 6 fields, got {size}")
         alive_enemies = sum(len(group["soldiers"]) for group in groups)
         if alive_enemies > MAX_ALIVE_ENEMIES:
             violations.append(f"alive enemies {alive_enemies} > MAX_ALIVE_ENEMIES {MAX_ALIVE_ENEMIES}")
@@ -369,11 +388,90 @@ class InvariantTracker:
             violations.append(f"phase={state['phase']!r} but ally count={len(allies)} (defeat iff allies are 0)")
         return violations
 
+    def _check_gate(self, event: dict[str, Any], violations: list[str]) -> None:
+        """Re-derive one per-soldier gate event without using simulation code."""
+        key = (event.get("strip"), event.get("team"), event.get("group"), event.get("panel", -1))
+        for soldier_id in event.get("crossers", []):
+            crossing = (event.get("strip"), soldier_id)
+            if crossing in self._crossed:
+                violations.append(f"soldier {soldier_id} crossed strip {event.get('strip')} twice")
+            else:
+                self._crossed.add(crossing)
+        required = ("before", "added", "after", "cap", "crossers", "removed", "seen", "n", "op")
+        missing = [field for field in required if field not in event]
+        if missing:
+            violations.append(f"gate {key} missing fields {missing}")
+            return
+        before = event["before"]
+        added = event["added"]
+        after = event["after"]
+        cap = event["cap"]
+        crossers = event["crossers"]
+        removed = event["removed"]
+        seen = event["seen"]
+        n = event["n"]
+        op = event["op"]
+        expected_after = before + added - len(removed)
+        if after != expected_after:
+            violations.append(
+                f"gate {key} after {after} != before + added - len(removed) = {expected_after}"
+            )
+        if event["team"] == TEAM_ALLY:
+            if cap != ARMY_CAP:
+                violations.append(f"gate {key} ally cap {cap} != ARMY_CAP {ARMY_CAP}")
+        elif not before <= cap <= GROUP_CAP:
+            violations.append(f"gate {key} group cap {cap} outside {before}..{GROUP_CAP}")
+        if not set(removed).issubset(set(crossers)):
+            violations.append(f"gate {key} removed ids are not a subset of crossers")
+        if not _is_int(n) or n < 1 or (op in ("mul", "div") and n < 2):
+            violations.append(f"gate {key} invalid panel n {n!r} for {op!r}")
+            return
+        room = max(0, cap - before)
+        if op == "mul":
+            expected_added = min(len(crossers) * (n - 1), room)
+            if added != expected_added:
+                violations.append(f"gate {key} mul added {added} != expected {expected_added}")
+            if removed:
+                violations.append(f"gate {key} mul removed must be empty")
+        elif op == "add":
+            expected_added = min(n, room) if seen == 0 else 0
+            if added != expected_added:
+                violations.append(f"gate {key} add added {added} != expected {expected_added}")
+            if removed:
+                violations.append(f"gate {key} add removed must be empty")
+        elif op == "sub":
+            expected_removed = [soldier_id for j, soldier_id in enumerate(crossers) if seen + j < n]
+            if removed != expected_removed:
+                violations.append(f"gate {key} sub removed {removed} != expected {expected_removed}")
+            if added != 0:
+                violations.append(f"gate {key} sub added {added} != 0")
+        elif op == "div":
+            expected_removed = [
+                soldier_id for j, soldier_id in enumerate(crossers) if (seen + j) % n != 0
+            ]
+            if removed != expected_removed:
+                violations.append(f"gate {key} div removed {removed} != expected {expected_removed}")
+            if added != 0:
+                violations.append(f"gate {key} div added {added} != 0")
+        else:
+            violations.append(f"gate {key} unknown op {op!r}")
+
     @staticmethod
-    def _check_soldier(row: list[Any], hp_max: int, seen_ids: set[int],
-                       violations: list[str], where: str) -> None:
-        soldier_id, hp = row[0], row[3]
-        if not 1 <= hp <= hp_max:
+    def _check_soldier(row: list[Any], hp_max: int | None, seen_ids: set[int],
+                       violations: list[str], where: str, enemy: bool = False) -> None:
+        if not isinstance(row, list) or len(row) != 9:
+            size = len(row) if isinstance(row, list) else type(row).__name__
+            violations.append(f"{where} soldier row must have 9 fields, got {size}")
+            return
+        soldier_id, hp, kind = row[0], row[3], row[7]
+        if enemy:
+            if not _is_int(kind) or not 0 <= kind < len(KIND_HP):
+                violations.append(f"{where} soldier {soldier_id} has invalid kind {kind!r}")
+            else:
+                hp_max = KIND_HP[kind]
+        elif not _is_int(kind) or kind != 0:
+            violations.append(f"{where} soldier {soldier_id} has non-grunt kind {kind!r}")
+        if hp_max is not None and (not _is_int(hp) or not 1 <= hp <= hp_max):
             violations.append(f"{where} soldier {soldier_id} hp {hp} out of bounds 1..{hp_max}")
         if soldier_id in seen_ids:
             violations.append(f"duplicate soldier id {soldier_id} ({where})")

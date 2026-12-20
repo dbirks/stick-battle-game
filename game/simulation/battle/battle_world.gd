@@ -33,6 +33,7 @@ func step() -> Array[Dictionary]:
 	Waves.update(state)
 	Formation.march_groups(state)
 	Gates.update(state)
+	Pickups.update(state)
 	Formation.assign_slots(state)
 	Melee.update(state)
 	Formation.move_soldiers(state)
@@ -91,7 +92,17 @@ static func _parse_wave(w: Variant) -> Dictionary:
 					return {"error": "group event needs integer %s" % k}
 			if int(e["count"]) < 1 or int(e["count"]) > BattleRules.GROUP_CAP or int(e["x"]) < 0 or int(e["x"]) > BattleRules.TRACK_W or int(e["speed"]) < 1 or int(e["speed"]) > BattleRules.ENEMY_MAX_SPEED:
 				return {"error": "group event out of range"}
-			events.append({"t": int(e["t"]), "kind": "group", "count": int(e["count"]), "x": int(e["x"]), "speed": int(e["speed"])})
+			var enemy: String = String(e.get("enemy", "grunt"))
+			if not (enemy in BattleRules.KIND_NAMES):
+				return {"error": "enemy must be one of %s" % str(BattleRules.KIND_NAMES)}
+			events.append({"t": int(e["t"]), "kind": "group", "count": int(e["count"]), "x": int(e["x"]), "speed": int(e["speed"]), "enemy": enemy})
+		elif kind == "pickup":
+			if not _is_int(e.get("x")) or int(e["x"]) < 0 or int(e["x"]) > BattleRules.TRACK_W:
+				return {"error": "pickup needs integer x from 0 to %d" % BattleRules.TRACK_W}
+			var weapon: String = String(e.get("weapon", ""))
+			if not (weapon in BattleRules.WEAPON_NAMES) or weapon == "rifle":
+				return {"error": "pickup weapon must be rapid, spread or heavy"}
+			events.append({"t": int(e["t"]), "kind": "pickup", "x": int(e["x"]), "weapon": weapon})
 		elif kind == "strip":
 			var panels: Variant = e.get("panels")
 			if typeof(panels) != TYPE_ARRAY or (panels as Array).size() < 2 or (panels as Array).size() > 3:
@@ -106,7 +117,7 @@ static func _parse_wave(w: Variant) -> Dictionary:
 				clean.append([String(p[0]), n])
 			events.append({"t": int(e["t"]), "kind": "strip", "panels": clean})
 		else:
-			return {"error": "event kind must be group or strip"}
+			return {"error": "event kind must be group, strip or pickup"}
 	return {"wave": {"events": events}}
 
 static func _is_int(v: Variant) -> bool:

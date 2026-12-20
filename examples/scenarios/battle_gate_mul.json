@@ -1,7 +1,7 @@
 {
   "schema": "battle-1",
   "name": "battle_gate_mul",
-  "description": "20 allies hold the squad on the far right (target_x 1.0; the 6-column formation has half-width 5*225=1125, so the squad center clamps to TRACK_W 10000 - 1125 = 8875) and cross the same 2-panel strip [add 12 | mul 2] as battle_gate_add. squad_x 8875 is inside panel 1 [5000, 10000], so the mul applies: min(ARMY_CAP 300, 20 * 2) = 40 allies (contract 'Gates': mul is min(cap, c * n); the last panel includes TRACK_W). Ally crossing happens once per strip at tick 899 (observed): strip z=45000 at tick 0, -50/tick, crossing at strip.z <= 0. The far group at t=5000 keeps wave 0 open so no generated wave interferes.",
+  "description": "Strip timing (contract v2): spawns at tick 0 with z 54000, then z = 54000 - 90 * (tick + 1); an ally at z crosses at the first tick with strip.z <= z, so the front row (z 0) crosses at tick 599 and a row at -450 r near tick 599 + 5 r. 20 allies hold the far right, all inside panel 1 [5000, 10000] of [add 12 | mul 2] (x 7750-10000, and still inside after growth widens the formation). Every original soldier crosses once and gains 1 clone: 20 + 20 = 40 (cap 1000). Clones have gate = strip id and never cross it.",
   "seed": 102,
   "fixture": {
     "allies": 20,
@@ -46,18 +46,18 @@
     },
     {
       "action": null,
-      "ticks": 600,
+      "ticks": 500,
       "expect": {
         "allies": 20
       }
     },
     {
       "action": null,
-      "ticks": 400,
+      "ticks": 100,
       "expect": {
         "allies": 40,
         "events": {
-          "gate": 1
+          "gate_loss": 0
         }
       }
     },

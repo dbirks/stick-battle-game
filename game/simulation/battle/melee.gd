@@ -180,14 +180,14 @@ static func _attack(state: BattleState, by_id: Dictionary) -> void:
 		if f.hp[fi] <= 0:
 			continue
 		if s.cd[si] == 0 and absi(s.z[si] - f.z[fi]) <= REACH:
-			f.hp[fi] -= _damage(s.team)
-			s.cd[si] = _interval(s.team)
+			f.hp[fi] -= _damage(s.team, s.kind[si])
+			s.cd[si] = _interval(s.team, s.kind[si])
 			state.emit("melee_hit", {"attacker": p >> SORT_SHIFT, "target": fid})
 		elif s.cd[si] > 0:
 			s.cd[si] -= 1
 
-static func _damage(team: int) -> int:
-	return BattleRules.ALLY_DAMAGE if team == BattleRules.ALLY else BattleRules.ENEMY_DAMAGE
+static func _damage(team: int, kind: int) -> int:
+	return BattleRules.ALLY_DAMAGE if team == BattleRules.ALLY else BattleRules.KIND_DAMAGE[kind]
 
-static func _interval(team: int) -> int:
-	return BattleRules.ALLY_ATTACK_INTERVAL if team == BattleRules.ALLY else BattleRules.ENEMY_ATTACK_INTERVAL
+static func _interval(team: int, kind: int) -> int:
+	return BattleRules.ALLY_ATTACK_INTERVAL if team == BattleRules.ALLY else BattleRules.KIND_INTERVAL[kind]

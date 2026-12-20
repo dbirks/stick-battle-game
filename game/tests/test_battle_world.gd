@@ -5,12 +5,12 @@ func test_reset_shape() -> void:
 	var w := BattleWorld.new()
 	w.reset(7, {"allies": 12, "squad_x": 3000})
 	var c: Dictionary = w.canonical()
-	assert_eq(c["schema"], 3, "schema")
+	assert_eq(c["schema"], 4, "schema")
 	assert_eq((c["allies"] as Array).size(), 12, "ally rows")
 	assert_eq(c["seed"], 7, "seed")
 	var keys: Array = c.keys()
 	keys.sort()
-	assert_eq(keys, ["allies", "ally_losses", "bullets", "fixture_waves", "gap_remaining", "groups", "kills", "next_id", "pending", "phase", "rng", "schema", "seed", "squad_x", "strips", "target_x", "tick", "wave", "wave_group_ids", "wave_tick"], "keys")
+	assert_eq(keys, ["allies", "ally_losses", "bullets", "fixture_waves", "gap_remaining", "groups", "kills", "next_id", "pending", "phase", "pickups", "rng", "schema", "seed", "squad_x", "strips", "target_x", "tick", "wave", "wave_group_ids", "wave_tick", "weapon", "weapon_ticks"], "keys")
 
 func test_same_seed_same_hash() -> void:
 	var a := BattleWorld.new()
@@ -30,6 +30,14 @@ func test_parse_fixture() -> void:
 	var ok: Dictionary = BattleWorld.parse_fixture({"allies": 10.0, "waves": [{"events": [{"t": 0, "kind": "group", "count": 20, "x": 5000, "speed": 90}, {"t": 30, "kind": "strip", "panels": [["add", 12], ["mul", 2]]}]}]})
 	assert_true(ok.has("fixture"), "valid fixture accepted: %s" % str(ok))
 	assert_eq(ok["fixture"]["allies"], 10, "allies normalized to int")
+	assert_eq(ok["fixture"]["waves"][0]["events"][0]["enemy"], "grunt", "enemy defaults to grunt")
+	var v2: Dictionary = BattleWorld.parse_fixture({"allies": 1000, "waves": [{"events": [
+		{"t": 0, "kind": "group", "count": 3, "x": 5000, "speed": 90, "enemy": "brute"},
+		{"t": 5, "kind": "pickup", "x": 4000, "weapon": "spread"}]}]})
+	assert_true(v2.has("fixture"), "brute group, pickup and 1000 allies accepted: %s" % str(v2))
+	assert_true(BattleWorld.parse_fixture({"allies": 1001}).has("error"), "allies above ARMY_CAP rejected")
+	assert_true(BattleWorld.parse_fixture({"waves": [{"events": [{"t": 0, "kind": "group", "count": 3, "x": 5000, "speed": 90, "enemy": "dragon"}]}]}).has("error"), "unknown enemy rejected")
+	assert_true(BattleWorld.parse_fixture({"waves": [{"events": [{"t": 0, "kind": "pickup", "x": 5000, "weapon": "rifle"}]}]}).has("error"), "rifle pickup rejected")
 
 
 func test_bullets_hit_across_formation_column_parity() -> void:
@@ -103,8 +111,9 @@ func test_generated_waves_respect_group_cap_and_budget() -> void:
 			for e: Dictionary in events:
 				if e["kind"] == "group":
 					assert_true(int(e["count"]) >= 1 and int(e["count"]) <= BattleRules.GROUP_CAP, "wave %d group size %d within 1..GROUP_CAP" % [wave, e["count"]])
-					total += int(e["count"])
-			var low: int = 6 + 5 * wave + 2 * wave * wave
+					if String(e.get("enemy", "grunt")) == "grunt":
+						total += int(e["count"])
+			var low: int = 8 + 6 * wave + 3 * wave * wave
 			assert_true(total >= low and total <= low + 3, "wave %d total %d is the budget" % [wave, total])
 
 
@@ -145,7 +154,7 @@ func test_enemy_gates_never_push_alive_enemies_past_the_cap() -> void:
 	w.reset(1, {"allies": 1, "squad_x": 5000, "waves": [{"events": events}]})
 	var peak: int = 0
 	var gates: int = 0
-	for i: int in 400:
+	for i: int in 700:
 		for e: Dictionary in w.step():
 			if e["type"] == "gate" and e["team"] == BattleRules.ENEMY:
 				gates += 1
@@ -156,6 +165,9 @@ func test_enemy_gates_never_push_alive_enemies_past_the_cap() -> void:
 
 
 func test_gate_removing_a_paired_ally_frees_its_partner() -> void:
+	# v2 (ADR-0014): 3 allies -> cols 2: slot 0 at x 4775 and slot 1 at x 5225 in the front row
+	# (z 0), slot 2 behind (z -450). Strip [sub 1 | add 1] at z 0 moves to -90 this tick, so the
+	# front row crosses: slot 0 (panel 0, seen 0 -> removed), slot 1 (panel 1, add 1 -> +1).
 	var w := BattleWorld.new()
 	w.reset(1, {"allies": 3, "squad_x": 5000})
 	var s: BattleState = w.state
@@ -163,10 +175,52 @@ func test_gate_removing_a_paired_ally_frees_its_partner() -> void:
 	g.engaged = true
 	var e: int = g.soldiers.add(s.new_id(), 5000, 600, BattleRules.ENEMY_HP)
 	s.groups.append(g)
-	s.allies.foe[2] = g.soldiers.id[e]
-	g.soldiers.foe[e] = s.allies.id[2]
-	var strip := GateStrip.make(s.new_id(), BattleRules.ALLY_FRONT_Z, 0, [["sub", 1], ["sub", 1]])
+	var removed_id: int = s.allies.id[0]
+	s.allies.foe[0] = g.soldiers.id[e]
+	g.soldiers.foe[e] = removed_id
+	var strip := GateStrip.make(s.new_id(), BattleRules.ALLY_FRONT_Z, 0, [["sub", 1], ["add", 1]])
 	s.strips.append(strip)
 	Gates.update(s)
-	assert_eq(s.allies.size(), 2, "sub 1 removed the highest slot")
+	assert_eq(s.allies.size(), 3, "3 - 1 (sub panel) + 1 (add panel)")
+	assert_eq(s.allies.index_of(removed_id), -1, "the paired front-left ally was removed")
 	assert_eq(g.soldiers.foe[e], -1, "the removed ally's partner is free")
+
+
+func test_no_soldier_crosses_a_strip_twice_in_long_runs() -> void:
+	# ADR-0014: once per (strip, soldier), for both teams, over seeded runs with steering.
+	for seed: int in [1, 2, 3]:
+		var w := BattleWorld.new()
+		w.reset(seed, {})
+		var seen: Dictionary = {}
+		var dupes: int = 0
+		var crossings: int = 0
+		for i: int in 4000:
+			if i % 200 == 0:
+				w.set_target_x((i * 37 + seed * 1000) % 10001)
+			for e: Dictionary in w.step():
+				if e["type"] != "gate":
+					continue
+				for sid: Variant in e["crossers"]:
+					var key: String = "%d:%d" % [int(e["strip"]), int(sid)]
+					crossings += 1
+					if seen.has(key):
+						dupes += 1
+					seen[key] = true
+				assert_true(int(e["after"]) >= 0, "gate never makes a negative count")
+			if w.state.phase != "running":
+				break
+		assert_true(crossings > 0, "seed %d: soldiers crossed strips" % seed)
+		assert_eq(dupes, 0, "seed %d: a soldier crossed one strip twice" % seed)
+
+
+func test_allies_fire_with_no_enemies_near() -> void:
+	# Owner v2: "they need to be shooting all the time".
+	var w := BattleWorld.new()
+	w.reset(1, {"allies": 40, "waves": [{"events": [{"t": 2000, "kind": "group", "count": 1, "x": 5000, "speed": 1}]}]})
+	var shots: int = 0
+	for i: int in 80:
+		for e: Dictionary in w.step():
+			if e["type"] == "shot":
+				shots += 1
+	# Each of 40 allies fires once per 40-tick rifle interval: 80 ticks -> 80 shots.
+	assert_eq(shots, 80, "every ally fires on cadence with no enemy in range")

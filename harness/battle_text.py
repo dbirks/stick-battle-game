@@ -3,6 +3,8 @@
 The model gets arithmetic consequences, not privileged soldier state.  Panel option ids are
 stable positions (``left``, ``right``, and ``middle`` for three panels); each criterion also
 includes the panel's visible label, so duplicate labels cannot make an answer ambiguous.
+Previews use the protocol's ``ARMY_CAP`` and first-crossing gate math without changing the
+text format consumed by policies.
 """
 
 from __future__ import annotations
@@ -29,6 +31,7 @@ def gate_criteria(obs: BattleObservation, strip: StripObs) -> dict[str, str]:
     """Describe each offered panel's visible effect on our army."""
     result: dict[str, str] = {}
     for key, panel in panel_options(strip).items():
+        # Keep the cap in protocol.py as the single source for the v2 army limit.
         after = panel.apply(obs.ally_count, ARMY_CAP)
         result[key] = f"{panel.label}: our {obs.ally_count} soldiers would become {after}"
     return result

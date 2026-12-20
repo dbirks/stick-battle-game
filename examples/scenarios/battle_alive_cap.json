@@ -1,25 +1,110 @@
 {
   "schema": "battle-1",
   "name": "battle_alive_cap",
-  "description": "ADR-0013 alive-enemy cap under gates (found by the independent review, 2026-12-20). One ally faces six 100-soldier groups (x 1000..8500, speed 150) and a [mul 2 | mul 2] strip, all at t=0. Without the clamp, the gates double every group and 1200 enemies are alive by tick 150. With it, enemy growth is limited to the room under MAX_ALIVE_ENEMIES (600): the first groups to cross hit the cap and the rest cross with no room (cap == before). The invariant checks living enemies <= 600 after every step and re-derives each gate result from the event's cap.",
+  "description": "ADR-0013 with gates: six 100-groups (exactly MAX_ALIVE_ENEMIES 600) overtake [mul 2 | mul 2] near tick 267-330. Room under the alive cap is 0, so no clone may appear: every group stays 100. The single ally stands at x 0, out of every group's lane (groups at x 6000-7000, half-width 2700), and the fixture ends before contact (tick 462). The old gate code (no room clamp) grows them to 1200.",
   "seed": 113,
   "fixture": {
     "allies": 1,
+    "squad_x": 0,
     "waves": [
-      {"events": [
-        {"t": 0, "kind": "strip", "panels": [["mul", 2], ["mul", 2]]},
-        {"t": 0, "kind": "group", "count": 100, "x": 1000, "speed": 150},
-        {"t": 0, "kind": "group", "count": 100, "x": 2500, "speed": 150},
-        {"t": 0, "kind": "group", "count": 100, "x": 4000, "speed": 150},
-        {"t": 0, "kind": "group", "count": 100, "x": 5500, "speed": 150},
-        {"t": 0, "kind": "group", "count": 100, "x": 7000, "speed": 150},
-        {"t": 0, "kind": "group", "count": 100, "x": 8500, "speed": 150}
-      ]}
+      {
+        "events": [
+          {
+            "t": 0,
+            "kind": "strip",
+            "panels": [
+              [
+                "mul",
+                2
+              ],
+              [
+                "mul",
+                2
+              ]
+            ]
+          },
+          {
+            "t": 0,
+            "kind": "group",
+            "count": 100,
+            "x": 6000,
+            "speed": 150
+          },
+          {
+            "t": 0,
+            "kind": "group",
+            "count": 100,
+            "x": 6200,
+            "speed": 150
+          },
+          {
+            "t": 0,
+            "kind": "group",
+            "count": 100,
+            "x": 6400,
+            "speed": 150
+          },
+          {
+            "t": 0,
+            "kind": "group",
+            "count": 100,
+            "x": 6600,
+            "speed": 150
+          },
+          {
+            "t": 0,
+            "kind": "group",
+            "count": 100,
+            "x": 6800,
+            "speed": 150
+          },
+          {
+            "t": 0,
+            "kind": "group",
+            "count": 100,
+            "x": 7000,
+            "speed": 150
+          },
+          {
+            "t": 5000,
+            "kind": "group",
+            "count": 1,
+            "x": 5000,
+            "speed": 80
+          }
+        ]
+      }
     ]
   },
   "steps": [
-    {"action": null, "ticks": 100, "expect": {"events": {"gate": 0}}},
-    {"action": null, "ticks": 50, "expect": {"events": {"gate": 6}}},
-    {"action": null, "ticks": 50, "expect": {"events": {"gate": 0}}}
+    {
+      "action": {
+        "kind": "move",
+        "target_x": 0.0
+      },
+      "ticks": 200,
+      "expect": {
+        "events": {
+          "gate": 0
+        }
+      }
+    },
+    {
+      "action": null,
+      "ticks": 250,
+      "expect": {
+        "group_counts": [
+          100,
+          100,
+          100,
+          100,
+          100,
+          100
+        ],
+        "events": {
+          "gate_loss": 0
+        }
+      }
+    }
   ]
 }

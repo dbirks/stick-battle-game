@@ -1,8 +1,8 @@
 """Unit tests for the battle scenario runner (harness/battle_scenario.py).
 
-Covers the invariant checker on hand-made states/events (repeated gate, negative
-count, duplicate kill id), the scenario loader (bad files rejected, CLI exit 2), and
-one real Godot run of battle_gate_add (skipped when the pinned Godot is missing).
+Covers the invariant checker on hand-made schema-4 states/events (per-soldier gates,
+negative count, duplicate kill id), the scenario loader (bad files rejected, CLI exit 2),
+and one real Godot run of battle_gate_add (skipped when the pinned Godot is missing).
 """
 
 from __future__ import annotations
@@ -19,6 +19,8 @@ from harness.battle_scenario import (
     load_scenario,
     main,
 )
+from harness.battle_text import gate_criteria
+from harness.protocol import ARMY_CAP, BattleObservation, GatePanelObs, StripObs
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 GODOT_BIN = _REPO_ROOT / ".tools/godot/4.7.2/godot"
@@ -29,22 +31,40 @@ requires_godot = pytest.mark.skipif(
 )
 
 
-def _ally(id_: int, hp: int = 30, slot: int = 0) -> list[Any]:
-    return [id_, 5000, 0, hp, 0, slot, -1]
+def _ally(id_: int, hp: int = 30, slot: int = 0, kind: int = 0, gate: int = 0) -> list[Any]:
+    return [id_, 5000, 0, hp, 0, slot, -1, kind, gate]
 
 
-def _group(id_: int, soldiers: list[list[Any]]) -> dict[str, Any]:
+def _enemy(id_: int, hp: int = 30, slot: int = 0, kind: int = 0) -> list[Any]:
+    return _ally(id_, hp, slot, kind, 2147483647)
+
+
+def _group(id_: int, soldiers: list[list[Any]], kind: int = 0) -> dict[str, Any]:
     return {"id": id_, "x": 5000, "z": 10000, "speed": 100, "engaged": False,
-            "wave": 0, "soldiers": soldiers}
+            "wave": 0, "kind": kind, "soldiers": soldiers}
+
+
+def _gate(**changes: Any) -> dict[str, Any]:
+    event: dict[str, Any] = {
+        "type": "gate", "tick": 10, "strip": 6, "team": 0, "group": -1, "panel": 0,
+        "op": "mul", "n": 2, "seen": 0, "crossers": [1, 2], "added": 2,
+        "removed": [], "before": 2, "after": 4, "cap": ARMY_CAP,
+    }
+    event.update(changes)
+    return event
+
+
+def _loss(id_: int, tick: int = 10, team: int = 0) -> dict[str, Any]:
+    return {"type": "gate_loss", "tick": tick, "id": id_, "team": team}
 
 
 def _state(**overrides: Any) -> dict[str, Any]:
     state: dict[str, Any] = {
-        "schema": 3, "tick": 10, "seed": 1, "rng": 7, "phase": "running", "wave": 0,
+        "schema": 4, "tick": 10, "seed": 1, "rng": 7, "phase": "running", "wave": 0,
         "wave_tick": 5, "gap_remaining": 0, "next_id": 100, "squad_x": 5000, "target_x": -1,
-        "kills": 0, "ally_losses": 0,
+        "kills": 0, "ally_losses": 0, "weapon": 0, "weapon_ticks": 0,
         "allies": [_ally(1), _ally(2)],
-        "groups": [], "bullets": [], "strips": [],
+        "groups": [], "bullets": [], "strips": [], "pickups": [],
         "pending": [], "fixture_waves": [], "wave_group_ids": [],
     }
     state.update(overrides)
@@ -55,22 +75,18 @@ def _state(**overrides: Any) -> dict[str, Any]:
 
 
 def test_clean_state_has_no_violations() -> None:
-    assert InvariantTracker().check(_state(), []) == []
-    group = _group(50, [_ally(51), _ally(52, hp=29)])
+    assert InvariantTracker().check(_state(bullets=[[500, 5000, 100, 100, 1, 10]]), []) == []
+    group = _group(50, [_enemy(51), _enemy(52, hp=29)])
     assert InvariantTracker().check(_state(groups=[group]), []) == []
 
 
-def test_repeated_gate_event_is_flagged() -> None:
+def test_gate_events_may_repeat_for_disjoint_crossers() -> None:
     tracker = InvariantTracker()
-    gate = {"type": "gate", "tick": 899, "strip": 6, "team": 0, "group": -1,
-            "op": "add", "n": 12, "before": 5, "after": 17}
-    assert tracker.check(_state(), [dict(gate)]) == []
-    violations = tracker.check(_state(), [dict(gate)])
-    assert any("repeated gate" in v for v in violations), violations
-    # A different (strip, team, group) key is a new crossing, not a repeat.
-    other = {"type": "gate", "tick": 900, "strip": 7, "team": 1, "group": 9,
-             "op": "div", "n": 2, "before": 40, "after": 20}
-    assert tracker.check(_state(), [other]) == []
+    first = _gate()
+    assert tracker.check(_state(), [first]) == []
+    # Multiple ticks/panels for one army are normal with per-soldier gates.
+    second = _gate(tick=11, panel=1, crossers=[3, 4], before=4, after=6)
+    assert tracker.check(_state(), [second]) == []
 
 
 def test_negative_count_is_flagged() -> None:
@@ -116,7 +132,7 @@ def test_defeat_iff_zero_allies() -> None:
 
 
 def test_caps_and_hp_bounds_and_unique_ids() -> None:
-    allies = [_ally(i + 1) for i in range(301)]
+    allies = [_ally(i + 1) for i in range(ARMY_CAP + 1)]
     violations = InvariantTracker().check(_state(allies=allies), [])
     assert any("ARMY_CAP" in v for v in violations), violations
     group = _group(50, [_ally(1000 + i) for i in range(201)])
@@ -136,6 +152,123 @@ def test_caps_and_hp_bounds_and_unique_ids() -> None:
     violations = InvariantTracker().check(
         _state(allies=[_ally(7)], groups=[_group(50, [_ally(7)])]), [])
     assert any("duplicate soldier id" in v for v in violations), violations
+
+
+# --- Per-soldier gate events --------------------------------------------------------------
+
+
+def test_mul_gate_re_derives_added_with_cap_room() -> None:
+    # 998 + min(2 crossers * (3 - 1), 1000 - 998) = 1000.
+    event = _gate(before=998, crossers=[1, 2], n=3, added=2, after=1000)
+    assert InvariantTracker().check(_state(), [event]) == []
+    bad = _gate(before=998, crossers=[1, 2], n=3, added=1, after=999)
+    violations = InvariantTracker().check(_state(), [bad])
+    assert any("mul added" in v for v in violations), violations
+
+
+def test_add_gate_first_crossing_and_later_crossing() -> None:
+    first = _gate(op="add", n=12, before=5, crossers=[1, 2], added=12, after=17)
+    assert InvariantTracker().check(_state(), [first]) == []
+    later = _gate(op="add", n=12, seen=1, before=5, crossers=[3], added=0, after=5)
+    assert InvariantTracker().check(_state(), [later]) == []
+    bad = _gate(op="add", n=12, seen=1, before=5, crossers=[3], added=2, after=7)
+    violations = InvariantTracker().check(_state(), [bad])
+    assert any("add added" in v for v in violations), violations
+
+
+def test_add_gate_cannot_remove_crossers() -> None:
+    event = _gate(op="add", n=2, before=5, crossers=[1, 2], added=2,
+                  removed=[1], after=6)
+    violations = InvariantTracker().check(_state(), [event, _loss(1)])
+    assert any("add removed" in v for v in violations), violations
+
+
+def test_sub_gate_uses_seen_and_crosser_index() -> None:
+    # seen=1, n=3 removes crosser indices 0 and 1: ids 1 and 2.
+    event = _gate(op="sub", n=3, seen=1, crossers=[1, 2, 3, 4], added=0,
+                  removed=[1, 2], before=10, after=8)
+    events = [event, _loss(1), _loss(2)]
+    assert InvariantTracker().check(_state(), events) == []
+    bad = dict(event, removed=[2], after=9)
+    violations = InvariantTracker().check(_state(), [bad, _loss(2)])
+    assert any("sub removed" in v for v in violations), violations
+
+
+def test_div_gate_uses_seen_and_crosser_index() -> None:
+    # seen=1, n=2 removes odd (seen+j) values: ids 1, 3 and 5.
+    event = _gate(op="div", n=2, seen=1, crossers=[1, 2, 3, 4, 5], added=0,
+                  removed=[1, 3, 5], before=10, after=7)
+    events = [event, _loss(1), _loss(3), _loss(5)]
+    assert InvariantTracker().check(_state(), events) == []
+    bad = dict(event, removed=[1, 3], after=8)
+    violations = InvariantTracker().check(_state(), [bad, _loss(1), _loss(3)])
+    assert any("div removed" in v for v in violations), violations
+
+
+def test_gate_removed_ids_must_be_crossers() -> None:
+    event = _gate(removed=[99], after=3)
+    violations = InvariantTracker().check(_state(), [event, _loss(99)])
+    assert any("subset of crossers" in v for v in violations), violations
+
+
+def test_gate_caps_are_team_specific() -> None:
+    bad_ally = _gate(cap=ARMY_CAP - 1)
+    violations = InvariantTracker().check(_state(), [bad_ally])
+    assert any("ally cap" in v for v in violations), violations
+    good_group = _gate(team=1, group=50, cap=10)
+    assert InvariantTracker().check(_state(), [good_group]) == []
+    for cap in (1, 201):
+        bad_group = _gate(team=1, group=50, cap=cap, added=0 if cap == 1 else 2,
+                          after=2 if cap == 1 else 4)
+        violations = InvariantTracker().check(_state(), [bad_group])
+        assert any("group cap" in v for v in violations), violations
+
+
+def test_soldier_cannot_cross_same_strip_twice_across_steps() -> None:
+    tracker = InvariantTracker()
+    assert tracker.check(_state(), [_gate()]) == []
+    second = _gate(tick=11, panel=1, crossers=[1, 3], before=4, after=6)
+    violations = tracker.check(_state(), [second])
+    assert any("crossed strip 6 twice" in v for v in violations), violations
+    # The same soldier may cross a different strip.
+    other_strip = InvariantTracker()
+    assert other_strip.check(_state(), [_gate()]) == []
+    assert other_strip.check(_state(), [_gate(strip=7, crossers=[1, 3], before=4, after=6)]) == []
+
+
+def test_gate_loss_must_match_same_tick_team_and_be_unique() -> None:
+    event = _gate(op="sub", n=1, crossers=[1, 2], added=0, removed=[1], before=2, after=1)
+    assert InvariantTracker().check(_state(), [event, _loss(1)]) == []
+    for losses in ([], [_loss(1, tick=11)], [_loss(1, team=1)], [_loss(1), _loss(1)]):
+        violations = InvariantTracker().check(_state(), [event, *losses])
+        assert any("gate_loss" in v for v in violations), (losses, violations)
+
+
+def test_schema4_rows_and_kind_hp_bounds() -> None:
+    group = _group(50, [_enemy(51, hp=300, kind=1)], kind=1)
+    assert InvariantTracker().check(_state(groups=[group]), []) == []
+    bad_hp = _group(50, [_enemy(51, hp=301, kind=1)], kind=1)
+    assert any("hp" in v for v in InvariantTracker().check(_state(groups=[bad_hp]), []))
+    bad_row = _state(allies=[[1, 5000, 0, 30, 0, 0, -1]])
+    assert any("9 fields" in v for v in InvariantTracker().check(bad_row, []))
+    bad_bullet = _state(bullets=[[500, 5000, 100, 100, 1]])
+    assert any("6 fields" in v for v in InvariantTracker().check(bad_bullet, []))
+
+
+def test_gate_preview_uses_v2_cap_and_preserves_format() -> None:
+    strip = StripObs(id=1, z=0.5, ally_crossed=False, panels=(
+        GatePanelObs(x0=0.0, x1=0.5, op="mul", n=2),
+        GatePanelObs(x0=0.5, x1=1.0, op="div", n=2),
+    ))
+    obs = BattleObservation(
+        tick=0, viewport=(540, 960), phase="running", wave=0, kills=0, ally_losses=0,
+        over=False, ally_count=601, ally_x=0.5, ally_half_width=0.1, groups=(), strips=(strip,),
+    )
+    # 601 * 2 is capped at 1000; division keeps ceil(601 / 2) = 301 first crossers.
+    assert gate_criteria(obs, strip) == {
+        "left": "x2: our 601 soldiers would become 1000",
+        "right": "/2: our 601 soldiers would become 301",
+    }
 
 
 # --- Scenario loader ----------------------------------------------------------------------
@@ -184,7 +317,7 @@ def _bad_files() -> list[tuple[str, Any]]:
         ("expect-events-non-int", _mutate({}, expect={"events": {"gate": "1"}})),
         ("fixture-unknown-key", {**base, "fixture": {"allies": 5, "bogus": 1}}),
         ("fixture-allies-zero", {**base, "fixture": {"allies": 0}}),
-        ("fixture-allies-over-cap", {**base, "fixture": {"allies": 301}}),
+        ("fixture-allies-over-cap", {**base, "fixture": {"allies": ARMY_CAP + 1}}),
         ("strip-one-panel", {**base, "fixture": {"waves": [{"events": [
             {"t": 0, "kind": "strip", "panels": [["add", 5]]}]}]}}),
         ("mul-n-one", {**base, "fixture": {"waves": [{"events": [
@@ -218,6 +351,18 @@ def test_loader_accepts_valid_file(tmp_path: Path) -> None:
     assert scenario.steps[0].expect["events"] == {"gate": 1}
 
 
+def test_loader_accepts_v2_group_and_pickup_events(tmp_path: Path) -> None:
+    raw = _base()
+    raw["fixture"]["waves"] = [{"events": [
+        {"t": 0, "kind": "group", "count": 2, "x": 5000, "speed": 100, "enemy": "brute"},
+        {"t": 1, "kind": "pickup", "x": 5000, "weapon": "rapid"},
+    ]}]
+    scenario = load_scenario(_write(tmp_path, raw))
+    events = scenario.fixture["waves"][0]["events"]
+    assert events[0]["enemy"] == "brute"
+    assert events[1] == {"t": 1, "kind": "pickup", "x": 5000, "weapon": "rapid"}
+
+
 def test_loader_rejects_missing_file(tmp_path: Path) -> None:
     with pytest.raises(ScenarioError):
         load_scenario(tmp_path / "does-not-exist.json")
@@ -249,9 +394,11 @@ def test_battle_gate_add_real_godot_run(tmp_path: Path) -> None:
                for line in (tmp_path / "battle_gate_add.trace.jsonl").read_text().splitlines()]
     gates = [event for record in records for event in record.get("events", [])
              if event.get("type") == "gate"]
-    assert len(gates) == 1
-    assert (gates[0]["op"], gates[0]["n"], gates[0]["before"], gates[0]["after"]) == \
-        ("add", 12, 5, 17)
+    # v2 per-soldier gates: the front row's 3 crossers trigger add 12 once (5 -> 17); the
+    # 2 back-row crossers arrive later with seen 3 and add nothing.
+    assert len(gates) == 2
+    assert [(g["op"], g["n"], g["seen"], len(g["crossers"]), g["added"], g["before"], g["after"])
+            for g in gates] == [("add", 12, 0, 3, 12, 5, 17), ("add", 12, 3, 2, 0, 17, 17)]
     final_state = records[-1]["state"]
     assert len(final_state["allies"]) == 17
     assert final_state["phase"] == "running"
@@ -267,15 +414,11 @@ def test_battle_restart_repeat_two_is_deterministic(tmp_path: Path) -> None:
 
 
 def test_invariant_flags_gate_math_that_breaks_the_contract() -> None:
-    """Orchestrator: a negative or otherwise wrong gate result is flagged from the event alone."""
-    from harness.battle_scenario import InvariantTracker
-
     checker = InvariantTracker()
-    state = _state(allies=[], phase="defeat")
-    bad = {"type": "gate", "strip": 7, "team": 0, "group": -1, "op": "sub", "n": 10, "before": 5, "after": -5}
-    assert any("contract says 0" in v for v in checker.check(state, [bad]))
-    good = dict(bad, strip=8, after=0)
-    assert not any("contract says" in v for v in InvariantTracker().check(state, [good]))
+    bad = _gate(after=5)
+    assert any("after" in v for v in checker.check(_state(), [bad]))
+    good = _gate(strip=7)
+    assert InvariantTracker().check(_state(), [good]) == []
 
 
 def test_invariant_flags_alive_enemies_above_the_cap() -> None:
@@ -283,9 +426,8 @@ def test_invariant_flags_alive_enemies_above_the_cap() -> None:
     from harness.battle_scenario import InvariantTracker
     from harness.protocol import MAX_ALIVE_ENEMIES
 
-    soldiers = [[1000 + i, 5000, 9000, 30, 0, i, -1] for i in range(MAX_ALIVE_ENEMIES // 3 + 1)]
-    groups = [{"id": 900 + g, "x": 5000, "z": 9000, "speed": 100, "engaged": False, "wave": 0,
-               "soldiers": [[r[0] + 10000 * g] + r[1:] for r in soldiers]} for g in range(3)]
+    soldiers = [_enemy(1000 + i) for i in range(MAX_ALIVE_ENEMIES // 3 + 1)]
+    groups = [_group(900 + g, [[r[0] + 10000 * g] + r[1:] for r in soldiers]) for g in range(3)]
     violations = InvariantTracker().check(_state(groups=groups), [])
     assert any("MAX_ALIVE_ENEMIES" in v for v in violations), violations
 

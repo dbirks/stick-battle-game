@@ -1,10 +1,8 @@
 class_name Waves extends RefCounted
-## Worker `waves`: fixture and generated waves, spawning, clear check (contract "Waves").
-## Integers only. Static functions only; all mutation happens on the passed BattleState.
+## Fixture and generated waves, spawning, and clear checks (contract "Waves").
+## All gameplay values are integers; mutation is limited to the supplied BattleState.
 
-## Tick-order step 3. In the gap, counts gap_remaining down and starts the next wave
-## when it hits 0. While a wave runs, emits every pending event whose t equals
-## wave_tick, then advances wave_tick by one.
+## Tick-order step 3. Start a wave when the gap reaches zero, then emit due events.
 static func update(state: BattleState) -> void:
 	if state.wave_tick == -1:
 		state.gap_remaining -= 1
@@ -30,7 +28,7 @@ static func _start_wave(state: BattleState) -> void:
 	state.wave_tick = 0
 	state.emit("wave_start", {"wave": state.wave})
 
-## Stable sort by t: events with equal t keep their original order (contract draw order).
+## Stable sort by t: events with equal t keep their fixture/draw order.
 static func _sort_pending_by_t(state: BattleState) -> void:
 	var n: int = state.pending.size()
 	for i: int in range(1, n):
@@ -41,14 +39,13 @@ static func _sort_pending_by_t(state: BattleState) -> void:
 			j -= 1
 		state.pending[j + 1] = ev
 
-## Emits every pending event that is due (t <= wave_tick), in pending order. A due group
-## that would take the living enemies above MAX_ALIVE_ENEMIES waits, and so does every
-## later group (order is kept); strips never wait (ADR-0013). With nothing waiting this is
-## exactly "emit when t == wave_tick", since wave_tick advances by one.
+## Emit due events in pending order. Group and strip holds are independent: a held
+## group holds later groups, and a held strip holds later strips, but pickups never wait.
 static func _emit_due(state: BattleState) -> void:
 	var t: int = state.wave_tick
-	var alive: int = -1
+	var alive: int = state.alive_enemy_count()
 	var groups_held: bool = false
+	var strips_held: bool = false
 	var i: int = 0
 	while i < state.pending.size():
 		var ev: Dictionary = state.pending[i]
@@ -58,41 +55,62 @@ static func _emit_due(state: BattleState) -> void:
 		match String(ev["kind"]):
 			"group":
 				var count: int = int(ev["count"])
-				if not groups_held:
-					if alive < 0:
-						alive = state.alive_enemy_count()
-					groups_held = alive + count > BattleRules.MAX_ALIVE_ENEMIES
-				if groups_held:
+				if groups_held or alive + count > BattleRules.MAX_ALIVE_ENEMIES:
+					groups_held = true
 					i += 1
 					continue
 				state.pending.remove_at(i)
-				_spawn_group(state, count, int(ev["x"]), int(ev["speed"]))
+				_spawn_group(state, ev)
 				alive += count
 			"strip":
+				if strips_held or _strip_too_close(state):
+					strips_held = true
+					i += 1
+					continue
 				state.pending.remove_at(i)
 				_spawn_strip(state, ev["panels"] as Array)
+			"pickup":
+				state.pending.remove_at(i)
+				_spawn_pickup(state, ev)
 			_:
 				state.pending.remove_at(i)
 
-static func _spawn_group(state: BattleState, count: int, x: int, speed: int) -> void:
+static func _strip_too_close(state: BattleState) -> bool:
+	if state.strips.is_empty():
+		return false
+	var newest: GateStrip = state.strips[state.strips.size() - 1]
+	return newest.z > BattleRules.STRIP_SPAWN_Z - BattleRules.STRIP_MIN_GAP
+
+static func _spawn_group(state: BattleState, ev: Dictionary) -> void:
+	var count: int = int(ev["count"])
+	var x: int = int(ev["x"])
+	var kind: int = BattleRules.KIND_NAMES.find(String(ev.get("enemy", "grunt")))
 	var gid: int = state.new_id()
-	var group := EnemyGroup.new(gid, x, BattleRules.SPAWN_Z, speed, state.wave)
+	var group: EnemyGroup = EnemyGroup.new(gid, x, BattleRules.SPAWN_Z, int(ev["speed"]), state.wave, kind)
 	state.groups.append(group)
 	state.wave_group_ids.append(gid)
+	var size: int = BattleRules.KIND_SIZE[kind]
 	for i: int in range(count):
-		var off: Vector2i = Formation.slot_offset(i, count)
-		group.soldiers.add(state.new_id(), x + off.x, BattleRules.SPAWN_Z + off.y, BattleRules.ENEMY_HP)
+		var off: Vector2i = Formation.slot_offset(i, count, size)
+		group.soldiers.add(state.new_id(), x + off.x, BattleRules.SPAWN_Z + off.y,
+			BattleRules.KIND_HP[kind], kind)
 	state.emit("group_spawn", {"id": gid, "count": count, "x": x})
 
 static func _spawn_strip(state: BattleState, panels: Array) -> void:
 	var sid: int = state.new_id()
-	var strip := GateStrip.make(sid, BattleRules.STRIP_SPAWN_Z, state.wave, panels)
+	var strip: GateStrip = GateStrip.make(sid, BattleRules.STRIP_SPAWN_Z, state.wave, panels)
 	state.strips.append(strip)
 	Gates.on_strip_spawned(state, strip)
 	state.emit("strip_spawn", {"id": sid})
 
-## Tick-order step 11. The wave is cleared once every event is emitted and no group
-## from this wave survives. Emits wave_cleared, increments wave and starts the gap.
+static func _spawn_pickup(state: BattleState, ev: Dictionary) -> void:
+	var weapon: int = BattleRules.WEAPON_NAMES.find(String(ev["weapon"]))
+	var id: int = state.new_id()
+	var pickup: Pickup = Pickup.new(id, BattleRules.STRIP_SPAWN_Z, int(ev["x"]), weapon)
+	state.pickups.append(pickup)
+	state.emit("pickup_spawn", {"id": id, "weapon": weapon})
+
+## Tick-order step 11: no pending events and no surviving group from this wave.
 static func check_clear(state: BattleState) -> void:
 	if state.wave_tick < 0 or not state.pending.is_empty():
 		return
@@ -104,43 +122,58 @@ static func check_clear(state: BattleState) -> void:
 	state.wave_tick = -1
 	state.gap_remaining = BattleRules.WAVE_GAP
 
-## Generated wave w (0-based). Every value is drawn with rng.next() % range in the
-## contract's exact order: budget, group count, per group (x, speed, t), then strips.
+## Generated wave w (0-based). RNG draws deliberately follow the contract recipe order.
 static func _generate(state: BattleState) -> Array:
 	var w: int = state.wave
-	var budget: int = 6 + 5 * w + 2 * w * w + state.rng.next() % 4
-	# At least enough groups that none exceeds GROUP_CAP; the rng draw is kept either way.
+	var budget: int = 8 + 6 * w + 3 * w * w + state.rng.next() % 4
 	var group_count: int = maxi(1 + state.rng.next() % mini(3, 1 + w / 2),
-			(budget + BattleRules.GROUP_CAP - 1) / BattleRules.GROUP_CAP)
+		(budget + BattleRules.GROUP_CAP - 1) / BattleRules.GROUP_CAP)
 	var events: Array = []
 	var base: int = budget / group_count
 	var extra: int = budget % group_count
+	var lead: int = BattleRules.GROUP_LEAD if w < 2 else 0
 	for gi: int in range(group_count):
 		var x: int = 1500 + state.rng.next() % 7001
-		var speed: int = 80 + state.rng.next() % 41
-		# In waves 0 and 1 (one strip) groups start GROUP_LEAD later, so the allies reach
-		# the strip before the first fight and the first gate choice decides the start.
-		var lead: int = BattleRules.GROUP_LEAD if w < 2 else 0
+		var speed: int = 110 + state.rng.next() % 41
 		var t: int = lead + gi * (60 + state.rng.next() % 61)
 		var count: int = base + (1 if gi < extra else 0)
-		events.append({"t": t, "kind": "group", "count": count, "x": x, "speed": speed})
-	var strip_count: int = 1 + (1 if w >= 2 else 0)
+		events.append({"t": t, "kind": "group", "count": count, "x": x, "speed": speed, "enemy": "grunt"})
+	if w >= 2:
+		var brute_x: int = 1500 + state.rng.next() % 7001
+		events.append({"t": 90, "kind": "group", "count": mini(12, w - 1),
+			"x": brute_x, "speed": BattleRules.KIND_SPEED[BattleRules.BRUTE], "enemy": "brute"})
+	if w >= 5:
+		var giant_x: int = 1500 + state.rng.next() % 7001
+		events.append({"t": 150, "kind": "group", "count": mini(6, (w - 2) / 3),
+			"x": giant_x, "speed": BattleRules.KIND_SPEED[BattleRules.GIANT], "enemy": "giant"})
+	if w % 5 == 4:
+		events.append({"t": 200, "kind": "group", "count": 1, "x": 5000,
+			"speed": BattleRules.KIND_SPEED[BattleRules.BOSS], "enemy": "boss"})
+	var strip_count: int = 2 + mini(2, w / 2)
 	for si: int in range(strip_count):
-		var t: int = 30 + si * 240
-		var panel_count: int = 3 if w >= 3 else 2
+		var t: int = 30 + si * 150
+		var panel_count: int = 2 if w < 2 else 3
 		var panels: Array = []
-		# Panels from {add 5..15, mul 2..3} first; exactly one panel from
-		# {sub 3..12, div 2} inserted at index rng % panel_count, so its side is not predictable.
-		for pi: int in range(panel_count - 1):
-			if state.rng.next() % 2 == 0:
-				panels.append(["add", 5 + state.rng.next() % 11])
+		var has_mul: bool = false
+		for _pi: int in range(panel_count - 1):
+			var r: int = state.rng.next() % 10
+			if r < 6 or has_mul:
+				panels.append(["add", 3 + 2 * w + state.rng.next() % (8 + 2 * w)])
 			else:
 				panels.append(["mul", 2 + state.rng.next() % 2])
-		var bad: Array
-		if state.rng.next() % 2 == 0:
-			bad = ["sub", 3 + state.rng.next() % 10]
-		else:
+				has_mul = true
+		var bad: Array = []
+		var bad_r: int = state.rng.next() % 3
+		if bad_r == 0:
+			bad = ["sub", 3 + w + state.rng.next() % (5 + w)]
+		elif bad_r == 1:
 			bad = ["div", 2]
+		else:
+			bad = ["div", 3 if w >= 4 else 2]
 		panels.insert(state.rng.next() % panel_count, bad)
 		events.append({"t": t, "kind": "strip", "panels": panels})
+	if w >= 1:
+		var weapon: String = String(BattleRules.WEAPON_NAMES[1 + state.rng.next() % 3])
+		var pickup_x: int = 1500 + state.rng.next() % 7001
+		events.append({"t": 105, "kind": "pickup", "x": pickup_x, "weapon": weapon})
 	return events

@@ -1,0 +1,53 @@
+{
+  "schema": "battle-1",
+  "name": "battle_boss",
+  "description": "ADR-0016: a boss (KIND_HP 3000, extra hit radius 900) walks at x 5000 into 40 allies' rifle fire. It dies after exactly 300 hits, before contact (tick near 867). Out of range until tick near 312: no hit in ticks 0-299; 300 hit events and 1 kill in ticks 300-899.",
+  "seed": 116,
+  "fixture": {
+    "allies": 40,
+    "waves": [
+      {
+        "events": [
+          {
+            "t": 0,
+            "kind": "group",
+            "count": 1,
+            "x": 5000,
+            "speed": 80,
+            "enemy": "boss"
+          },
+          {
+            "t": 5000,
+            "kind": "group",
+            "count": 1,
+            "x": 5000,
+            "speed": 80
+          }
+        ]
+      }
+    ]
+  },
+  "steps": [
+    {
+      "action": null,
+      "ticks": 300,
+      "expect": {
+        "events": {
+          "hit": 0
+        }
+      }
+    },
+    {
+      "action": null,
+      "ticks": 600,
+      "expect": {
+        "kills": 1,
+        "events": {
+          "hit": 300,
+          "kill": 1,
+          "engage": 0
+        }
+      }
+    }
+  ]
+}

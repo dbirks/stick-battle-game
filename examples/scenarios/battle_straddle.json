@@ -1,0 +1,90 @@
+{
+  "schema": "battle-1",
+  "name": "battle_straddle",
+  "description": "Strip timing (contract v2): spawns at tick 0 with z 54000, then z = 54000 - 90 * (tick + 1); an ally at z crosses at the first tick with strip.z <= z, so the front row (z 0) crosses at tick 599 and a row at -450 r near tick 599 + 5 r. Per-soldier gates (ADR-0014). 2 allies stand in one row at x 4775 and 5225, straddling strip 1 [mul 3 | sub 1]: the left one gains 2 clones, the right one is removed: 3 (2 gate events, 1 gate_loss). Strip 2 [mul 2 | mul 2] (t 150, front row crosses at tick 749) is newer than strip 1, so the clones cross it too: every one of the 3 gains 1 clone: 6.",
+  "seed": 114,
+  "fixture": {
+    "allies": 2,
+    "waves": [
+      {
+        "events": [
+          {
+            "t": 0,
+            "kind": "strip",
+            "panels": [
+              [
+                "mul",
+                3
+              ],
+              [
+                "sub",
+                1
+              ]
+            ]
+          },
+          {
+            "t": 150,
+            "kind": "strip",
+            "panels": [
+              [
+                "mul",
+                2
+              ],
+              [
+                "mul",
+                2
+              ]
+            ]
+          },
+          {
+            "t": 5000,
+            "kind": "group",
+            "count": 1,
+            "x": 5000,
+            "speed": 80
+          }
+        ]
+      }
+    ]
+  },
+  "steps": [
+    {
+      "action": null,
+      "ticks": 560,
+      "expect": {
+        "allies": 2
+      }
+    },
+    {
+      "action": null,
+      "ticks": 140,
+      "expect": {
+        "allies": 3,
+        "events": {
+          "gate": 2,
+          "gate_loss": 1
+        }
+      }
+    },
+    {
+      "action": null,
+      "ticks": 200,
+      "expect": {
+        "allies": 6,
+        "events": {
+          "gate_loss": 0
+        }
+      }
+    },
+    {
+      "action": null,
+      "ticks": 300,
+      "expect": {
+        "allies": 6,
+        "events": {
+          "gate": 0
+        }
+      }
+    }
+  ]
+}

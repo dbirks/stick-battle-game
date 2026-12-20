@@ -21,14 +21,15 @@ func _add_ally(t: Troops, p_id: int, p_x: int, p_hp: int, p_slot: int = FRONT_SL
 	slot[i] = p_slot
 	t.slot = slot
 
-func _add_foe(t: Troops, p_id: int, p_x: int, p_hp: int, p_slot: int = FRONT_SLOT) -> void:
-	var i: int = t.add(p_id, p_x, Melee.ENEMY_FOE_Z, p_hp)
+func _add_foe(t: Troops, p_id: int, p_x: int, p_hp: int, p_slot: int = FRONT_SLOT,
+		p_kind: int = BattleRules.GRUNT) -> void:
+	var i: int = t.add(p_id, p_x, Melee.ENEMY_FOE_Z, p_hp, p_kind)
 	var slot: PackedInt32Array = t.slot
 	slot[i] = p_slot
 	t.slot = slot
 
-func _group(p_id: int, soldiers: Troops) -> EnemyGroup:
-	var g: EnemyGroup = EnemyGroup.new(p_id, soldiers.x[0], BattleRules.CONTACT_Z, 0, 0)
+func _group(p_id: int, soldiers: Troops, p_kind: int = BattleRules.GRUNT) -> EnemyGroup:
+	var g: EnemyGroup = EnemyGroup.new(p_id, soldiers.x[0], BattleRules.CONTACT_Z, 0, 0, p_kind)
 	g.engaged = true
 	g.soldiers = soldiers
 	return g
@@ -60,6 +61,13 @@ func _duel_state() -> BattleState:
 	var foes: Troops = _foes(10)
 	_add_foe(foes, 2, 5000, 100)
 	return _state(allies, [_group(10, foes)])
+
+func _kind_duel_state(p_kind: int, p_ally_hp: int, p_foe_hp: int) -> BattleState:
+	var allies: Troops = _allies()
+	_add_ally(allies, 2, 5000, p_ally_hp)
+	var foes: Troops = _foes(10)
+	_add_foe(foes, 1, 5000, p_foe_hp, FRONT_SLOT, p_kind)
+	return _state(allies, [_group(10, foes, p_kind)])
 
 func test_duel_trades_on_intervals() -> void:
 	var st: BattleState = _duel_state()
@@ -193,3 +201,43 @@ func test_pairs_hold_contact_line_through_reslotting() -> void:
 	assert_eq(allies.tz[allies.index_of(1)], Melee.ALLY_FOE_Z, "ally target stays on the contact line")
 	assert_eq(foes.tz[foes.index_of(2)], Melee.ENEMY_FOE_Z, "enemy target stays on the contact line")
 	assert_eq(allies.z[allies.index_of(1)], Melee.ALLY_FOE_Z, "ally stands on the contact line")
+
+func test_brute_kills_full_hp_ally_in_one_hit() -> void:
+	# KIND_DAMAGE[BRUTE] = 30, so the 30 hp ally takes 30 - 30 = 0 damage.
+	var st: BattleState = _kind_duel_state(BattleRules.BRUTE, 30, 300)
+	var hits: Array[Dictionary] = _run(st, 1)
+	assert_eq(st.allies.hp[st.allies.index_of(2)], 0, "one brute hit kills a full-hp ally")
+	assert_eq(hits.size(), 1, "the dead ally cannot counterattack")
+	assert_eq(hits[0]["attacker"], 1, "the brute made the hit")
+	assert_eq(st.groups[0].soldiers.cd[st.groups[0].soldiers.index_of(1)], 45,
+		"brute cooldown is KIND_INTERVAL[BRUTE] = 45")
+
+func test_brute_uses_45_tick_kind_interval() -> void:
+	# Three brute hits deal 3 * 30 = 90: 1000 - 90 = 910 ally hp remaining.
+	# cd = 45 is set on tick 0, ticks 1..45 count it down, and the next attack
+	# is tick 46; the same 45-tick cooldown gives attacks on ticks 46 and 92.
+	# The ally's unchanged 10 damage on ticks 0, 31 and 62 leaves 1000 - 30 = 970.
+	var st: BattleState = _kind_duel_state(BattleRules.BRUTE, 1000, 1000)
+	var hits: Array[Dictionary] = _run(st, 93)
+	var brute_ticks: Array[int] = []
+	for e: Dictionary in hits:
+		if e["attacker"] == 1:
+			brute_ticks.append(e["tick"])
+	assert_eq(brute_ticks, [0, 46, 92], "brute attacks after each 45-tick cooldown")
+	assert_eq(st.allies.hp[st.allies.index_of(2)], 910, "three brute hits deal 90 damage")
+	assert_eq(st.groups[0].soldiers.hp[st.groups[0].soldiers.index_of(1)], 970,
+		"ally damage remains unchanged")
+
+func test_giant_hit_deals_60_damage() -> void:
+	# KIND_DAMAGE[GIANT] = 60: 100 - 60 = 40 ally hp remaining.
+	# The ally then counters for 10: 1000 - 10 = 990 enemy hp remaining.
+	var st: BattleState = _kind_duel_state(BattleRules.GIANT, 100, 1000)
+	var hits: Array[Dictionary] = _run(st, 1)
+	assert_eq(hits.size(), 2, "giant hit and ally counterattack")
+	assert_eq(hits[0]["attacker"], 1, "the giant acts first by soldier id")
+	assert_eq(hits[0]["target"], 2, "the giant targets the ally")
+	assert_eq(st.allies.hp[st.allies.index_of(2)], 40, "giant deals exactly 60 damage")
+	assert_eq(st.groups[0].soldiers.hp[st.groups[0].soldiers.index_of(1)], 990,
+		"ally counterattack still deals 10")
+	assert_eq(st.groups[0].soldiers.cd[st.groups[0].soldiers.index_of(1)], 60,
+		"giant cooldown is KIND_INTERVAL[GIANT] = 60")

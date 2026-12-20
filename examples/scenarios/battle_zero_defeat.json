@@ -1,8 +1,8 @@
 {
   "schema": "battle-1",
   "name": "battle_zero_defeat",
-  "description": "5 allies hold left (target_x 0.0, squad center 450) and cross a strip [sub 10 | sub 10] at tick 899 (observed; strip z=45000 at tick 0, -50/tick, crossing at strip.z <= 0). Panel 0 applies: max(0, 5 - 10) = 0 (contract 'Gates': sub is max(0, c - n); removed soldiers emit gate_loss and are not counted as kills or ally_losses). With no allies left the phase becomes defeat (contract 'Gates': allies reduced to 0 set the phase to defeat), so the step expects allies 0, phase defeat, one gate event, 5 gate_loss events. The far group at t=5000 keeps wave 0 open so no generated wave interferes before the crossing.",
-  "seed": 105,
+  "description": "Strip timing (contract v2): spawns at tick 0 with z 54000, then z = 54000 - 90 * (tick + 1); an ally at z crosses at the first tick with strip.z <= z, so the front row (z 0) crosses at tick 599 and a row at -450 r near tick 599 + 5 r. 5 allies on the far left cross [sub 10 | sub 10] in panel 0: crosser j is removed while seen + j < 10, so all 5 go (3 at tick 599, the 2 re-slotted to the front row a couple of ticks later): 2 gate events, 5 gate_loss, defeat.",
+  "seed": 104,
   "fixture": {
     "allies": 5,
     "waves": [
@@ -46,7 +46,7 @@
     },
     {
       "action": null,
-      "ticks": 600,
+      "ticks": 500,
       "expect": {
         "allies": 5,
         "phase": "running"
@@ -54,12 +54,12 @@
     },
     {
       "action": null,
-      "ticks": 400,
+      "ticks": 100,
       "expect": {
         "allies": 0,
         "phase": "defeat",
         "events": {
-          "gate": 1,
+          "gate": 2,
           "gate_loss": 5
         }
       }

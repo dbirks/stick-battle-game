@@ -13,17 +13,19 @@ static func cols_for(n: int) -> int:
 	var value: int = n * 3 / 2
 	return clampi(_ceil_sqrt(value), 1, BattleRules.MAX_COLS)
 
-## (off_x, row * SPACING) for slot i of n soldiers.
-static func slot_offset(i: int, n: int) -> Vector2i:
+## (off_x, row * SPACING * size) for slot i of n soldiers.
+static func slot_offset(i: int, n: int, size: int = 1) -> Vector2i:
 	var cols: int = cols_for(n)
 	var row: int = i / cols
 	var col: int = i % cols
+	var half_spacing: int = BattleRules.HALF_SPACING * size
+	var spacing: int = BattleRules.SPACING * size
 	var off_x: int
 	if 2 * col < cols - 1:
-		off_x = -(((cols - 1) - 2 * col) * BattleRules.HALF_SPACING)
+		off_x = -(((cols - 1) - 2 * col) * half_spacing)
 	else:
-		off_x = (2 * col - (cols - 1)) * BattleRules.HALF_SPACING
-	return Vector2i(off_x, row * BattleRules.SPACING)
+		off_x = (2 * col - (cols - 1)) * half_spacing
+	return Vector2i(off_x, row * spacing)
 
 static func move_squad(state: BattleState) -> void:
 	if state.target_x != -1:
@@ -39,7 +41,7 @@ static func move_squad(state: BattleState) -> void:
 
 static func march_groups(state: BattleState) -> void:
 	for g: EnemyGroup in state.groups:
-		var g_half: int = (cols_for(g.soldiers.size()) - 1) * BattleRules.HALF_SPACING
+		var g_half: int = (cols_for(g.soldiers.size()) - 1) * BattleRules.HALF_SPACING * BattleRules.KIND_SIZE[g.kind]
 		g.x = BattleRules.TRACK_W / 2 if 2 * g_half > BattleRules.TRACK_W else clampi(g.x, g_half, BattleRules.TRACK_W - g_half)
 		if g.engaged:
 			continue
@@ -52,15 +54,15 @@ static func march_groups(state: BattleState) -> void:
 ## Every mutation keeps each army in slot order (remove_dead and gate losses keep order, gate gains
 ## append), so re-slotting is a renumbering by index with no sort. Hot path: no per-soldier calls.
 static func assign_slots(state: BattleState) -> void:
-	_assign(state.allies, state.squad_x, BattleRules.ALLY_FRONT_Z, -1)
+	_assign(state.allies, state.squad_x, BattleRules.ALLY_FRONT_Z, -1, 1)
 	for g: EnemyGroup in state.groups:
-		_assign(g.soldiers, g.x, g.z, 1)
+		_assign(g.soldiers, g.x, g.z, 1, BattleRules.KIND_SIZE[g.kind])
 
-static func _assign(t: Troops, center_x: int, front_z: int, z_sign: int) -> void:
+static func _assign(t: Troops, center_x: int, front_z: int, z_sign: int, size: int) -> void:
 	var n: int = t.size()
 	var cols: int = cols_for(n)
-	var hs: int = BattleRules.HALF_SPACING
-	var sp: int = BattleRules.SPACING
+	var hs: int = BattleRules.HALF_SPACING * size
+	var sp: int = BattleRules.SPACING * size
 	var slots: PackedInt32Array = t.slot
 	var txs: PackedInt32Array = t.tx
 	var tzs: PackedInt32Array = t.tz

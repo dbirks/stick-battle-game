@@ -15,6 +15,9 @@ var allies: Troops = Troops.new(BattleRules.ALLY, -1)
 var groups: Array[EnemyGroup] = []
 var bullets: Shots = Shots.new()
 var strips: Array[GateStrip] = []
+var pickups: Array[Pickup] = []
+var weapon: int = BattleRules.RIFLE
+var weapon_ticks: int = 0  # ticks left on a pickup weapon; at 0 the army has the rifle
 var kills: int = 0
 var ally_losses: int = 0
 var fixture_waves: Array = []
@@ -119,11 +122,15 @@ func canonical() -> Dictionary:
 	var strip_rows: Array = []
 	for st: GateStrip in strips:
 		strip_rows.append(st.canonical())
+	var pickup_rows: Array = []
+	for pk: Pickup in pickups:
+		pickup_rows.append(pk.row())
 	return {
-		"schema": 3, "tick": tick, "seed": seed, "rng": rng.state, "phase": phase,
+		"schema": 4, "tick": tick, "seed": seed, "rng": rng.state, "phase": phase,
 		"wave": wave, "wave_tick": wave_tick, "gap_remaining": gap_remaining, "next_id": next_id,
 		"squad_x": squad_x, "target_x": target_x, "kills": kills, "ally_losses": ally_losses,
 		"allies": ally_rows, "groups": group_rows, "bullets": bullet_rows, "strips": strip_rows,
+		"pickups": pickup_rows, "weapon": weapon, "weapon_ticks": weapon_ticks,
 		"pending": pending.duplicate(true), "fixture_waves": fixture_waves.duplicate(true),
 		"wave_group_ids": wave_group_ids.duplicate(),
 	}

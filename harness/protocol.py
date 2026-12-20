@@ -167,14 +167,20 @@ class GatePanelObs:
     n: int
 
     def apply(self, count: int, cap: int) -> int:
-        """The contract's integer gate math, for planning and consequence text."""
+        """Preview a first crossing with the whole army in this panel.
+
+        The decision observation does not contain per-soldier positions, so this is a
+        planning preview rather than the event oracle's exact per-crosser calculation.
+        With ``seen == 0`` and every soldier crossing, division keeps the first of each
+        group and therefore rounds up, not down.
+        """
         if self.op == "add":
             return min(cap, count + self.n)
         if self.op == "sub":
             return max(0, count - self.n)
         if self.op == "mul":
             return min(cap, count * self.n)
-        return count // self.n
+        return (count + self.n - 1) // self.n
 
     @property
     def center(self) -> float:
@@ -257,7 +263,7 @@ class BattleObservation:
         return min(ahead, key=lambda s: (s.z, s.id)) if ahead else None
 
 
-ARMY_CAP = 300
+ARMY_CAP = 1000
 GROUP_CAP = 200
 MAX_ALIVE_ENEMIES = 600  # ADR-0013: most enemies alive at once
 

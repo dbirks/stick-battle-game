@@ -6,11 +6,11 @@ func _add_ally(state: BattleState, id: int, slot: int) -> int:
 	state.allies.slot[i] = slot
 	return i
 
-func _make_group(state: BattleState, group_id: int, count: int, z: int, reverse_order: bool = false) -> EnemyGroup:
-	var g: EnemyGroup = EnemyGroup.new(group_id, 5000, z, 100, 0)
+func _make_group(state: BattleState, group_id: int, count: int, z: int, reverse_order: bool = false, kind: int = BattleRules.GRUNT) -> EnemyGroup:
+	var g: EnemyGroup = EnemyGroup.new(group_id, 5000, z, 100, 0, kind)
 	for i: int in count:
 		var source_i: int = count - 1 - i if reverse_order else i
-		var j: int = g.soldiers.add(1000 + group_id * 100 + source_i, 0, 0, BattleRules.ENEMY_HP)
+		var j: int = g.soldiers.add(1000 + group_id * 100 + source_i, 0, 0, BattleRules.KIND_HP[kind], kind)
 		g.soldiers.slot[j] = source_i
 	state.groups.append(g)
 	return g
@@ -167,3 +167,30 @@ func test_move_soldiers_converges_without_overshoot() -> void:
 	assert_eq(state.allies.z[ally], -100, "ally reaches target z")
 	assert_eq(g.soldiers.x[enemy], 700, "enemy reaches target x")
 	assert_eq(g.soldiers.z[enemy], 400, "enemy reaches target z")
+
+func test_slot_offsets_scale_with_kind_size() -> void:
+	# n=5 has three columns; size 2 doubles both 225 and 450.
+	assert_eq(Formation.slot_offset(0, 5, 2), Vector2i(-900, 0), "scaled left offset")
+	assert_eq(Formation.slot_offset(3, 5, 2), Vector2i(-900, 900), "scaled second row")
+	assert_eq(Formation.slot_offset(4, 5, 3), Vector2i(0, 1350), "size 3 row spacing")
+
+func test_big_group_targets_and_center_clamp_use_kind_size() -> void:
+	var state: BattleState = BattleState.new()
+	var giant: EnemyGroup = _make_group(state, 7, 4, 600, false, BattleRules.GIANT)
+	Formation.assign_slots(state)
+	# Giant size 3: columns are -1350, 0, 1350 and the second row is 1350 behind.
+	var expected_x: Array[int] = [3650, 5000, 6350, 3650]
+	var expected_z: Array[int] = [600, 600, 600, 1950]
+	for i: int in range(giant.soldiers.size()):
+		assert_eq(giant.soldiers.tx[i], expected_x[i], "giant target x %d" % i)
+		assert_eq(giant.soldiers.tz[i], expected_z[i], "giant target z %d" % i)
+
+	var brute: EnemyGroup = _make_group(state, 8, 5, 600, false, BattleRules.BRUTE)
+	brute.engaged = true
+	# Five soldiers have three columns: half-width = 2 * 225 * size 2 = 900.
+	brute.x = 0
+	Formation.march_groups(state)
+	assert_eq(brute.x, 900, "brute left clamp uses scaled half-width")
+	brute.x = 10000
+	Formation.march_groups(state)
+	assert_eq(brute.x, 9100, "brute right clamp uses scaled half-width")

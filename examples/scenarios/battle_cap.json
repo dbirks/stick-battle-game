@@ -1,10 +1,10 @@
 {
   "schema": "battle-1",
   "name": "battle_cap",
-  "description": "200 allies (the fixture maximum below ARMY_CAP) stand at squad_x 5000 (the 18-column formation half-width is 17*225 = 3825, so 5000 needs no clamping) and cross a strip [mul 2 | mul 2] at tick 899 (observed; strip z=45000 at tick 0, -50/tick, crossing at strip.z <= 0). squad_x 5000 is panel 1's x0, and the last panel includes TRACK_W, so panel 1 applies: min(ARMY_CAP 300, 200 * 2) = 300 (contract 'Gates': mul is min(cap, c * n); gate results are capped at ARMY_CAP). The far group at t=5000 keeps wave 0 open so no generated wave interferes.",
-  "seed": 106,
+  "description": "Strip timing (contract v2): spawns at tick 0 with z 54000, then z = 54000 - 90 * (tick + 1); an ally at z crosses at the first tick with strip.z <= z, so the front row (z 0) crosses at tick 599 and a row at -450 r near tick 599 + 5 r. 600 allies (18 columns, 34 rows) cross [mul 2 | mul 2]. Each crosser gains 1 clone until room = ARMY_CAP 1000 - size runs out after 400 crossers: 1000. The sweep of the last row ends near tick 764; nothing after.",
+  "seed": 103,
   "fixture": {
-    "allies": 200,
+    "allies": 600,
     "waves": [
       {
         "events": [
@@ -36,26 +36,26 @@
   "steps": [
     {
       "action": null,
-      "ticks": 600,
+      "ticks": 500,
       "expect": {
-        "allies": 200
+        "allies": 600
       }
     },
     {
       "action": null,
       "ticks": 400,
       "expect": {
-        "allies": 300,
+        "allies": 1000,
         "events": {
-          "gate": 1
+          "gate_loss": 0
         }
       }
     },
     {
       "action": null,
-      "ticks": 200,
+      "ticks": 300,
       "expect": {
-        "allies": 300,
+        "allies": 1000,
         "events": {
           "gate": 0
         }

@@ -1,0 +1,72 @@
+{
+  "schema": "battle-1",
+  "name": "battle_pickup",
+  "description": "ADR-0016: a spread pickup at x 5000 reaches the front row (x 4550-5450, inside [3800, 6200)) at tick 599 and is taken. 5 allies each fire once per 40 ticks: ticks 0-559 rifle, 5 x 14 = 70 shots; ticks 600-999 spread (3 bullets per shot), 5 x 10 x 3 = 150; the timer (900, decremented from tick 599) runs out at tick 1498, so ticks 1500-1899 are rifle again: 5 x 10 = 50.",
+  "seed": 117,
+  "fixture": {
+    "allies": 5,
+    "waves": [
+      {
+        "events": [
+          {
+            "t": 0,
+            "kind": "pickup",
+            "x": 5000,
+            "weapon": "spread"
+          },
+          {
+            "t": 5000,
+            "kind": "group",
+            "count": 1,
+            "x": 5000,
+            "speed": 80
+          }
+        ]
+      }
+    ]
+  },
+  "steps": [
+    {
+      "action": null,
+      "ticks": 560,
+      "expect": {
+        "events": {
+          "shot": 70,
+          "pickup_spawn": 1,
+          "pickup": 0
+        }
+      }
+    },
+    {
+      "action": null,
+      "ticks": 40,
+      "expect": {
+        "events": {
+          "pickup": 1
+        }
+      }
+    },
+    {
+      "action": null,
+      "ticks": 400,
+      "expect": {
+        "events": {
+          "shot": 150
+        }
+      }
+    },
+    {
+      "action": null,
+      "ticks": 500
+    },
+    {
+      "action": null,
+      "ticks": 400,
+      "expect": {
+        "events": {
+          "shot": 50
+        }
+      }
+    }
+  ]
+}

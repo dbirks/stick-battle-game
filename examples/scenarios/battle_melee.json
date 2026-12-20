@@ -1,7 +1,7 @@
 {
   "schema": "battle-1",
   "name": "battle_melee",
-  "description": "10 allies vs one 42-soldier group (x=5000, speed 100), no strips, run 3000 ticks. Exact outcome recorded from an actual run after the HIT_RADIUS fix (2026-12-20). Fire (contract 'Fire': allies fire once a group front is within FIRE_RANGE) kills 33 before contact; the group engages around tick 593 (CONTACT_Z 600); the remaining 9 die in melee (contract 'Melee': front rows pair element i with element i) while 3 allies die, and the group is destroyed. Result: 7 allies, kills 42, ally_losses 3, phase running (the far group at t=5000 keeps wave 0 open). Steps 2-4 confirm the quiet state.",
+  "description": "Recorded regression lock (v2, 2026-12-20), not derived by hand: 10 allies at the centre fire at a 60-group (x 5000, speed 150) from when it comes in range, then fight it in melee from contact (tick 462). Values were read from a run and checked for consistency: kill events equal enemy kills plus ally losses in each step (36 + 5 = 41, then 8 + 5 = 13), and 60 - 44 = 16 enemies remain. The group wins: the allies are wiped out in ticks 600-1199. The oracle's invariants (one kill per death, ally_losses reconciliation) run on every step.",
   "seed": 107,
   "fixture": {
     "allies": 10,
@@ -11,9 +11,9 @@
           {
             "t": 0,
             "kind": "group",
-            "count": 42,
+            "count": 60,
             "x": 5000,
-            "speed": 100
+            "speed": 150
           },
           {
             "t": 5000,
@@ -31,14 +31,14 @@
       "action": null,
       "ticks": 600,
       "expect": {
-        "allies": 10,
+        "allies": 5,
         "group_counts": [
-          9
+          24
         ],
-        "kills": 33,
+        "kills": 36,
         "phase": "running",
         "events": {
-          "kill": 33,
+          "kill": 41,
           "engage": 1
         }
       }
@@ -47,12 +47,14 @@
       "action": null,
       "ticks": 600,
       "expect": {
-        "allies": 7,
-        "group_counts": [],
-        "kills": 42,
+        "allies": 0,
+        "group_counts": [
+          16
+        ],
+        "kills": 44,
+        "phase": "defeat",
         "events": {
-          "kill": 12,
-          "group_destroyed": 1
+          "kill": 13
         }
       }
     },
@@ -60,28 +62,14 @@
       "action": null,
       "ticks": 600,
       "expect": {
-        "allies": 7,
-        "kills": 42,
+        "allies": 0,
+        "group_counts": [
+          16
+        ],
+        "kills": 44,
         "events": {
           "kill": 0
         }
-      }
-    },
-    {
-      "action": null,
-      "ticks": 600,
-      "expect": {
-        "allies": 7,
-        "kills": 42
-      }
-    },
-    {
-      "action": null,
-      "ticks": 600,
-      "expect": {
-        "allies": 7,
-        "kills": 42,
-        "phase": "running"
       }
     }
   ]

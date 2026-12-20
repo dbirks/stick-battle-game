@@ -1,4 +1,4 @@
-# 3D battle contract (v1, canonical schema 3)
+# 3D battle contract (v2, canonical schema 4)
 
 Shared contract for every worker on the 3D battle (ADR-0009, plan in docs/plan-3d.md). The orchestrator owns this file. Workers read it and never edit it. If something is wrong or unclear, say so in your NOTES and pick the most literal reading.
 
@@ -18,30 +18,51 @@ Shared contract for every worker on the 3D battle (ADR-0009, plan in docs/plan-3
 | `MAX_COLS` | 18 | widest formation |
 | `SQUAD_SPEED` | 140 | max ally squad-center x move per tick |
 | `SOLDIER_SPEED` | 200 | max soldier move per tick on each axis toward its target |
-| `ARMY_CAP` | 300 | most allies; gate results are capped here |
+| `ARMY_CAP` | 1000 | most allies; gate results are capped here (v2; ADR-0015) |
 | `GROUP_CAP` | 200 | most soldiers in one enemy group |
 | `START_ALLIES` | 5 | allies after reset (unless the fixture says otherwise) |
 | `START_X` | 5000 | squad center after reset |
 | `ALLY_FRONT_Z` | 0 | z of the ally front row; rows behind are at negative z |
 | `CONTACT_Z` | 600 | an enemy group stops and engages when its front z ≤ this |
 | `MELEE_GAP` | 150 | paired melee soldiers stand at `CONTACT_Z / 2 ∓ MELEE_GAP` |
-| `SPAWN_Z` | 60000 | z of a new enemy group's front |
-| `STRIP_SPAWN_Z` | 45000 | z of a new gate strip |
-| `GATE_SPEED` | 50 | gate strip z decrease per tick |
+| `SPAWN_Z` | 70000 | z of a new enemy group's front |
+| `STRIP_SPAWN_Z` | 54000 | z of a new gate strip or pickup |
+| `STRIP_MIN_GAP` | 9000 | a due strip event waits while the newest strip's z > `STRIP_SPAWN_Z - STRIP_MIN_GAP`, so strips never overlap |
+| `GATE_SPEED` | 90 | gate strip and pickup z decrease per tick |
 | `DESPAWN_Z` | -6000 | strips and bullets beyond `[DESPAWN_Z, SPAWN_Z + 20000]` are removed |
-| `FIRE_INTERVAL` | 40 | an ally fires when `(tick + id * 7) % FIRE_INTERVAL == 0` and some enemy group front is ≤ `FIRE_RANGE` |
-| `FIRE_RANGE` | 40000 | bullets also die after travelling this far |
+| `FIRE_RANGE` | 45000 | bullets also die after travelling this far |
 | `BULLET_SPEED` | 1200 | bullet z increase per tick |
-| `HIT_RADIUS` | 300 | bullet hits when `abs(dx) <= HIT_RADIUS` and the enemy's z is in `[z_before - ENEMY_MAX_SPEED, z_after]`. It must exceed `HALF_SPACING`: at 220, formations of different column parity are offset by exactly 225, and every bullet missed (fixed 2026-12-20). |
+| `HIT_RADIUS` | 300 | bullet hits when `abs(dx) <= HIT_RADIUS + KIND_RADIUS[kind]` and the enemy's z is in `[z_before - ENEMY_MAX_SPEED, z_after]`. It must exceed `HALF_SPACING`: at 220, formations of different column parity are offset by exactly 225, and every bullet missed (fixed 2026-12-20). |
 | `ENEMY_MAX_SPEED` | 150 | fastest enemy group |
-| `BULLET_DAMAGE` | 10 | |
 | `ALLY_HP` / `ALLY_DAMAGE` / `ALLY_ATTACK_INTERVAL` | 30 / 10 / 30 | melee stats |
-| `ENEMY_HP` / `ENEMY_DAMAGE` / `ENEMY_ATTACK_INTERVAL` | 30 / 10 / 33 | melee and bullet target stats |
-| `WAVE_GAP` | 120 | ticks between a wave being cleared and the next wave starting |
-| `GROUP_LEAD` | 480 | extra start delay for generated groups in waves 0 and 1 (see "Waves") |
+| `ENEMY_HP` / `ENEMY_DAMAGE` / `ENEMY_ATTACK_INTERVAL` | 30 / 10 / 33 | grunt stats (= `KIND_*[GRUNT]`) |
+| `WAVE_GAP` | 90 | ticks between a wave being cleared and the next wave starting |
+| `GROUP_LEAD` | 240 | extra start delay for generated groups in waves 0 and 1 (see "Waves") |
 | `MAX_ALIVE_ENEMIES` | 600 | most enemies alive at once; due groups wait while a spawn would exceed it ([ADR-0013](../adr/0013-alive-enemy-cap.md)) |
 
-Every gate strip can be reached: it takes `(45000 - 0) / 50 = 900` ticks to arrive, and crossing the whole track takes `10000 / 140 ≈ 72` ticks.
+Enemy kinds (ADR-0016), arrays indexed by kind `GRUNT 0, BRUTE 1, GIANT 2, BOSS 3`:
+
+| Array | grunt | brute | giant | boss | Meaning |
+|---|---|---|---|---|---|
+| `KIND_HP` | 30 | 300 | 1000 | 3000 | hit points (rifle bullets to kill: 3, 30, 100, 300) |
+| `KIND_DAMAGE` | 10 | 30 | 60 | 100 | melee damage |
+| `KIND_INTERVAL` | 33 | 45 | 60 | 60 | melee attack interval |
+| `KIND_SIZE` | 1 | 2 | 3 | 4 | formation spacing multiplier and view scale |
+| `KIND_RADIUS` | 0 | 300 | 600 | 900 | extra bullet hit radius |
+| `KIND_SPEED` | - | 110 | 90 | 80 | speed of generated big groups |
+
+Weapons (ADR-0016), indexed `RIFLE 0, RAPID 1, SPREAD 2, HEAVY 3`:
+
+| Array | rifle | rapid | spread | heavy |
+|---|---|---|---|---|
+| `WEAPON_INTERVAL` | 40 | 16 | 40 | 60 |
+| `WEAPON_BULLETS` | 1 | 1 | 3 | 1 |
+| `WEAPON_SPREAD_DX` | 0 | 0 | 400 | 0 |
+| `WEAPON_DAMAGE` | 10 | 10 | 10 | 40 |
+
+`WEAPON_TICKS` 900: a picked-up weapon lasts this long. `PICKUP_W` 2400: pickup width. `ENEMY_GATE_NONE` 2147483647.
+
+A strip takes `54000 / 90 = 600` ticks to reach the army; crossing the whole track takes `10000 / 140 ≈ 72` ticks.
 
 ## Data (`game/simulation/battle/*.gd`, orchestrator-owned types)
 
@@ -52,16 +73,19 @@ Every gate strip can be reached: it takes `(45000 - 0) / 50 = 900` ticks to arri
   - `slot`: formation index, where 0 is the front row
   - `tx`, `tz`: movement target
   - `foe`: melee partner's id, or -1
-  - Methods: `size()`, `is_empty()`, `add(id, x, z, hp) -> index` (target = position, `cd` 0, `foe` -1, `slot` = index), `truncate(n)` (drop from the end), `compact(keep: PackedByteArray)` (keep in order), `index_of(id)`, `any_dead()`, `row(i)` = `[id, x, z, hp, cd, slot, foe]`, `rows()`.
-- `EnemyGroup` holds `id`, `x` (fixed center), `z` (front), `speed`, `engaged: bool`, `soldiers: Troops` and `wave`.
-- **Bullets** are `Shots` (`shots.gd`): `PackedInt32Array` columns `id`, `x`, `z`, `z0` (spawn z), `owner`, kept in id order. Methods: `size()`, `is_empty()`, `add(id, x, z, owner) -> index` (`z0 = z`), `compact(keep)`, `row(i)` = `[id, x, z, z0, owner]`, `rows()`.
+  - `kind`: enemy kind (`GRUNT` for allies)
+  - `gate`: the last strip id this soldier crossed (ADR-0014). Allies start at 0; enemies start at `ENEMY_GATE_NONE`.
+  - Methods: `size()`, `is_empty()`, `add(id, x, z, hp, kind = GRUNT, gate = team default) -> index` (target = position, `cd` 0, `foe` -1, `slot` = index), `truncate(n)` (drop from the end), `compact(keep: PackedByteArray)` (keep in order), `index_of(id)`, `any_dead()`, `row(i)` = `[id, x, z, hp, cd, slot, foe, kind, gate]`, `rows()`.
+- `EnemyGroup` holds `id`, `x` (fixed center), `z` (front), `speed`, `engaged: bool`, `soldiers: Troops`, `wave` and `kind` (all its soldiers have this kind).
+- **Bullets** are `Shots` (`shots.gd`): `PackedInt32Array` columns `id`, `x`, `z`, `z0` (spawn z), `owner`, `dmg`, kept in id order. Methods: `size()`, `is_empty()`, `add(id, x, z, owner, dmg) -> index` (`z0 = z`), `compact(keep)`, `row(i)` = `[id, x, z, z0, owner, dmg]`, `rows()`.
 - **Hot-loop rule (measured: 2.6× faster, and correct).** Packed arrays are copy-on-write values. In a loop, copy each column you use into a typed local (`var xs: PackedInt32Array = t.x`), read and write the local, and assign every written column back (`t.x = xs`) before the function returns and before calling anything that reads that army. Never keep a column local across a call that changes the army's size.
 - The removed `BSoldier` and `Bullet` classes have no replacement: there are no soldier objects. Code that needs "a soldier" uses (army, index), or the id.
 - `GatePanel` holds `x0`, `x1`, `op` (`"add" | "sub" | "mul" | "div"`) and `n` (≥ 1; ≥ 2 for `mul` and `div`).
 - `GateStrip` holds these fields:
   - `id`, `z`, `panels: Array[GatePanel]`
-  - `crossed: Array[int]`: enemy group ids already resolved, sorted
-  - `ally_crossed: bool`
+  - `ally_seen`, `enemy_seen: PackedInt32Array`: per panel, how many soldiers of that team have crossed it so far
+  - `ally_crossed: bool`: some ally has crossed
+  - `panel_index(x) -> int`
   - `wave`
 - `BattleState` holds these fields:
   - `tick`, `seed`, `rng: Xorshift32`
@@ -74,6 +98,8 @@ Every gate strip can be reached: it takes `(45000 - 0) / 50 = 900` ticks to arri
   - `groups: Array[EnemyGroup]`, kept sorted by id
   - `bullets: Shots`, kept in id order
   - `strips: Array[GateStrip]`, kept sorted by id
+  - `pickups: Array[Pickup]`, kept sorted by id. `Pickup` (`pickup.gd`) holds `id`, `z`, `x0`, `x1`, `weapon`.
+  - `weapon`, `weapon_ticks`: the army's weapon and the ticks it has left (0 with the rifle)
   - `kills`, `ally_losses`
   - `fixture_waves: Array`: fixture waves not yet started
   - `pending: Array[Dictionary]`: the current wave's not-yet-emitted events
@@ -88,28 +114,34 @@ For `n` soldiers:
 - Slot `i` is at `row = i / cols` and `col = i % cols`.
 - Local x offset: `(2 * col - (cols - 1)) * HALF_SPACING`. When this is negative, compute it as `-(((cols - 1) - 2 * col) * HALF_SPACING)`.
 - Ally slot target: `(squad_x + off_x, ALLY_FRONT_Z - row * SPACING)`.
-- Enemy slot target: `(group.x + off_x, group.z + row * SPACING)`.
+- Enemy slot target: `(group.x + off_x, group.z + row * SPACING)`. For a group of kind `k`, every spacing in these formulas (`SPACING`, `HALF_SPACING`) is multiplied by `KIND_SIZE[k]`, so big enemies stand apart; `slot_offset(i, n, size = 1)` takes the multiplier.
 - Formation half-width: `(cols - 1) * HALF_SPACING`.
 - The squad center is clamped to `[half_w, TRACK_W - half_w]`, or `TRACK_W / 2` if `2 * half_w > TRACK_W`.
 - `Formation.slot_offset(i: int, n: int) -> Vector2i` returns `(off_x, row * SPACING)` for slot `i` of `n`, and `Formation.cols_for(n)` returns `cols`. Waves and Gates use these to place new soldiers directly at their slot target, so nothing else repeats the formula.
 - Order invariant: `allies` and each group's `soldiers` are always in slot order. Removal keeps order, and gate gains append at the end. `assign_slots` relies on this and renumbers by index with no sort.
 - Slots are compact: after any change in membership, a team's soldiers are re-slotted `0..n-1`. Order is kept by the old slot, so survivors step forward and the front row stays full.
 
-## Gates
+## Gates (per soldier, ADR-0014)
 
-- A strip spans the track. With `k` panels (2 or 3), panel `j` covers `x0 = j * TRACK_W / k` to `x1 = (j + 1) * TRACK_W / k`.
-- A group picks the panel whose `[x0, x1)` holds its center x. The last panel includes `TRACK_W`.
-- Math on count `c`, with cap `ARMY_CAP` for allies and, for a group, `min(GROUP_CAP, c + max(0, MAX_ALIVE_ENEMIES - living enemies))`, so a gate never takes the living enemies above `MAX_ALIVE_ENEMIES` (ADR-0013; found by the independent review). The `gate` event reports the cap used:
-  - `add`: `min(cap, c + n)`
-  - `sub`: `max(0, c - n)`
-  - `mul`: `min(cap, c * n)`
-  - `div`: `c / n` (floor)
-- New soldiers get new ids and take the next slots. They start at their slot target with full HP, `cd = 0` and `foe = -1`.
-- Removed soldiers are the highest slots. They emit `gate_loss` and are not counted as kills or `ally_losses`. Their melee partners get `foe = -1`, as in `remove_dead`.
-- **Enemy crossing:** once per (strip, group). It applies when `group.z <= strip.z` and the group id is not in `strip.crossed`. When a strip spawns, every existing group with `z < strip.z` is added to `crossed` without applying anything, because those groups are already past it. Waves calls `Gates.on_strip_spawned(state, strip)` right after adding the strip, and that call does the marking.
-- **Ally crossing:** once per strip. It applies when `strip.z <= ALLY_FRONT_Z` and not `ally_crossed`, using `squad_x`.
-- A group reduced to 0 is removed and emits `group_destroyed`. Allies reduced to 0 set the phase to `defeat`.
+- A strip spans the track. With `k` panels (2 or 3), panel `j` covers `x0 = j * TRACK_W / k` to `x1 = (j + 1) * TRACK_W / k`. A soldier is under the panel whose `[x0, x1)` holds its x; the last panel includes `TRACK_W`.
+- Each tick, strips move `z -= GATE_SPEED`. Then, for each strip in id order, crossings resolve for the allies, then for each group in id order.
+- **Who crosses (once per strip and soldier).** An ally `i` crosses strip `S` when `S.z <= z[i]` and `gate[i] < S.id`. An enemy `i` crosses when `z[i] <= S.z` and `gate[i] > S.id`. Crossing sets `gate[i] = S.id`. Strips never pass each other, so allies meet strips in increasing id order and (faster) enemies in decreasing id order: one integer per soldier is enough.
+- **Strip spawn:** every existing enemy with `z <= S.z` (already past the new strip) gets `gate = min(gate, S.id)`, so it never crosses `S`. Waves calls `Gates.on_strip_spawned(state, strip)` right after adding the strip.
+- **Per panel, per army, per tick:** the crossers of panel `p`, in index order, are numbered `j = 0, 1, ...`. `seen` is the team's counter for `p` (`ally_seen[p]` or `enemy_seen[p]`, shared by all groups) before this tick; afterwards it grows by the crosser count.
+  - `mul k`: each crosser in order gains `k - 1` clones, until the cap's room runs out.
+  - `add n`: if `seen == 0`, `min(n, room)` newcomers join (once per strip and team).
+  - `sub n`: crosser `j` is removed when `seen + j < n`.
+  - `div k`: crosser `j` is removed when `(seen + j) % k != 0` (the first of every `k` stays).
+- **Caps.** Allies: `cap = ARMY_CAP`. A group: `cap = min(GROUP_CAP, before + max(0, MAX_ALIVE_ENEMIES - living enemies))`. `room = max(0, cap - before)`, where `before` is the army's live size just before this panel applies. An army's panels apply in index order.
+- **New soldiers** (clones, newcomers) get new ids and are appended (the next slots). They start at their crosser's position (newcomers at the first crosser's), with full HP for their kind (the group's kind; allies `ALLY_HP`), `cd = 0`, `foe = -1` and `gate = S.id`. So they count as having crossed `S` and every strip the army met before it, and a strip still sweeping the back rows never multiplies them again.
+- **Removed soldiers** each emit `gate_loss` `{id, team}`, are not counted as kills or `ally_losses`, and free their melee partners (`foe = -1`). Removal keeps order (compact).
+- **Event:** one `gate` per panel and army that had crossers this tick: `{strip, team, group (-1 for allies), panel, op, n, seen, crossers: [ids], added, removed: [ids], before, after, cap}`, with `after = before + added - removed.size()`. Clones and newcomers are not in `crossers`.
+- `ally_crossed` becomes true when the first ally crosses. A group reduced to 0 is removed and emits `group_destroyed`. Allies reduced to 0 set the phase to `defeat`.
+- **Despawn:** a strip is removed when `S.z < DESPAWN_Z` and `S.z < (lowest ally z) - SPACING`, so a deep army is fully swept first.
 
+## Pickups (`Pickups`, `pickups.gd`, ADR-0016)
+
+- Each tick (step 5b), every pickup moves `z -= GATE_SPEED`. A pickup resolves on the first tick its `z <= ALLY_FRONT_Z`: if any ally of the front row (`slot < cols(allies)`) has `x` in `[x0, x1)`, the army takes it: `weapon = pickup.weapon`, `weapon_ticks = WEAPON_TICKS`, and it emits `pickup` `{id, weapon, taken: true}`. Otherwise it emits `{id, weapon, taken: false}`. Either way the pickup is removed. A new pickup replaces the current weapon and restarts the timer.
 ## Melee
 
 For each engaged group, in id order:
@@ -118,22 +150,23 @@ For each engaged group, in id order:
 3. Pair element `i` with element `i` for `i < min(len_a, len_b)`.
 4. Pairs persist while both partners live. Pairing runs only for soldiers whose `foe` is -1 or whose partner died.
 5. A paired soldier's target is `(mid_x, CONTACT_Z / 2 - MELEE_GAP)` for the ally and `(mid_x, CONTACT_Z / 2 + MELEE_GAP)` for the enemy, where `mid_x = (a.x + e.x) / 2`.
-6. Attack: a paired soldier with `cd == 0` and `abs(dz) <= 2 * MELEE_GAP + SOLDIER_SPEED` to its partner deals its team's damage and sets `cd` to its attack interval, emitting `melee_hit`. Otherwise `cd` decreases toward 0.
+6. Attack: a paired soldier with `cd == 0` and `abs(dz) <= 2 * MELEE_GAP + SOLDIER_SPEED` to its partner deals its damage and sets `cd` to its attack interval (allies: `ALLY_DAMAGE` / `ALLY_ATTACK_INTERVAL`; an enemy: `KIND_DAMAGE[kind]` / `KIND_INTERVAL[kind]`), emitting `melee_hit`. Otherwise `cd` decreases toward 0.
 7. Damage is applied immediately, in soldier id order, so a soldier at hp ≤ 0 deals no damage later in the same tick.
 
-## Fire
+## Fire (always firing, v2)
 
-- Allies with `foe == -1` fire on the `FIRE_INTERVAL` rule, emitting `shot`.
-- A bullet moves `+BULLET_SPEED`. It then hits the first living enemy soldier, ordered by `(z, id)`, that matches the hit rule; the soldier must have `hp > 0`. The hit deals `BULLET_DAMAGE`, emits `hit`, and removes the bullet.
-- Check a group's bounding box before checking its soldiers.
-
+- Weapon timer first: if `weapon_ticks > 0`, decrement it; when it reaches 0, `weapon = RIFLE`.
+- Allies fire in id order, whether or not enemies are near: an ally with `foe == -1` fires when `(tick + id * 7) % WEAPON_INTERVAL[weapon] == 0`. A shot is `WEAPON_BULLETS[weapon]` bullets at `x + (b - (count - 1) / 2) * WEAPON_SPREAD_DX[weapon]` for `b = 0..count-1` (clamped to `[0, TRACK_W]`), at the ally's z, with `dmg = WEAPON_DAMAGE[weapon]`. Each bullet gets its own id and emits `shot` `{id, owner}`.
+- A bullet moves `+BULLET_SPEED`. It then hits the first living enemy soldier, ordered by `(z, id)`, with `abs(dx) <= HIT_RADIUS + KIND_RADIUS[kind]` and z in `[z_before - ENEMY_MAX_SPEED, z_after]`. The hit deals the bullet's `dmg`, emits `hit` `{bullet, target}`, and removes the bullet. A bullet more than `FIRE_RANGE` from its spawn z is removed.
+- Check a group's bounding box (widened by its kind's radius) before checking its soldiers.
 ## Tick order (`BattleWorld.step()`)
 
 1. Clear `events`. If `phase == "defeat"`: `tick += 1` and return.
 2. `Formation.move_squad`: move `squad_x` toward `target_x`, then clamp.
 3. `Waves.update`: emit due events, which spawn groups and strips.
 4. `Formation.march_groups`: clamp every group's center x to its formation half-width, as for the squad. Then, for each group that is not engaged, `z -= speed`. When `z <= CONTACT_Z`, set `z = CONTACT_Z` and `engaged = true`, and emit `engage`.
-5. `Gates.update`: move strips, resolve crossings, then despawn strips below `DESPAWN_Z`.
+5. `Gates.update`: move strips, resolve per-soldier crossings, despawn swept strips.
+5b. `Pickups.update`: move pickups and resolve the ones that reached the army.
 6. `Formation.assign_slots`: re-slot and set `tx`, `tz` for everyone.
 7. `Melee.update`: pair, override targets for paired soldiers, attack.
 8. `Formation.move_soldiers`: move each soldier toward `(tx, tz)` by at most `SOLDIER_SPEED` per axis.
@@ -148,15 +181,19 @@ For each engaged group, in id order:
 
 ## Waves (`Waves`)
 
-- A wave is `{"events": [{"t": int, "kind": "group", "count": int, "x": int, "speed": int} | {"t": int, "kind": "strip", "panels": [[op, n], ...]}]}`, where `t` counts ticks from the wave's start.
-- Emission (ADR-0013): each tick, pending events with `t <= wave_tick` are emitted in pending order. A due group that would take the living enemies above `MAX_ALIVE_ENEMIES` stays pending, and every later group waits behind it. Strips never wait. A wave cannot clear while any event is pending. With nothing waiting, events are emitted exactly at their `t`.
-- Fixture waves run first. After they are used up, waves are generated from the RNG, so a fixture never leaves the run empty.
-- Generated wave `w` (0-based) works like this:
-  - `budget = 6 + 5 * w + 2 * w * w + rng % 4` enemies, in `max(1 + (rng % min(3, 1 + w / 2)), ceil(budget / GROUP_CAP))` groups of near-equal size. The quadratic term (2026-12-20) makes a strong player fall eventually: with a linear budget the scripted policy survived every seed, because a capped army's fire kills a 200-group before contact. Measured: scripted falls at waves 31-39 (seeds 1-5, 40000-tick cap).
-  - Each group: `x` is `1500 + rng % 7001`, `speed` is `80 + rng % 41`, and `t` is `lead + group_index * (60 + rng % 61)`, where `lead` is `GROUP_LEAD` (480) in waves 0 and 1 and 0 after. The lead makes the allies reach the single strip before the first fight; without it, 8 of 20 seeds were lost before any choice (fixed 2026-12-20). The RNG draw order is unchanged.
-  - Strips: `1 + (w >= 2 ? 1 : 0)` per wave, at `t = 30 + strip_index * 240`, with 2 panels (3 from wave 3 on).
-  - Each strip has `panel_count - 1` good panels, each drawn as `rng % 2 == 0 ? add 5 + rng % 11 : mul 2 + rng % 2`. It then has one bad panel, drawn as `rng % 2 == 0 ? sub 3 + rng % 10 : div 2`, inserted at index `rng % panel_count` so its side is not predictable.
-  - Draw every value with `rng.next() % range` in exactly the order written here.
+- A wave is `{"events": [...]}`; `t` counts ticks from the wave's start. Event kinds:
+  - `{"t", "kind": "group", "count", "x", "speed", "enemy": "grunt" | "brute" | "giant" | "boss"}` (`enemy` defaults to grunt). The group gets that `kind`; its soldiers get `KIND_HP[kind]`; formation offsets use `KIND_SIZE`. Emits `group_spawn` `{id, count, x}`.
+  - `{"t", "kind": "strip", "panels": [[op, n], ...]}`. Emits `strip_spawn` `{id}`.
+  - `{"t", "kind": "pickup", "x", "weapon": "rapid" | "spread" | "heavy"}`: spawns a `Pickup` at `STRIP_SPAWN_Z` centred on `x`. Emits `pickup_spawn` `{id, weapon}` (weapon as its index).
+- Emission (ADR-0013): each tick, pending events with `t <= wave_tick` are emitted in pending order. A due group that would take the living enemies above `MAX_ALIVE_ENEMIES` stays pending, and every later group waits behind it. A due strip waits while the newest live strip has `z > STRIP_SPAWN_Z - STRIP_MIN_GAP`, and later strips wait behind it. Pickups never wait. A wave cannot clear while any event is pending.
+- Fixture waves run first; then waves are generated from the RNG.
+- Generated wave `w` (0-based). Draw every value with `rng.next() % range`, in exactly this order:
+  1. `budget = 8 + 6 * w + 3 * w * w + rng % 4` grunts in `max(1 + rng % min(3, 1 + w / 2), ceil(budget / GROUP_CAP))` grunt groups of near-equal size (the first `budget % count` groups get one extra). Each grunt group draws `x = 1500 + rng % 7001`, `speed = 110 + rng % 41`, `t = lead + group_index * (60 + rng % 61)`, with `lead = GROUP_LEAD` in waves 0 and 1, else 0.
+  2. Brutes, from wave 2: one group of `min(12, w - 1)` brutes, `x = 1500 + rng % 7001`, `speed = KIND_SPEED[BRUTE]`, `t = 90`.
+  3. Giants, from wave 5: one group of `min(6, (w - 2) / 3)` giants, `x = 1500 + rng % 7001`, `speed = KIND_SPEED[GIANT]`, `t = 150`.
+  4. A boss on every 5th wave (`w % 5 == 4`): one group of 1 boss, `x = 5000` (no draw), `speed = KIND_SPEED[BOSS]`, `t = 200`.
+  5. Strips: `2 + min(2, w / 2)` strips at `t = 30 + strip_index * 150`, with 2 panels in waves 0-1 and 3 after. Per strip: draw `panel_count - 1` good panels in order, then one bad panel, then its insert index `rng % panel_count`. A good panel draws `r = rng % 10`; if `r < 6` or the strip already has a `mul`: `add (3 + 2 * w + rng % (8 + 2 * w))`, else `mul (2 + rng % 2)`. The bad panel draws `r = rng % 3`: `r == 0`: `sub (3 + w + rng % (5 + w))`; `r == 1`: `div 2`; `r == 2`: `div 3` from wave 4, else `div 2`.
+  6. A pickup from wave 1: `t = 105`, `weapon = ["rapid", "spread", "heavy"][rng % 3]`, then `x = 1500 + rng % 7001`.
 - A wave starts when `gap_remaining` hits 0. After `reset`, wave 0 starts on the first tick.
 
 ## API
@@ -172,12 +209,13 @@ func state_hash() -> String                               # sha256 of JSON.strin
 static func parse_fixture(value: Variant) -> Dictionary   # {"fixture": Dictionary} or {"error": String}; used by the bridge
 ```
 
-Canonical state (schema 3, keys exactly these):
-- `schema`, `tick`, `seed`, `rng`, `phase`, `wave`, `wave_tick`, `gap_remaining`, `next_id`, `squad_x`, `target_x`, `kills`, `ally_losses`
-- `allies`: `[[id, x, z, hp, cd, slot, foe], ...]` in slot order
-- `groups`: `[{"id", "x", "z", "speed", "engaged", "wave", "soldiers": [[id, x, z, hp, cd, slot, foe], ...]}]`
-- `bullets`: `[[id, x, z, z0, owner], ...]`
-- `strips`: `[{"id", "z", "wave", "ally_crossed", "crossed", "panels": [[x0, x1, op, n], ...]}]`
+Canonical state (schema 4, keys exactly these):
+- `schema`, `tick`, `seed`, `rng`, `phase`, `wave`, `wave_tick`, `gap_remaining`, `next_id`, `squad_x`, `target_x`, `kills`, `ally_losses`, `weapon`, `weapon_ticks`
+- `allies`: `[[id, x, z, hp, cd, slot, foe, kind, gate], ...]` in slot order
+- `groups`: `[{"id", "x", "z", "speed", "engaged", "wave", "kind", "soldiers": [[id, x, z, hp, cd, slot, foe, kind, gate], ...]}]`
+- `bullets`: `[[id, x, z, z0, owner, dmg], ...]`
+- `pickups`: `[[id, z, x0, x1, weapon], ...]`
+- `strips`: `[{"id", "z", "wave", "ally_crossed", "ally_seen", "enemy_seen", "panels": [[x0, x1, op, n], ...]}]`
 - `pending`, `fixture_waves`, `wave_group_ids`
 
 Events are `{"type", "tick", ...}`:
@@ -187,8 +225,10 @@ Events are `{"type", "tick", ...}`:
 | `wave_start` | `wave` |
 | `group_spawn` | `id`, `count`, `x` |
 | `strip_spawn` | `id` |
+| `pickup_spawn` | `id`, `weapon` |
+| `pickup` | `id`, `weapon`, `taken` |
 | `engage` | `group` |
-| `gate` | `strip`, `team`, `group`, `op`, `n`, `before`, `after`, `cap` (the cap the math used) |
+| `gate` | `strip`, `team`, `group`, `panel`, `op`, `n`, `seen`, `crossers` (ids), `added`, `removed` (ids), `before`, `after`, `cap` (see "Gates") |
 | `gate_loss` | `id`, `team` |
 | `shot` | `id`, `owner` |
 | `hit` | `bullet`, `target` |
@@ -237,6 +277,35 @@ Battle observation (what the player can see; normalized and rounded to 4 decimal
     - Screens: `show_screen("start" | "playing" | "result")`, with result showing the wave reached and kills.
     - Signals `start_pressed` and `retry_pressed`. Buttons are at least 120×56 px.
     - Node names used by tests: `WaveLabel`, `KillsLabel`, `StartButton`, `RetryButton`, `ResultLabel`.
+
+## View v2 (plan-3d-v2 items 1, 7, 8, 10, 11, 12)
+
+- **Arena** (`ArenaView`): no lane lines (the owner read them as a guitar fretboard). A road surface with texture but no stripes, low walls or curbs along both edges, and terrain beside the road. Side scenery (trees, rocks, fences, small houses) repeats in segments and scrolls toward the camera at the strip speed: offset `= tick * GATE_SPEED / 1000.0` m, so a screenshot at a given tick is reproducible. Clouds drift across the sky. The camera sees farther: enemies are visible from `z ≤ 60000`, with fog starting beyond that. The ally front row stays in the lower third of a 540×960 view. Scenery uses MultiMesh or a few merged meshes: at most 30 extra draw calls.
+- **Crowds** (`CrowdView`): each enemy is scaled by `KIND_SIZE[kind]`; big kinds (brute and up) get a darker, armoured tint and a small health bar above them (hp / `KIND_HP[kind]`), drawn in bulk (no node per enemy). Bullets read as bright tracers, coloured by damage (heavy rounds bigger and orange). `hit` events spawn short impact sparks from a capped pool (at most 96 alive). There is no per-frame allocation.
+- **Badges and gates** (`GateView`): the dark count plates are gone. Each army has one small team-coloured badge (allies `#2f7dff`, enemies `#ff3b3b`) with a stick-figure glyph and the exact count. The ally badge sits just behind the army's rear centre; enemy badges sit above a group's rear and show only for groups with `z ≤ 40000`. Gate feedback on each ally `gate` event: the panel flashes and pops (brief scale-up), and floating text in the op's colour (`+12`, `×2`, `−8`, `÷2`, or the actual change such as `+37`) rises from the crossers. Enemy `gate` events get a smaller red version. Pickups render as glowing pads on the road with the weapon's icon and name, moving with their `z`.
+- **HUD** (`Hud`): the top bar adds the ally count with a stick glyph, and the current weapon (name, plus a draining bar while `weapon_ticks > 0`). An ally gate toast shows `×2 → 96` (the op, then the army's new size) for about 1.2 s; several gates in a short time stack. A boss health bar shows across the top while a boss lives. Node names used by tests: `ArmyLabel`, `WeaponLabel`, `GateToast`, `BossBar` (plus the v1 names).
+- Every number shown comes from state or this frame's events.
+
+## File ownership (v2 wave D: views)
+
+| Path | Owner |
+|---|---|
+| `game/view3d/arena_view.gd`, `game/view3d/arena_*.gdshader` (and new `arena_*` files) | worker `v2-arena` |
+| `game/view3d/crowd_view.gd`, `game/view3d/stick*`, `game/tests/test_crowd_view.gd` | worker `v2-crowd` |
+| `game/view3d/gate_view.gd`, `game/tests/test_gate_view.gd` | worker `v2-gateview` |
+| `game/view3d/hud.gd`, `game/tests/test_hud.gd` | worker `v2-hud` |
+
+## File ownership (v2 wave C: rules, ADR-0014/0016)
+
+| Path | Owner |
+|---|---|
+| `rules.gd`, `troops.gd`, `shots.gd`, `pickup.gd`, `gate_strip.gd`, `battle_state.gd`, `enemy_group.gd`, `battle_world.gd`, `game/dev/*`, `game/scenes/battle.*`, `game/tests/test_battle_world.gd`, `examples/scenarios/battle_*.json`, docs | orchestrator |
+| `fire.gd`, `game/tests/test_fire.gd` | worker `v2-fire` |
+| `gates.gd`, `game/tests/test_gates.gd` | worker `v2-gates` |
+| `waves.gd`, `formation.gd`, `game/tests/test_waves.gd`, `game/tests/test_formation.gd` | worker `v2-waves` |
+| `melee.gd`, `pickups.gd`, `game/tests/test_melee.gd`, `game/tests/test_pickups.gd` (new) | worker `v2-melee` |
+| `game/input/input_controller.gd`, `game/tests/test_input_controller.gd` | worker `v2-input` |
+| `harness/battle_scenario.py`, `harness/protocol.py`, `harness/battle_text.py`, `harness/tests/test_battle_scenario.py` | worker `v2-oracle` |
 
 ## File ownership (v2 wave B: struct-of-arrays, ADR-0015)
 

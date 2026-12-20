@@ -3,26 +3,34 @@ extends Node3D
 ## (docs/contracts/battle.md "Scene API"). The view never writes game state.
 
 const PARTS: Array[String] = ["res://view3d/arena_view.gd", "res://view3d/crowd_view.gd", "res://view3d/gate_view.gd", "res://view3d/hud.gd"]
-## Fixed fixtures selectable by `?scenario=` (web) or `--scenario=` (native) for perf runs (ADR-0011).
 ## Fixed fixtures selectable by `?scenario=` (web) or `--scenario=` (native).
-## heavy: 300 allies under a sustained stream of 200-soldier groups for ~20 s (ADR-0011 perf).
+## heavy (v2): 1000 allies under a sustained stream of 200-soldier groups, held at the
+## alive-enemy cap, plus brutes and giants (ADR-0011 perf, ADR-0015 target).
 ## defeat: one soldier against a fast group, for a deterministic defeat -> Retry check.
 const SCENARIOS: Dictionary = {
-	"heavy": {"allies": 300, "waves": [{"events": [
+	"heavy": {"allies": 1000, "waves": [{"events": [
 		{"t": 0, "kind": "group", "count": 200, "x": 2500, "speed": 150},
-		{"t": 90, "kind": "group", "count": 200, "x": 7500, "speed": 150},
-		{"t": 180, "kind": "group", "count": 200, "x": 2500, "speed": 150},
-		{"t": 270, "kind": "group", "count": 200, "x": 7500, "speed": 150},
+		{"t": 60, "kind": "group", "count": 200, "x": 7500, "speed": 150},
+		{"t": 120, "kind": "group", "count": 200, "x": 2500, "speed": 150},
+		{"t": 180, "kind": "group", "count": 200, "x": 7500, "speed": 150},
+		{"t": 240, "kind": "group", "count": 200, "x": 2500, "speed": 150},
+		{"t": 300, "kind": "group", "count": 200, "x": 7500, "speed": 150},
 		{"t": 360, "kind": "group", "count": 200, "x": 2500, "speed": 150},
-		{"t": 450, "kind": "group", "count": 200, "x": 7500, "speed": 150},
-		{"t": 540, "kind": "group", "count": 200, "x": 2500, "speed": 150},
-		{"t": 630, "kind": "group", "count": 200, "x": 7500, "speed": 150},
+		{"t": 420, "kind": "group", "count": 200, "x": 7500, "speed": 150},
+		{"t": 480, "kind": "group", "count": 200, "x": 2500, "speed": 150},
+		{"t": 540, "kind": "group", "count": 200, "x": 7500, "speed": 150},
+		{"t": 600, "kind": "group", "count": 200, "x": 2500, "speed": 150},
+		{"t": 660, "kind": "group", "count": 200, "x": 7500, "speed": 150},
 		{"t": 720, "kind": "group", "count": 200, "x": 2500, "speed": 150},
-		{"t": 810, "kind": "group", "count": 200, "x": 7500, "speed": 150},
-		{"t": 900, "kind": "group", "count": 200, "x": 2500, "speed": 150},
-		{"t": 990, "kind": "group", "count": 200, "x": 7500, "speed": 150},
+		{"t": 780, "kind": "group", "count": 200, "x": 7500, "speed": 150},
+		{"t": 840, "kind": "group", "count": 200, "x": 2500, "speed": 150},
+		{"t": 900, "kind": "group", "count": 200, "x": 7500, "speed": 150},
+		{"t": 960, "kind": "group", "count": 200, "x": 2500, "speed": 150},
+		{"t": 1020, "kind": "group", "count": 200, "x": 7500, "speed": 150},
 		{"t": 1080, "kind": "group", "count": 200, "x": 2500, "speed": 150},
-		{"t": 1170, "kind": "group", "count": 200, "x": 7500, "speed": 150},
+		{"t": 1140, "kind": "group", "count": 200, "x": 7500, "speed": 150},
+		{"t": 300, "kind": "group", "count": 12, "x": 5000, "speed": 110, "enemy": "brute"},
+		{"t": 600, "kind": "group", "count": 6, "x": 5000, "speed": 90, "enemy": "giant"},
 		{"t": 0, "kind": "strip", "panels": [["add", 5], ["mul", 2]]},
 	]}]},
 	"defeat": {"allies": 1, "waves": [{"events": [

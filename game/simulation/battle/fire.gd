@@ -1,7 +1,7 @@
 class_name Fire extends RefCounted
-## Worker `soa-fire`: ally auto-fire, bullets, hits (contract "Fire").
-## Struct-of-arrays (ADR-0015): allies are a Troops, bullets a Shots. Behaviour is
-## identical to the old object code: same events, same order, same hits.
+## Worker `v2-fire`: ally auto-fire, bullets, hits (contract "Fire (always firing, v2)").
+## Struct-of-arrays (ADR-0015): allies are a Troops, bullets a Shots. Weapon params come
+## from BattleRules' WEAPON_* tables; hits use HIT_RADIUS + KIND_RADIUS per target soldier.
 
 const X_BUCKET_SIZE: int = BattleRules.HIT_RADIUS * 2 + 1
 ## _first_hit packs (group index, soldier index) into one int; -1 means no hit.
@@ -9,13 +9,12 @@ const GROUP_SHIFT: int = 20
 const GROUP_MASK: int = (1 << GROUP_SHIFT) - 1
 
 static func update(state: BattleState) -> void:
-	var in_range: bool = false
-	for g: EnemyGroup in state.groups:
-		if g.z <= BattleRules.FIRE_RANGE:
-			in_range = true
-			break
-	if in_range:
-		_fire_allies(state)
+	# Weapon timer first (contract "Fire"): the army fires with the weapon it has left.
+	if state.weapon_ticks > 0:
+		state.weapon_ticks -= 1
+		if state.weapon_ticks == 0:
+			state.weapon = BattleRules.RIFLE
+	_fire_allies(state)
 	if state.bullets.is_empty():
 		return
 	var shots: Shots = state.bullets
@@ -23,19 +22,26 @@ static func update(state: BattleState) -> void:
 	if not _ids_ordered(shots.id):
 		_reorder_by_id(shots)
 	var bn: int = shots.size()
-	# Per-group bounding boxes and x-bucket index lists, built once per tick.
+	# Per-group bounding boxes (widened by the kind radius), x-bucket index lists, and one
+	# local hp column per group, so hits within this tick are visible to later bullets
+	# without copying the column on every hit.
 	var zs: PackedInt32Array = shots.z
 	var bucket_indexes: Array[Dictionary] = []
 	var bounds: Array[PackedInt32Array] = []
+	var hp_locals: Array[PackedInt32Array] = []
+	var hp_dirty: Array[bool] = []
 	for g: EnemyGroup in state.groups:
-		var data: Array = _group_data(g.soldiers, zs, bn)
+		var data: Array = _group_data(g.soldiers, zs, bn, g.kind)
 		bucket_indexes.append(data[0])
 		bounds.append(data[1])
+		hp_locals.append(g.soldiers.hp.duplicate())
+		hp_dirty.append(false)
 	# Bullet movement and hits, in id order.
 	var bz: PackedInt32Array = shots.z
 	var bz0: PackedInt32Array = shots.z0
 	var bx: PackedInt32Array = shots.x
 	var bid: PackedInt32Array = shots.id
+	var bdmg: PackedInt32Array = shots.dmg
 	var keep := PackedByteArray()
 	keep.resize(bn)
 	var kept: int = 0
@@ -43,14 +49,15 @@ static func update(state: BattleState) -> void:
 		var z_before: int = bz[i]
 		var z_after: int = z_before + BattleRules.BULLET_SPEED
 		bz[i] = z_after
-		var hit: int = _first_hit(state.groups, bucket_indexes, bounds, bx[i], z_before, z_after)
+		var hit: int = _first_hit(state.groups, bucket_indexes, bounds, hp_locals,
+				bx[i], z_before, z_after)
 		if hit != -1:
 			var gi: int = hit >> GROUP_SHIFT
 			var si: int = hit & GROUP_MASK
 			var t: Troops = state.groups[gi].soldiers
-			var hps: PackedInt32Array = t.hp
-			hps[si] -= BattleRules.BULLET_DAMAGE
-			t.hp = hps
+			var hps: PackedInt32Array = hp_locals[gi]
+			hps[si] -= bdmg[i]
+			hp_dirty[gi] = true
 			state.emit("hit", {"bullet": bid[i], "target": t.id[si]})
 			continue
 		if z_after - bz0[i] > BattleRules.FIRE_RANGE or z_after < BattleRules.DESPAWN_Z \
@@ -58,11 +65,16 @@ static func update(state: BattleState) -> void:
 			continue
 		keep[i] = 1
 		kept += 1
+	# Assign each changed hp column back once, after the whole bullet loop.
+	for gi: int in range(hp_dirty.size()):
+		if hp_dirty[gi]:
+			state.groups[gi].soldiers.hp = hp_locals[gi]
 	shots.z = bz
 	if kept != bn:
 		shots.compact(keep)
 
-## Allies fire in id order when foe == -1 and the cadence matches and a group is in range.
+## Allies fire in id order when foe == -1 and the cadence matches, whether or not
+## enemies are near (contract "Fire (always firing, v2)").
 static func _fire_allies(state: BattleState) -> void:
 	var allies: Troops = state.allies
 	var n: int = allies.size()
@@ -72,6 +84,12 @@ static func _fire_allies(state: BattleState) -> void:
 	var xs: PackedInt32Array = allies.x
 	var zs: PackedInt32Array = allies.z
 	var foes: PackedInt32Array = allies.foe
+	# The army's current weapon drives interval, bullets per shot, spread and damage.
+	var weapon: int = state.weapon
+	var interval: int = BattleRules.WEAPON_INTERVAL[weapon]
+	var count: int = BattleRules.WEAPON_BULLETS[weapon]
+	var spread_dx: int = BattleRules.WEAPON_SPREAD_DX[weapon]
+	var dmg: int = BattleRules.WEAPON_DAMAGE[weapon]
 	# Valid armies rely on contract slot/id order; retain the old fallback for
 	# hand-built fixtures that violate that invariant.
 	var order: PackedInt32Array = PackedInt32Array()
@@ -89,9 +107,16 @@ static func _fire_allies(state: BattleState) -> void:
 	var tick: int = state.tick
 	for k: int in range(n):
 		var i: int = order[k]
-		if foes[i] == -1 and (tick + ids[i] * 7) % BattleRules.FIRE_INTERVAL == 0:
+		if foes[i] != -1:
+			continue
+		if (tick + ids[i] * 7) % interval != 0:
+			continue
+		for b: int in range(count):
+			# x + (b - (count - 1) / 2) * SPREAD_DX, clamped to the track (integer math).
+			var off: int = (b - (count - 1) / 2) * spread_dx
 			var shot_id: int = state.new_id()
-			state.bullets.add(shot_id, xs[i], zs[i], ids[i])
+			state.bullets.add(shot_id, clampi(xs[i] + off, 0, BattleRules.TRACK_W),
+					zs[i], ids[i], dmg)
 			state.emit("shot", {"id": shot_id, "owner": ids[i]})
 
 static func _ids_ordered(ids: PackedInt32Array) -> bool:
@@ -114,7 +139,9 @@ static func _reorder_by_id(shots: Shots) -> void:
 	var new_z := PackedInt32Array()
 	var new_z0 := PackedInt32Array()
 	var new_owner := PackedInt32Array()
-	new_id.resize(n); new_x.resize(n); new_z.resize(n); new_z0.resize(n); new_owner.resize(n)
+	var new_dmg := PackedInt32Array()
+	new_id.resize(n); new_x.resize(n); new_z.resize(n); new_z0.resize(n)
+	new_owner.resize(n); new_dmg.resize(n)
 	for k: int in range(n):
 		var i: int = by_id[sorted_ids[k]]
 		new_id[k] = ids[i]
@@ -122,16 +149,21 @@ static func _reorder_by_id(shots: Shots) -> void:
 		new_z[k] = shots.z[i]
 		new_z0[k] = shots.z0[i]
 		new_owner[k] = shots.owner[i]
+		new_dmg[k] = shots.dmg[i]
 	shots.id = new_id
 	shots.x = new_x
 	shots.z = new_z
 	shots.z0 = new_z0
 	shots.owner = new_owner
+	shots.dmg = new_dmg
 
 ## Returns [buckets: Dictionary[int, PackedInt32Array], box: PackedInt32Array].
-## The box is [min_x, max_x, min_z, max_z] over soldiers alive at build time, empty if none.
-## Buckets stay empty when the box misses every bullet's post-move z window.
-static func _group_data(t: Troops, bullet_zs: PackedInt32Array, bullet_count: int) -> Array:
+## The box is [min_x, max_x, min_z, max_z] over soldiers alive at build time, widened by
+## KIND_RADIUS[group_kind] (contract "Fire": check the group's bounding box before its
+## soldiers), empty if none. Buckets stay empty when the box misses every bullet's
+## post-move z window.
+static func _group_data(t: Troops, bullet_zs: PackedInt32Array, bullet_count: int,
+		group_kind: int) -> Array:
 	var xs: PackedInt32Array = t.x
 	var zs: PackedInt32Array = t.z
 	var hps: PackedInt32Array = t.hp
@@ -152,7 +184,8 @@ static func _group_data(t: Troops, bullet_zs: PackedInt32Array, bullet_count: in
 	var box := PackedInt32Array()
 	if not found:
 		return [{}, box]
-	box = PackedInt32Array([min_x, max_x, min_z, max_z])
+	var r: int = BattleRules.KIND_RADIUS[group_kind]
+	box = PackedInt32Array([min_x - r, max_x + r, min_z - r, max_z + r])
 	if not _overlaps_bullet(box, bullet_zs, bullet_count):
 		return [{}, box]
 	return [_buckets(t, xs, zs, hps), box]
@@ -209,18 +242,19 @@ static func _lower_bound(idxs: PackedInt32Array, zs: PackedInt32Array, z: int) -
 	return lo
 
 ## Returns (group << GROUP_SHIFT) | soldier index of the first living enemy in hit
-## order (z, id), or -1. hp is read from the army column, so hits from earlier
-## bullets in the same tick are visible (a soldier at hp <= 0 cannot be hit again).
+## order (z, id), or -1. A soldier is hit when abs(dx) <= HIT_RADIUS + KIND_RADIUS[kind]
+## (its kind column) and its z is in [z_before - ENEMY_MAX_SPEED, z_after]. hp is read
+## from the per-group local columns, so hits from earlier bullets in the same tick are
+## visible (a soldier at hp <= 0 cannot be hit again).
 static func _first_hit(groups: Array[EnemyGroup], bucket_indexes: Array[Dictionary],
-		bounds: Array[PackedInt32Array], bullet_x: int, z_before: int, z_after: int) -> int:
+		bounds: Array[PackedInt32Array], hp_locals: Array[PackedInt32Array],
+		bullet_x: int, z_before: int, z_after: int) -> int:
 	var best: int = -1
 	var target_z: int = 0
 	var target_id: int = 0
 	var min_z: int = z_before - BattleRules.ENEMY_MAX_SPEED
 	var min_bullet_x: int = bullet_x - BattleRules.HIT_RADIUS
 	var max_bullet_x: int = bullet_x + BattleRules.HIT_RADIUS
-	var first_bucket: int = _bucket_index(min_bullet_x)
-	var last_bucket: int = _bucket_index(max_bullet_x)
 	for gi: int in range(groups.size()):
 		var buckets: Dictionary = bucket_indexes[gi]
 		if buckets.is_empty():
@@ -229,11 +263,16 @@ static func _first_hit(groups: Array[EnemyGroup], bucket_indexes: Array[Dictiona
 		if box.is_empty() or box[1] < min_bullet_x or box[0] > max_bullet_x \
 				or box[3] < min_z or box[2] > z_after:
 			continue
+		# Bucket scan widened by this group's kind radius (its soldiers share group.kind).
+		var r: int = BattleRules.KIND_RADIUS[groups[gi].kind]
+		var first_bucket: int = _bucket_index(bullet_x - BattleRules.HIT_RADIUS - r)
+		var last_bucket: int = _bucket_index(bullet_x + BattleRules.HIT_RADIUS + r)
 		var t: Troops = groups[gi].soldiers
 		var zs: PackedInt32Array = t.z
 		var xs: PackedInt32Array = t.x
 		var ids: PackedInt32Array = t.id
-		var hps: PackedInt32Array = t.hp
+		var kinds: PackedInt32Array = t.kind
+		var hps: PackedInt32Array = hp_locals[gi]
 		for bucket_id: int in range(first_bucket, last_bucket + 1):
 			if not buckets.has(bucket_id):
 				continue
@@ -254,7 +293,7 @@ static func _first_hit(groups: Array[EnemyGroup], bucket_indexes: Array[Dictiona
 				var dx: int = xs[si] - bullet_x
 				if dx < 0:
 					dx = -dx
-				if dx > BattleRules.HIT_RADIUS:
+				if dx > BattleRules.HIT_RADIUS + BattleRules.KIND_RADIUS[kinds[si]]:
 					continue
 				if best == -1 or sz < target_z or (sz == target_z and ids[si] < target_id):
 					target_z = sz

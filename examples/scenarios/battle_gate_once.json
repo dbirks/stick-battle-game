@@ -1,8 +1,8 @@
 {
   "schema": "battle-1",
   "name": "battle_gate_once",
-  "description": "One strip [sub 10 | add 5] proves each team crosses it exactly once. The 10-soldier group (x=2000, speed 100) spawns at t=0 and catches the strip at tick 299 (observed; 60000 - 100*(t+1) <= 45000 - 50*(t+1)); x=2000 is in panel 0 [0, 5000), so sub applies: max(0, 10 - 10) = 0, the group is removed and emits group_destroyed (contract 'Gates': removed soldiers emit gate_loss and are not kills; a group reduced to 0 is removed). With the group gone there is no melee. The allies hold right (target_x 1.0, clamped to 9550 for the 3-column formation) and cross at tick 899 (observed) via panel 1: add 5 gives min(300, 5 + 5) = 10. The final step runs 600 more ticks: the strip despawned (z < DESPAWN_Z -6000 at ~tick 1020) and no crossing repeats, so zero gate events (crossing is once per strip for allies via ally_crossed, once per (strip, group) for enemies). The far group at t=5000 keeps wave 0 open.",
-  "seed": 104,
+  "description": "Strip timing (contract v2): spawns at tick 0 with z 54000, then z = 54000 - 90 * (tick + 1); an ally at z crosses at the first tick with strip.z <= z, so the front row (z 0) crosses at tick 599 and a row at -450 r near tick 599 + 5 r. A 10-group (x 2000, speed 150; x 1325-2675, out of the right-side allies' bullet lanes) overtakes the strip [sub 10 | add 5] at z near 30000 (70000 - 150 t = 54000 - 90 t at t near 267) under panel 0: its 10 crossers are the panel's first 10, all removed: 10 gate_loss, group destroyed. The allies on the right cross panel 1 at tick 599: add 5 once: 10. Nothing applies twice.",
+  "seed": 105,
   "fixture": {
     "allies": 5,
     "waves": [
@@ -13,7 +13,7 @@
             "kind": "group",
             "count": 10,
             "x": 2000,
-            "speed": 100
+            "speed": 150
           },
           {
             "t": 0,
@@ -53,11 +53,10 @@
     },
     {
       "action": null,
-      "ticks": 400,
+      "ticks": 340,
       "expect": {
         "group_counts": [],
         "events": {
-          "gate": 1,
           "gate_loss": 10,
           "group_destroyed": 1
         }
@@ -65,11 +64,11 @@
     },
     {
       "action": null,
-      "ticks": 500,
+      "ticks": 300,
       "expect": {
         "allies": 10,
         "events": {
-          "gate": 1
+          "gate_loss": 0
         }
       }
     },
@@ -77,6 +76,7 @@
       "action": null,
       "ticks": 600,
       "expect": {
+        "allies": 10,
         "events": {
           "gate": 0
         }

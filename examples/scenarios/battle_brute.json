@@ -1,0 +1,53 @@
+{
+  "schema": "battle-1",
+  "name": "battle_brute",
+  "description": "ADR-0016: one brute (KIND_HP 300, extra hit radius 300) walks at x 5000 into 10 allies' rifle fire (10 damage per bullet). It dies after exactly 30 hits, before contact (tick near 631). Out of bullet range (45000) until z near 45000 (tick near 227): no hit in ticks 0-199; 30 hit events and 1 kill in ticks 200-799.",
+  "seed": 115,
+  "fixture": {
+    "allies": 10,
+    "waves": [
+      {
+        "events": [
+          {
+            "t": 0,
+            "kind": "group",
+            "count": 1,
+            "x": 5000,
+            "speed": 110,
+            "enemy": "brute"
+          },
+          {
+            "t": 5000,
+            "kind": "group",
+            "count": 1,
+            "x": 5000,
+            "speed": 80
+          }
+        ]
+      }
+    ]
+  },
+  "steps": [
+    {
+      "action": null,
+      "ticks": 200,
+      "expect": {
+        "events": {
+          "hit": 0
+        }
+      }
+    },
+    {
+      "action": null,
+      "ticks": 600,
+      "expect": {
+        "kills": 1,
+        "events": {
+          "hit": 30,
+          "kill": 1,
+          "engage": 0
+        }
+      }
+    }
+  ]
+}

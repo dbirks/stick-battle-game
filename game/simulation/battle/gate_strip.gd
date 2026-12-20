@@ -5,7 +5,10 @@ var id: int
 var z: int
 var wave: int
 var panels: Array[GatePanel] = []
-var crossed: Array[int] = []
+## ADR-0014 per-soldier crossing: crossers seen so far per panel, per team (running counters
+## that make sub/div/add apply across ticks). ally_crossed: some ally has crossed this strip.
+var ally_seen: PackedInt32Array = PackedInt32Array()
+var enemy_seen: PackedInt32Array = PackedInt32Array()
 var ally_crossed: bool = false
 
 func _init(p_id: int, p_z: int, p_wave: int) -> void:
@@ -20,7 +23,16 @@ static func make(p_id: int, p_z: int, p_wave: int, specs: Array) -> GateStrip:
 	for j: int in k:
 		var spec: Array = specs[j]
 		strip.panels.append(GatePanel.new(j * BattleRules.TRACK_W / k, (j + 1) * BattleRules.TRACK_W / k, String(spec[0]), int(spec[1])))
+	strip.ally_seen.resize(k)
+	strip.enemy_seen.resize(k)
 	return strip
+
+## Index of the panel whose [x0, x1) holds x; the last panel includes TRACK_W.
+func panel_index(x: int) -> int:
+	for j: int in panels.size():
+		if x >= panels[j].x0 and x < panels[j].x1:
+			return j
+	return panels.size() - 1
 
 func panel_at(x: int) -> GatePanel:
 	for p: GatePanel in panels:
@@ -32,4 +44,4 @@ func canonical() -> Dictionary:
 	var rows: Array = []
 	for p: GatePanel in panels:
 		rows.append(p.row())
-	return {"id": id, "z": z, "wave": wave, "ally_crossed": ally_crossed, "crossed": crossed.duplicate(), "panels": rows}
+	return {"id": id, "z": z, "wave": wave, "ally_crossed": ally_crossed, "ally_seen": Array(ally_seen), "enemy_seen": Array(enemy_seen), "panels": rows}
