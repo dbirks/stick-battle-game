@@ -40,3 +40,13 @@ Follows [plan-3d.md](plan-3d.md). Each item below is the owner's request, then m
 ## Done when
 
 See the goal set from this plan (the same evidence bar as plan-3d.md, plus the new items).
+
+## Reference from the owner (2026-12-20): a mobile ad for a commercial army runner
+
+Genre ideas taken (not its art, levels, interface or name):
+- The enemy is a mass that fills the far road, so scale and distance read at a glance. Supports items 5 and 7: more enemies alive at once, and the camera sees farther.
+- A big armoured boss inside the horde, with a health bar over its head (item 12).
+- Continuous bright bullet streams with impact sparks where they land (items 1 and 8: add impact sparks to the shot visuals).
+- A raised road with low side walls and terrain falling away beside it (one candidate for the item 7 arena).
+
+Not taken: shooting roadside objects (+1 blocks, +33 barrels) or a barricade with hit points to collect troops. That is "shooting gates", which the design docs rule out as the core mechanic; gates stay walk-through. Open to the owner as an optional side mechanic.
