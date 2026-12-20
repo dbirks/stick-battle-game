@@ -179,6 +179,104 @@ func test_large_ally_bubble_clears_nearest_gate_labels() -> void:
 	viewport.queue_free()
 
 
+func _strip_label_rects(view: GateView, strip_id: int, camera: Camera3D) -> Array[Rect2]:
+	var rects: Array[Rect2] = []
+	var node: Node3D = view.get_node_or_null("Strip_%d" % strip_id) as Node3D
+	if node == null:
+		return rects
+	for child: Node in node.get_children():
+		if child is Label3D:
+			var label: Label3D = child as Label3D
+			rects.append(GateView._bubble_screen_rect(label, label.global_position, camera))
+	return rects
+
+
+func _assert_clears(rect: Rect2, others: Array[Rect2], msg: String) -> void:
+	for other: Rect2 in others:
+		assert_true(not GateView._screen_rects_overlap(rect, other), msg)
+
+
+## 14 enemy groups behind two strips with a real camera. The placement rules
+## must still hold on consecutive refreshes, i.e. the temporal-coherence path
+## (search restarts from last frame's offset) never settles into an overlap.
+func test_fourteen_groups_behind_two_strips_hold_rules_across_refreshes() -> void:
+	var world: BattleWorld = BattleWorld.new()
+	var s: BattleState = world.state
+	s.allies.clear()
+	s.squad_x = 5000
+	for i: int in 60:
+		var offset: Vector2i = Formation.slot_offset(i, 60)
+		var ally: BSoldier = BSoldier.new(s.new_id(), BattleRules.ALLY, 5000 + offset.x,
+				-offset.y, BattleRules.ALLY_HP)
+		ally.slot = i
+		s.allies.append(ally)
+	for strip_z: int in [3000, 1500]:
+		s.strips.append(GateStrip.make(s.new_id(), strip_z, 0,
+				[["add", 5], ["mul", 2], ["sub", 3]]))
+	for gi: int in 14:
+		var gx: int = 1200 + gi * 560
+		var gz: int = 11000 + gi * 600
+		var group: EnemyGroup = EnemyGroup.new(s.new_id(), gx, gz, 0, 0)
+		for i: int in 8:
+			var enemy: BSoldier = BSoldier.new(s.new_id(), BattleRules.ENEMY, gx, gz,
+					BattleRules.ENEMY_HP, group.id)
+			enemy.slot = i
+			group.soldiers.append(enemy)
+		s.groups.append(group)
+	var rig: Dictionary = _make_camera_view(world)
+	var viewport: SubViewport = rig["viewport"]
+	var view: GateView = rig["view"]
+	var camera: Camera3D = rig["camera"]
+	var ally_bubble: Label3D = view.find_child("AllyBubble", true, false) as Label3D
+	assert_true(ally_bubble != null, "ally bubble exists")
+	if ally_bubble == null:
+		viewport.queue_free()
+		return
+	var nearest_strip: GateStrip = null
+	for strip: GateStrip in s.strips:
+		if not strip.ally_crossed and (nearest_strip == null or strip.z < nearest_strip.z):
+			nearest_strip = strip
+	assert_true(nearest_strip != null, "an uncleared strip exists")
+	for frame: int in 3:
+		# Nudge the camera so the placement memo cannot skip this frame: the
+		# temporal path (search restarts from last frame's offset) must run.
+		camera.position = Vector3(0.0, ArenaView.CAMERA_HEIGHT,
+				ArenaView.CAMERA_BACK - 0.05 * float(frame))
+		view.refresh([])
+		assert_eq(ally_bubble.text, "60", "ally bubble shows the exact state count (frame %d)" % frame)
+		var ally_rect: Rect2 = GateView._bubble_screen_rect(ally_bubble,
+				ally_bubble.global_position, camera)
+		if nearest_strip != null:
+			_assert_clears(ally_rect, _strip_label_rects(view, nearest_strip.id, camera),
+					"ally bubble clears the nearest strip labels (frame %d)" % frame)
+		var group_rects: Array[Rect2] = []
+		for g: EnemyGroup in s.groups:
+			var bubble: Label3D = view.find_child("GroupBubble_%d" % g.id, true, false) as Label3D
+			assert_true(bubble != null, "a bubble exists for every group (frame %d)" % frame)
+			if bubble == null:
+				continue
+			assert_eq(bubble.text, "8", "enemy bubble shows the exact group count (frame %d)" % frame)
+			var backing: MeshInstance3D = bubble.get_node_or_null("BubbleBacking") as MeshInstance3D
+			var material: StandardMaterial3D = null
+			if backing != null:
+				material = backing.material_override as StandardMaterial3D
+			assert_true(material != null and material.disable_fog,
+					"the count plate disables fog (frame %d)" % frame)
+			var rect: Rect2 = GateView._bubble_screen_rect(bubble, bubble.global_position, camera)
+			var nearer: Array[Rect2] = []
+			for strip: GateStrip in s.strips:
+				if strip.z < g.z:
+					nearer.append_array(_strip_label_rects(view, strip.id, camera))
+			_assert_clears(rect, nearer, "enemy bubble clears nearer strip labels (frame %d)" % frame)
+			_assert_clears(rect, [ally_rect], "enemy bubble clears the ally bubble (frame %d)" % frame)
+			for other: Rect2 in group_rects:
+				assert_true(not GateView._screen_rects_overlap(rect, other),
+						"enemy bubbles clear each other (frame %d)" % frame)
+			group_rects.append(rect)
+		assert_eq(group_rects.size(), 14, "all 14 group bubbles were checked")
+	viewport.queue_free()
+
+
 func test_gate_event_flashes_the_strip() -> void:
 	var world: BattleWorld = _make_world()
 	var view: GateView = _make_view(world)

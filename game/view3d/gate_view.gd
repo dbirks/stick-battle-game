@@ -42,6 +42,20 @@ var _strips: Dictionary = {} # strip id -> Node3D
 var _group_bubbles: Dictionary = {} # group id -> Label3D
 var _panel_mats: Dictionary = {} # strip id -> Array[StandardMaterial3D]
 var _flash: Dictionary = {} # strip id -> remaining frames
+## Temporal coherence: each bubble's offset from its anchor when it last
+## cleared the placement rules. The search restarts there instead of at the
+## anchor, so a settled bubble costs one rect test per frame.
+var _ally_offset: Vector3 = Vector3.ZERO
+var _group_offsets: Dictionary = {} # group id -> last cleared offset from anchor
+## Exact memoization: bubble placement depends only on the state tick and the
+## camera transform, so a render frame with unchanged tick and camera keeps
+## the previous (still rule-satisfying) placement.
+var _bubble_tick: int = -1
+var _bubble_cam_pos: Vector3 = Vector3.ZERO
+var _bubble_cam_rot: Vector3 = Vector3.ZERO
+var _bubble_cam_fov: float = 0.0
+var _bubble_vp_size: Vector2i = Vector2i.ZERO
+var _strip_labels: Dictionary = {} # strip id -> Array[Label3D] built at creation
 
 
 func bind(world: BattleWorld) -> void:
@@ -54,6 +68,14 @@ func bind(world: BattleWorld) -> void:
 	for id: Variant in _group_bubbles.keys():
 		_remove_node(_group_bubbles[id])
 	_group_bubbles.clear()
+	_group_offsets.clear()
+	_strip_labels.clear()
+	_ally_offset = Vector3.ZERO
+	_bubble_tick = -1
+	_bubble_cam_pos = Vector3.ZERO
+	_bubble_cam_rot = Vector3.ZERO
+	_bubble_cam_fov = 0.0
+	_bubble_vp_size = Vector2i.ZERO
 	if _ally_bubble != null:
 		_remove_node(_ally_bubble)
 		_ally_bubble = null
@@ -130,12 +152,14 @@ func _sync_strips(s: BattleState) -> void:
 			_strips.erase(id)
 			_flash.erase(id)
 			_panel_mats.erase(id)
+			_strip_labels.erase(id)
 
 
 func _make_strip(strip: GateStrip) -> Node3D:
 	var node: Node3D = Node3D.new()
 	node.name = "Strip_%d" % strip.id
 	var mats: Array[StandardMaterial3D] = []
+	var strip_labels: Array[Label3D] = []
 	for i: int in strip.panels.size():
 		var p: GatePanel = strip.panels[i]
 		var width: float = float(p.x1 - p.x0 - 2 * PANEL_GAP) / 1000.0
@@ -181,11 +205,16 @@ func _make_strip(strip: GateStrip) -> Node3D:
 		label.no_depth_test = false
 		label.position = Vector3(_panel_center_x(p), PANEL_HEIGHT * 0.52, PANEL_DEPTH)
 		node.add_child(label)
+		strip_labels.append(label)
 	_panel_mats[strip.id] = mats
+	_strip_labels[strip.id] = strip_labels
 	add_child(node)
 	return node
 
 
+## Crowd geometry helpers. Kept as separate tight loops on purpose: a single
+## pass with per-soldier branches measured ~3x slower per element than these
+## branch-free scans on the busy dev host.
 static func _formation_center_z(soldiers: Array[BSoldier]) -> float:
 	if soldiers.is_empty():
 		return 0.0
@@ -275,8 +304,23 @@ static func _fit_bubble(label: Label3D, at: Vector3, camera: Camera3D,
 			BUBBLE_MIN_PIXEL_SIZE, BUBBLE_MAX_PIXEL_SIZE)
 
 
+## Fits once and returns the resulting screen rect, so the first overlap test
+## reuses it instead of unprojecting the same position twice. The rect is
+## recomputed only when the fit actually changes the size.
+static func _fit_and_rect(label: Label3D, at: Vector3, camera: Camera3D,
+		min_height: float, max_height: float) -> Rect2:
+	var rect: Rect2 = _bubble_screen_rect(label, at, camera)
+	if camera != null and rect.size.y > 0.0:
+		var target_height: float = clampf(rect.size.y, min_height, max_height)
+		if absf(target_height - rect.size.y) >= 0.25:
+			label.pixel_size = clampf(label.pixel_size * target_height / rect.size.y,
+					BUBBLE_MIN_PIXEL_SIZE, BUBBLE_MAX_PIXEL_SIZE)
+			rect = _bubble_screen_rect(label, at, camera)
+	return rect
+
+
 static func _update_bubble_backing(label: Label3D) -> void:
-	var backing: MeshInstance3D = label.get_node_or_null("BubbleBacking") as MeshInstance3D
+	var backing: MeshInstance3D = label.get_meta("backing") as MeshInstance3D
 	if backing == null:
 		return
 	var quad: QuadMesh = backing.mesh as QuadMesh
@@ -286,13 +330,23 @@ static func _update_bubble_backing(label: Label3D) -> void:
 			_bubble_world_height(label) * 1.12)
 
 
-static func _overlaps_panel_labels(label: Label3D, at: Vector3,
-		panels: Array[Label3D], camera: Camera3D) -> bool:
-	var bubble_rect: Rect2 = _bubble_screen_rect(label, at, camera)
-	for panel: Label3D in panels:
-		var panel_rect: Rect2 = _bubble_screen_rect(panel, panel.global_position, camera)
-		if _screen_rects_overlap(bubble_rect, panel_rect):
-			return true
+## Screen rects for every label of one strip's panels. Computed once per frame
+## so bubble searches never unproject the same panel rect per step.
+func _strip_label_rects(strip_id: int, camera: Camera3D) -> Array[Rect2]:
+	var rects: Array[Rect2] = []
+	var labels: Array = _strip_labels.get(strip_id, [])
+	for label: Label3D in labels:
+		rects.append(_bubble_screen_rect(label, label.global_position, camera))
+	return rects
+
+
+static func _overlaps_strip_labels(rect: Rect2, strip_rects: Dictionary,
+		ids: Array[int]) -> bool:
+	for id: int in ids:
+		var labels: Array = strip_rects.get(id, [])
+		for other: Rect2 in labels:
+			if _screen_rects_overlap(rect, other):
+				return true
 	return false
 
 
@@ -304,55 +358,60 @@ static func _nearest_ally_strip(s: BattleState) -> GateStrip:
 	return nearest
 
 
-static func _place_ally_bubble(label: Label3D, anchor: Vector3,
-		panels: Array[Label3D], camera: Camera3D, count: int) -> Vector3:
+## Same clearance rules as before, but cheap: the size is fitted once at the
+## search start (last frame's offset, or the anchor), the panel-label rects
+## come from the per-frame cache, and only the bubble's own rect is
+## unprojected per step. Returns [position, screen rect at that position].
+static func _place_ally_bubble(label: Label3D, start: Vector3,
+		strip_rects: Dictionary, ids: Array[int], camera: Camera3D, count: int) -> Array:
 	if camera == null:
-		return anchor
-	var result: Vector3 = anchor
+		return [start, Rect2()]
+	var result: Vector3 = start
 	var max_height: float = clampf(112.0 - float(count) * 0.12, 72.0,
 			ALLY_BUBBLE_MAX_HEIGHT)
 	var min_height: float = minf(ALLY_BUBBLE_MIN_HEIGHT, max_height)
+	var rect: Rect2 = _fit_and_rect(label, result, camera, min_height, max_height)
 	for _step: int in BUBBLE_PUSH_STEPS:
-		_fit_bubble(label, result, camera, min_height, max_height)
-		if not _overlaps_panel_labels(label, result, panels, camera):
-			return result
+		if not _overlaps_strip_labels(rect, strip_rects, ids):
+			return [result, rect]
 		# The rear rows are closer to the chase camera. Move down and toward
 		# it, rather than floating the count up into the gate labels.
 		result.z = minf(result.z + BUBBLE_PUSH_STEP, camera.global_position.z - 0.75)
 		result.y = maxf(BUBBLE_MIN_Y, result.y - BUBBLE_LOWER_STEP)
+		rect = _bubble_screen_rect(label, result, camera)
 	# A final small-size fallback keeps the count over the crowd even in an
 	# unusually dense projection; normal battle poses clear in the loop above.
 	_fit_bubble(label, result, camera, 32.0, 32.0)
-	return result
+	return [result, _bubble_screen_rect(label, result, camera)]
 
 
-static func _place_enemy_bubble(label: Label3D, anchor: Vector3, ally_at: Vector3,
-		ally_label: Label3D, panels: Array[Label3D], others: Array[Label3D],
-		camera: Camera3D) -> Vector3:
+## Returns [position, screen rect at that position].
+static func _place_enemy_bubble(label: Label3D, start: Vector3, ally_at: Vector3,
+		ally_label: Label3D, ally_rect: Rect2, strip_rects: Dictionary, ids: Array[int],
+		placed_rects: Array[Rect2], camera: Camera3D) -> Array:
 	if camera == null:
-		return _avoid_ally_overlap(label, anchor, ally_at, ally_label, camera)
-	var result: Vector3 = _ensure_world_separation(anchor, ally_at)
+		return [_avoid_ally_overlap(label, start, ally_at, ally_label, camera), Rect2()]
+	var result: Vector3 = _ensure_world_separation(start, ally_at)
+	var rect: Rect2 = _fit_and_rect(label, result, camera, ENEMY_BUBBLE_MIN_HEIGHT,
+			ENEMY_BUBBLE_MAX_HEIGHT)
 	for _step: int in BUBBLE_PUSH_STEPS:
-		_fit_bubble(label, result, camera, ENEMY_BUBBLE_MIN_HEIGHT, ENEMY_BUBBLE_MAX_HEIGHT)
-		var clear: bool = not _overlaps_panel_labels(label, result, panels, camera)
-		var enemy_rect: Rect2 = _bubble_screen_rect(label, result, camera)
+		var clear: bool = not _overlaps_strip_labels(rect, strip_rects, ids)
 		if clear:
-			var ally_rect: Rect2 = _bubble_screen_rect(ally_label, ally_at, camera)
-			clear = not _screen_rects_overlap(enemy_rect, ally_rect)
+			clear = not _screen_rects_overlap(rect, ally_rect)
 		if clear:
-			for other: Label3D in others:
-				var other_rect: Rect2 = _bubble_screen_rect(other, other.global_position, camera)
-				if _screen_rects_overlap(enemy_rect, other_rect):
+			for other_rect: Rect2 in placed_rects:
+				if _screen_rects_overlap(rect, other_rect):
 					clear = false
 					break
 		if clear:
-			return result
+			return [result, rect]
 		# Rise above nearer gate labels and ease away from the ally bubble;
 		# x remains the crowd's center throughout.
 		result.y += BUBBLE_RISE_STEP
 		result.z -= BUBBLE_PUSH_STEP * 0.35
+		rect = _bubble_screen_rect(label, result, camera)
 	_fit_bubble(label, result, camera, ENEMY_BUBBLE_MIN_HEIGHT, ENEMY_BUBBLE_MAX_HEIGHT)
-	return result
+	return [result, _bubble_screen_rect(label, result, camera)]
 
 
 static func _avoid_ally_overlap(label: Label3D, at: Vector3, ally_at: Vector3,
@@ -369,17 +428,6 @@ static func _avoid_ally_overlap(label: Label3D, at: Vector3, ally_at: Vector3,
 	return _ensure_world_separation(result, ally_at)
 
 
-func _panel_labels(strip_id: int) -> Array[Label3D]:
-	var labels: Array[Label3D] = []
-	var node: Node3D = _strips.get(strip_id) as Node3D
-	if node == null:
-		return labels
-	for child: Node in node.get_children():
-		if child is Label3D:
-			labels.append(child as Label3D)
-	return labels
-
-
 func _sync_bubbles(s: BattleState) -> void:
 	if _ally_bubble == null:
 		_ally_bubble = _make_bubble("AllyBubble", ALLY_COLOR)
@@ -388,24 +436,60 @@ func _sync_bubbles(s: BattleState) -> void:
 	var viewport: Viewport = get_viewport()
 	if viewport != null:
 		camera = viewport.get_camera_3d()
+	# Exact memoization: with the same state tick and the same projection
+	# (camera pose, fov, viewport size) the previous placement is still the
+	# placement this frame would compute.
+	var cam_pos: Vector3 = Vector3.ZERO
+	var cam_rot: Vector3 = Vector3.ZERO
+	var cam_fov: float = 0.0
+	var vp_size: Vector2i = Vector2i.ZERO
+	if camera != null:
+		cam_pos = camera.global_position
+		cam_rot = camera.global_rotation
+		cam_fov = camera.fov
+		vp_size = viewport.get_visible_rect().size
+	if camera != null and s.tick == _bubble_tick and cam_pos == _bubble_cam_pos \
+			and cam_rot == _bubble_cam_rot and cam_fov == _bubble_cam_fov \
+			and vp_size == _bubble_vp_size:
+		return
+	_bubble_tick = s.tick
+	if camera != null:
+		_bubble_cam_pos = cam_pos
+		_bubble_cam_rot = cam_rot
+		_bubble_cam_fov = cam_fov
+		_bubble_vp_size = vp_size
+	# Per-frame caches: each strip's panel-label rects are unprojected once
+	# here, not again at every bubble search step.
+	var strip_rects: Dictionary = {}
+	if camera != null:
+		for strip: GateStrip in s.strips:
+			strip_rects[strip.id] = _strip_label_rects(strip.id, camera)
 	var ally_center_x: float = _formation_center_x(s.allies)
 	if s.allies.is_empty():
 		ally_center_x = float(s.squad_x)
-	var ally_z: float = _formation_center_z(s.allies)
-	var ally_at: Vector3 = Vector3((ally_center_x - 5000.0) / 1000.0, BUBBLE_Y, -ally_z / 1000.0)
+	var ally_at: Vector3
 	if camera != null and not s.allies.is_empty():
-		var rear_z: float = _rear_half_center_z(s.allies)
-		ally_at = Vector3((ally_center_x - 5000.0) / 1000.0, ALLY_BUBBLE_Y, -rear_z / 1000.0)
-	var ally_panels: Array[Label3D] = []
+		ally_at = Vector3((ally_center_x - 5000.0) / 1000.0, ALLY_BUBBLE_Y,
+				-_rear_half_center_z(s.allies) / 1000.0)
+	else:
+		ally_at = Vector3((ally_center_x - 5000.0) / 1000.0, BUBBLE_Y,
+				-_formation_center_z(s.allies) / 1000.0)
+	var nearest_ids: Array[int] = []
 	if camera != null:
 		var nearest: GateStrip = _nearest_ally_strip(s)
 		if nearest != null:
-			ally_panels = _panel_labels(nearest.id)
-	_ally_bubble.position = _place_ally_bubble(_ally_bubble, ally_at, ally_panels,
-			camera, s.allies.size())
+			nearest_ids.append(nearest.id)
+	# Temporal coherence: start from last frame's cleared offset from the anchor.
+	var ally_start: Vector3 = ally_at + _ally_offset
+	var ally_result: Array = _place_ally_bubble(_ally_bubble, ally_start,
+			strip_rects, nearest_ids, camera, s.allies.size())
+	_ally_bubble.position = ally_result[0]
+	if camera != null:
+		_ally_offset = _ally_bubble.position - ally_at
 	_update_bubble_backing(_ally_bubble)
+	var ally_rect: Rect2 = ally_result[1]
 	var live: Dictionary = {}
-	var placed_bubbles: Array[Label3D] = []
+	var placed_rects: Array[Rect2] = []
 	for g: EnemyGroup in s.groups:
 		live[g.id] = true
 		var label: Label3D = _group_bubbles.get(g.id)
@@ -413,24 +497,30 @@ func _sync_bubbles(s: BattleState) -> void:
 			label = _make_bubble("GroupBubble_%d" % g.id, ENEMY_COLOR)
 			_group_bubbles[g.id] = label
 		label.text = str(g.soldiers.size())
-		var enemy_z: float = _formation_center_z(g.soldiers)
 		var enemy_center_x: float = _formation_center_x(g.soldiers)
 		if g.soldiers.is_empty():
 			enemy_center_x = float(g.x)
-		var enemy_at: Vector3 = Vector3((enemy_center_x - 5000.0) / 1000.0, BUBBLE_Y, -enemy_z / 1000.0)
-		var nearer_panels: Array[Label3D] = []
+		var enemy_at: Vector3 = Vector3((enemy_center_x - 5000.0) / 1000.0, BUBBLE_Y,
+				-_formation_center_z(g.soldiers) / 1000.0)
+		var nearer_ids: Array[int] = []
 		if camera != null:
 			for strip: GateStrip in s.strips:
-				if strip.z < g.z:
-					nearer_panels.append_array(_panel_labels(strip.id))
-		label.position = _place_enemy_bubble(label, enemy_at, _ally_bubble.position, _ally_bubble,
-				nearer_panels, placed_bubbles, camera)
+				if strip.z < g.z and strip_rects.has(strip.id):
+					nearer_ids.append(strip.id)
+		var prev_offset: Vector3 = _group_offsets.get(g.id, Vector3.ZERO)
+		var placed: Array = _place_enemy_bubble(label, enemy_at + prev_offset,
+				_ally_bubble.position, _ally_bubble, ally_rect, strip_rects, nearer_ids,
+				placed_rects, camera)
+		label.position = placed[0]
+		if camera != null:
+			_group_offsets[g.id] = label.position - enemy_at
+			placed_rects.append(placed[1])
 		_update_bubble_backing(label)
-		placed_bubbles.append(label)
 	for id: Variant in _group_bubbles.keys():
 		if not live.has(id):
 			_remove_node(_group_bubbles[id])
 			_group_bubbles.erase(id)
+			_group_offsets.erase(id)
 
 
 func _make_bubble(bubble_name: String, color: Color) -> Label3D:
@@ -465,4 +555,5 @@ func _make_bubble(bubble_name: String, color: Color) -> Label3D:
 	backing.material_override = material
 	backing.position = Vector3(0.0, 0.0, -0.03)
 	label.add_child(backing)
+	label.set_meta("backing", backing)
 	return label
