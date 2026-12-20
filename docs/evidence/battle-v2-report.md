@@ -96,3 +96,10 @@ It found the gate, fire, wave, melee, compaction and canonical-state logic corre
 - The live decision policy only chooses which gate to aim for, so it scores like the scripted player. It is a harness check, not a stronger player.
 - There is no live (truth-checked) boss frame review yet. There is no sound.
 - The owner's optional ad ideas (shoot-to-collect objects) are not built, because AGENTS.md rules out shooting gates as the core mechanic.
+
+## Deployment
+
+- CI built `ghcr.io/dbirks/stick-battle-game:sha-c38dca0`. The manifest digest is `sha256:cb68a98014f15595a741dfeef1f02ff9409aa236d4f5e22d67da57db2d406169`.
+- home-k8s rolled it out in their commit f07bec77, and `/healthz` returned 200.
+- The live site serves the same `index.pck` size as the local export.
+- The live smoke ran twice against https://stick-battle-game.beluga-wyvern.ts.net using `SBG_WEB_URL=… uv run --project harness pytest -q -rs harness/web/test_web_smoke.py`. Both runs gave 2 passed (Chromium touch and keyboard) and 1 skipped (WebKit).
