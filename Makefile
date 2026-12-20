@@ -3,7 +3,7 @@ UV ?= uv
 PY = $(UV) run --project harness python -m
 SEEDS ?= 1-20
 
-.PHONY: setup import test-gd test-py test scenarios replay-check export-web test-web policies check
+.PHONY: setup import test-gd test-py test scenarios replay-check export-web test-web perf-web policies check
 setup:                ## pinned Godot 4.7.2 + web templates (ADR-0004), harness venv
 	./tools/install-godot.sh
 	$(UV) sync --project harness
@@ -24,6 +24,8 @@ export-web: import    ## single-threaded release export (dev/ and tests/ exclude
 	$(GODOT) --headless --path game --export-release Web ../artifacts/web/index.html
 test-web: export-web  ## mobile Chromium touch smoke (WebKit when host libs exist)
 	$(UV) run --project harness pytest -q -rs harness/web/test_web_smoke.py
+perf-web: export-web  ## heavy scenario FPS in mobile Chromium on the host GPU (ADR-0011); not part of check
+	$(UV) run --project harness python -m harness.web.perf
 policies:             ## random vs scripted vs decision (needs LLMC_API_KEY for the model; falls back without)
 	$(PY) harness.runner --policy random --seeds $(SEEDS) --out artifacts/runs/random
 	$(PY) harness.runner --policy scripted --seeds $(SEEDS) --out artifacts/runs/scripted
