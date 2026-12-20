@@ -1,9 +1,9 @@
 # ADR-0010: Instanced procedural crowds with shader animation
 
-- Status: Proposed (2026-12-20)
+- Status: Accepted (2026-12-20)
 - Date: 2026-12-20
 - Related: ADR-0009, [3D spike](../evidence/3d-spike.md), docs/contracts/battle.md "View"
-- Implementation verification: Not started.
+- Implementation verification: Verified 2026-12-20, [battle test report](../evidence/battle-test-report.md).
 
 ## Context
 
@@ -27,5 +27,5 @@ Option 2. Deaths are a few separate short effects (at most 64 at once), driven b
 
 ## Verification
 
-- [ ] The crowd view renders allies and enemies from a live state, and a screenshot review shows run and attack poses plus team colors.
-- [ ] The GPU perf test (ADR-0011) meets its target in the heaviest scenario.
+- [x] The crowd view renders allies and enemies from a live state, and a screenshot review shows run and attack poses plus team colors: two Glimmer reviews ([1](../evidence/battle-visual-review.md), [2](../evidence/battle-visual-review-2.md)), plus orchestrator inspection of the frames. CrowdView writes preallocated buffers, checked float-exact against the original method (a2e727a).
+- [x] The GPU perf test (ADR-0011) meets its target in the heaviest scenario: 56.1 / 56.1 / 54.9 fps at host load ~6, with views at 2.7-2.9 ms per frame.

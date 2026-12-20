@@ -23,7 +23,8 @@ Record choices such as engine/version/renderer, deterministic simulation and tic
 - [0007 – Decision policy over System One](0007-decision-policy-systemone.md) — Accepted; measured.
 - [0008 – Web build as a static nginx image on GHCR](0008-container-image-ghcr.md) — Accepted; deployed on home-k8s.
 - [0009 – 3D presentation over a ground-plane deterministic simulation](0009-3d-presentation.md) — Proposed.
-- [0010 – Instanced procedural crowds with shader animation](0010-instanced-crowd-rendering.md) — Proposed.
-- [0011 – Measure web performance in Chromium on the host GPU](0011-gpu-browser-perf-testing.md) — Proposed.
-- [0012 – Nemotron chooses gates, once per strip](0012-battle-gate-chooser.md) — Proposed.
+- [0010 – Instanced procedural crowds with shader animation](0010-instanced-crowd-rendering.md) — Accepted.
+- [0011 – Measure web performance in Chromium on the host GPU](0011-gpu-browser-perf-testing.md) — Accepted.
+- [0012 – Nemotron chooses gates, once per strip](0012-battle-gate-chooser.md) — Accepted.
+- [0013 – Cap the number of enemies alive at once](0013-alive-enemy-cap.md) — Accepted.
 - [ADR template](template.md).

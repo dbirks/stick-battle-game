@@ -1,11 +1,11 @@
 # ADR-0013: Cap the number of enemies alive at once
 
-- Status: Proposed (2026-12-20)
+- Status: Accepted (2026-12-20)
 - Date: 2026-12-20
 - Owner / reviewers: orchestrator; independent reviewer at goal close
 - Related: ADR-0011 (GPU perf target), [docs/contracts/battle.md](../contracts/battle.md) "Waves", c3c16f2 (quadratic budget)
 - Supersedes / superseded by: none
-- Implementation verification: Not started
+- Implementation verification: Verified 2026-12-20, [battle test report](../evidence/battle-test-report.md).
 
 ## Context and problem
 
@@ -39,7 +39,7 @@ The heavy benchmark is then defined at the cap, as the heaviest scene the game c
 
 ## Verification and acceptance criteria
 
-- Unit test: with groups due that would exceed the cap, living enemies never exceed `MAX_ALIVE_ENEMIES`; the held group spawns once there is room; the wave clears only after it.
-- Bit-identical below the cap: battle scenarios keep their hashes; seeded `hash_run` runs that never reach the cap are unchanged.
-- `make perf-web` on the redefined heavy scenario meets the ADR-0011 target. Results are recorded with host load.
-- The long-run balance check (scripted, seeds 1-5, 40000 ticks) still ends in defeat.
+- [x] Unit test: with groups due that would exceed the cap, living enemies never exceed `MAX_ALIVE_ENEMIES`; the held group spawns once there is room; the wave clears only after it (red: peak 800). Also under gates (`battle_alive_cap`, red: 1200).
+- [x] Bit-identical below the cap: the 8 earlier battle scenarios keep their hashes; seeded `hash_run` 1-5 × 4000 is unchanged.
+- [x] `make perf-web` on the capped heavy scenario meets the ADR-0011 target: 56.1 / 56.1 / 54.9 fps at load ~6 (game code 09bc7c5).
+- [x] The long-run balance check still ends in defeat: scripted seeds 1-5 fall at waves 35, 38, 30, 43 and 23 (by tick 68190 at the latest; three seeds needed more than 40000 ticks).

@@ -1,9 +1,9 @@
 # ADR-0011: Measure web performance in Chromium on the host GPU
 
-- Status: Proposed (2026-12-20)
+- Status: Accepted (2026-12-20)
 - Date: 2026-12-20
 - Related: ADR-0009, ADR-0010, [3D spike](../evidence/3d-spike.md)
-- Implementation verification: Not started.
+- Implementation verification: Verified 2026-12-20, [battle test report](../evidence/battle-test-report.md).
 
 ## Context
 
@@ -30,4 +30,6 @@ The spike showed that CPU rasterizers (llvmpipe, SwiftShader) are 5-8× too slow
 
 ## Verification
 
-- [ ] `make perf-web` prints the renderer, the FPS stats and the sim ms per tick, and exits 0 only at or above target.
+- [x] `make perf-web` prints the renderer, the FPS stats, the simulation ms per tick and the view ms per frame (added 0ba6e4c), and exits 0 only at or above target. It exited 1 (BELOW-TARGET) on 9 contended runs and 0 on the final ones; full history in the [report](../evidence/battle-test-report.md#gpu-performance).
+
+Lesson: the host is shared, and its load moves the result by more than most code changes. Every result records load; compare builds only at similar load or with interleaved A/B runs.

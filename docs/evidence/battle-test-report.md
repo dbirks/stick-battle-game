@@ -6,28 +6,28 @@ Date: 2026-12-20. Godot 4.7.2-stable (official), Linux, Compatibility renderer. 
 
 | Criterion | Result | Evidence |
 |---|---|---|
-| `env -u LLMC_API_KEY make check` passes | PASS, exit 0 (commit 499e653) | [below](#make-check) |
-| Battle scenarios identical across repeats and replay | PASS: 8 battle scenarios twice, identical hashes; scripted seeds 1-3 replay identical | [below](#scenarios-and-replay) |
+| `env -u LLMC_API_KEY make check` passes | PASS, exit 0 at the final game commit 09bc7c5 (also at 499e653) | [below](#make-check) |
+| Battle scenarios identical across repeats and replay | PASS: 9 battle scenarios twice, identical hashes; scripted seeds 1-3 replay identical | [below](#scenarios-and-replay) |
 | Planted regressions caught with nonzero exit | PASS: gate applied twice, negative count, duplicate kill | [battle-regressions.md](battle-regressions.md) |
 | Glimmer-reviewed native screenshots, HUD counts equal sim counts | PASS on all counts | [battle-visual-review.md](battle-visual-review.md), [second review](battle-visual-review-2.md) |
-| Mobile Chromium on the Intel GPU at >= 50 fps average in the heaviest scenario | PERF_PENDING | [below](#gpu-performance) |
+| Mobile Chromium on the Intel GPU at >= 50 fps average in the heaviest scenario | PASS: 56.1 / 56.1 / 54.9 fps at host load ~6. Below target when other sessions saturate the host | [below](#gpu-performance) |
 | Random vs scripted vs Nemotron over 20 seeds, offline fallback | PASS | [below](#gate-chooser-comparison) |
 | CI image, deployment, touch smoke on the live URL | DEPLOY_PENDING | [below](#deployment) |
 
 ## make check
 
-`env -u LLMC_API_KEY make check` exited 0 at 499e653 (model key removed from the environment):
-- GDScript tests 83/83.
-- pytest 149 passed.
+`env -u LLMC_API_KEY make check` exited 0 at 09bc7c5 (model key removed from the environment):
+- GDScript tests 92/92.
+- pytest 151 passed.
 - POC and battle scenarios all PASS twice with identical hashes.
 - POC replay and battle replay identical.
 - Chromium battle touch smoke passed. WebKit skipped: host libraries are missing.
 
-Later commits added tests; the GDScript suite is 89/89 at f7d7030.
+At 9c4434c `make check` failed once: the web smoke could not reach the defeat screen within 90 s, because capping catch-up ticks at 2 made the CPU-rendered game run in slow motion under load 15. Reverting to 8 (09bc7c5) fixed it.
 
 ## Scenarios and replay
 
-`make scenarios` runs the 8 battle fixtures (`examples/scenarios/battle_*.json`) twice each in fresh Godot sessions, checking expected counts and events plus invariants after every step:
+`make scenarios` runs the 9 battle fixtures (`examples/scenarios/battle_*.json`) twice each in fresh Godot sessions, checking expected counts and events plus invariants after every step:
 - unique ids;
 - hp in range;
 - counts within caps;
@@ -78,7 +78,9 @@ Method (ADR-0011): `make perf-web` (`harness/web/perf.py`).
 - Stats come from 25 s after a 5 s warm-up: mean, p5 and worst second, plus simulation and view ms. Host load is recorded each run.
 - The host is shared with other projects (headless Chrome and ffmpeg from other repositories), so load varied from 6 to 12 on 8 cores.
 
-FINAL_PERF
+**Final result (game code 09bc7c5, the export built by `make check`; runs at 06:13, host load 6.0-6.3): PASS, means 56.1, 56.1 and 54.9 fps; p5 39.4, 40.2 and 37.4; simulation 6.1-6.3 ms per tick, views 2.7-2.9 ms per frame; 293-300 allies against up to 595 enemies.** Files: `artifacts/perf/perf-20261220T0613*.json` and `perf-20261220T061411.json` (artifacts are not committed).
+
+The target holds when the host is not saturated by other work. At load 9-18 the same build fell to 42-49 fps (history below).
 
 History, kept because the misses drove the design:
 
