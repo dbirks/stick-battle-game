@@ -1,0 +1,422 @@
+"""Battle policies: aim every 15 ticks, but choose a gate only once per strip.
+
+All policy inputs are player-visible ``BattleObservation`` objects.  The return value is
+``(action, info)``; the battle runner, rather than the policy, owns the 15-tick hold.
+"""
+
+from __future__ import annotations
+
+import hashlib
+import json
+import os
+import random
+import time
+from dataclasses import dataclass
+from typing import Any, NamedTuple
+
+from harness.battle_text import gate_criteria, panel_options, render_state
+from harness.policies.decision import PostFn, TIMEOUT_S as DECISION_TIMEOUT_S, _default_post
+from harness.protocol import (
+    ARMY_CAP,
+    Action,
+    BattleObservation,
+    MoveAction,
+    StripObs,
+)
+
+HOLD_TICKS = 15
+DEFAULT_HOLD_TICKS = HOLD_TICKS
+GATE_DECISION_Z = 0.6
+TIMEOUT_S = DECISION_TIMEOUT_S
+RETRIES = 1
+CIRCUIT_OPEN_DECISIONS = 20
+CIRCUIT_FAILURE_THRESHOLD = 3
+DEFAULT_MODEL = "david-birks/nemotron-3-5-decision-8b"
+DEFAULT_URL = "https://llm-collective.e-gineering.com/v1/systemone"
+INSTRUCTIONS = (
+    "Which gate panel should our squad cross? Choose the option that best preserves or grows "
+    "our army, using the visible consequences."
+)
+
+
+class BattleDecision(NamedTuple):
+    """Tuple result with optional attribute access for POC-style callers."""
+
+    action: Action | None
+    info: dict[str, Any]
+
+    @property
+    def hold_ticks(self) -> int:
+        return HOLD_TICKS
+
+
+@dataclass(frozen=True)
+class _PendingGate:
+    strip_id: int
+    panel_index: int
+    key: str
+    info: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class _Selection:
+    panel_index: int
+    key: str
+    info: dict[str, Any]
+
+
+def clamp_formation_x(x: float, half_width: float) -> float:
+    """Clamp a normalized squad center so its formation fits on the track."""
+    if 2.0 * half_width >= 1.0:
+        return 0.5
+    return min(1.0 - half_width, max(half_width, x))
+
+
+def aim_action(obs: BattleObservation) -> MoveAction:
+    """Aim at the closest enemy group, or return to the center with no groups."""
+    if not obs.groups:
+        return MoveAction(target_x=0.5)
+    nearest = min(obs.groups, key=lambda group: (group.z, group.id))
+    return MoveAction(target_x=nearest.x)
+
+
+def scripted_panel_index(obs: BattleObservation, strip: StripObs) -> int:
+    """Choose the largest resulting count, breaking ties by distance from our x."""
+    best_index = 0
+    best_after = strip.panels[0].apply(obs.ally_count, ARMY_CAP)
+    best_distance = abs(strip.panels[0].center - obs.ally_x)
+    for index in range(1, len(strip.panels)):
+        panel = strip.panels[index]
+        after = panel.apply(obs.ally_count, ARMY_CAP)
+        distance = abs(panel.center - obs.ally_x)
+        if after > best_after or (after == best_after and distance < best_distance):
+            best_index, best_after, best_distance = index, after, distance
+    return best_index
+
+
+# Short aliases useful to scenario code.
+scripted_aim = aim_action
+best_panel = scripted_panel_index
+
+
+class _BattlePolicy:
+    name = "battle"
+
+    def __init__(self) -> None:
+        self._pending: _PendingGate | None = None
+
+    def reset(self, seed: int) -> None:
+        self._pending = None
+
+    def _base_info(self) -> dict[str, Any]:
+        return {
+            "policy": self.name,
+            "source": self.name,
+            "fallback": False,
+            "request_sha256": None,
+            "choice": None,
+            "probabilities": None,
+            "confidence": None,
+            "latency_ms": None,
+        }
+
+    def _aim_info(self, obs: BattleObservation) -> dict[str, Any]:
+        return self._base_info()
+
+    def _choose_gate(self, obs: BattleObservation, strip: StripObs) -> _Selection:
+        raise NotImplementedError
+
+    def decide(self, obs: BattleObservation) -> tuple[Action | None, dict[str, Any]]:
+        if self._pending is not None:
+            strip = next((item for item in obs.strips if item.id == self._pending.strip_id), None)
+            if strip is None or strip.ally_crossed:
+                self._pending = None
+            elif self._pending.panel_index < len(strip.panels):
+                panel = strip.panels[self._pending.panel_index]
+                target = clamp_formation_x(panel.center, obs.ally_half_width)
+                info = {
+                    **self._pending.info,
+                    "gate_pending": strip.id,
+                    "model_fallback": False,
+                }
+                return BattleDecision(MoveAction(target_x=target), info)
+            else:
+                self._pending = None
+
+        strip = obs.next_strip()
+        if strip is not None and strip.z < GATE_DECISION_Z and strip.panels:
+            selection = self._choose_gate(obs, strip)
+            pending_info = {**self._base_info(), **selection.info}
+            self._pending = _PendingGate(
+                strip.id, selection.panel_index, selection.key, pending_info
+            )
+            panel = strip.panels[selection.panel_index]
+            before = obs.ally_count
+            after = panel.apply(before, ARMY_CAP)
+            info = {
+                **pending_info,
+                "choice": selection.key,
+                "strip": strip.id,
+                "label": panel.label,
+                "before": before,
+                "after": after,
+                "gate_choice": {
+                    "strip": strip.id,
+                    "label": panel.label,
+                    "before": before,
+                    "after": after,
+                },
+            }
+            target = clamp_formation_x(panel.center, obs.ally_half_width)
+            return BattleDecision(MoveAction(target_x=target), info)
+        return BattleDecision(self._aim(obs), self._aim_info(obs))
+
+    def _aim(self, obs: BattleObservation) -> Action | None:
+        return aim_action(obs)
+
+
+class RandomBattlePolicy(_BattlePolicy):
+    name = "random"
+
+    def __init__(self, seed: int = 0) -> None:
+        super().__init__()
+        self._rng = random.Random(seed)
+
+    def reset(self, seed: int) -> None:
+        super().reset(seed)
+        self._rng = random.Random(seed)
+
+    def _choose_gate(self, obs: BattleObservation, strip: StripObs) -> _Selection:
+        options = panel_options(strip)
+        keys = list(options)
+        index = self._rng.randrange(len(keys))
+        return _Selection(index, keys[index], {**self._base_info(), "choice": keys[index]})
+
+    def _aim(self, obs: BattleObservation) -> Action | None:
+        return MoveAction(target_x=self._rng.random())
+
+
+class RandomGateBattlePolicy(RandomBattlePolicy):
+    name = "random-gate"
+
+    def _aim(self, obs: BattleObservation) -> Action | None:
+        return aim_action(obs)
+
+
+class ScriptedBattlePolicy(_BattlePolicy):
+    name = "scripted"
+
+    def _choose_gate(self, obs: BattleObservation, strip: StripObs) -> _Selection:
+        options = panel_options(strip)
+        keys = list(options)
+        index = scripted_panel_index(obs, strip)
+        return _Selection(index, keys[index], {**self._base_info(), "choice": keys[index]})
+
+
+# --- Nemotron gate chooser -----------------------------------------------------------------
+
+class DecisionBattlePolicy(_BattlePolicy):
+    """Choose one panel per approaching strip, with ADR-0007's offline fallback."""
+
+    name = "decision"
+
+    def __init__(
+        self,
+        post: PostFn | None = None,
+        api_key: str | None = None,
+        url: str | None = None,
+        model: str | None = None,
+    ) -> None:
+        super().__init__()
+        self.api_key = api_key if api_key is not None else os.environ.get("LLMC_API_KEY")
+        self.url = url if url is not None else os.environ.get("SYSTEMONE_URL", DEFAULT_URL)
+        self.model = model or DEFAULT_MODEL
+        self._post: PostFn = post if post is not None else _default_post
+        self.stats: dict[str, Any] = {
+            "calls": 0,
+            "failures": 0,
+            "fallbacks": 0,
+            "latencies": [],
+        }
+        self._consecutive_failures = 0
+        self._circuit_remaining = 0
+
+    def reset(self, seed: int) -> None:
+        super().reset(seed)
+        self._consecutive_failures = 0
+        self._circuit_remaining = 0
+
+    def _offline_reason(self) -> str | None:
+        if not self.api_key:
+            return "no_api_key"
+        if self._circuit_remaining > 0:
+            return "circuit_open"
+        return None
+
+    def _aim_info(self, obs: BattleObservation) -> dict[str, Any]:
+        # In an offline run even the aim records are explicitly labelled as fallback.  The
+        # runner counts model_fallback separately, so aim records do not inflate gate stats.
+        reason = self._offline_reason()
+        if reason is not None:
+            return {
+                **self._base_info(),
+                "source": "fallback",
+                "fallback": True,
+                "model_fallback": False,
+                "error": reason,
+            }
+        return {**self._base_info(), "source": "scripted"}
+
+    def _redact(self, value: Any) -> Any:
+        """Keep a credential out of even a malicious fake endpoint's response fields."""
+        if not self.api_key:
+            return value
+        if isinstance(value, str):
+            return value.replace(self.api_key, "[redacted]")
+        if isinstance(value, dict):
+            return {self._redact(key): self._redact(item) for key, item in value.items()}
+        if isinstance(value, list):
+            return [self._redact(item) for item in value]
+        if isinstance(value, tuple):
+            return tuple(self._redact(item) for item in value)
+        return value
+
+    @staticmethod
+    def _parse_choice(answer: Any, opts: dict[str, Any]) -> tuple[str, dict[str, Any]]:
+        if not isinstance(answer, dict):
+            raise ValueError("response is not an object")
+        try:
+            gate = answer["answers"]["gate"]
+            choice = gate["choice"]
+        except (KeyError, TypeError) as exc:
+            raise ValueError(f"missing answers.gate.choice: {type(exc).__name__}") from exc
+        if not isinstance(choice, str) or choice not in opts:
+            raise ValueError("invalid choice")
+        return choice, gate if isinstance(gate, dict) else {}
+
+    def _record_latency(self, started: float) -> float:
+        latency = (time.perf_counter() - started) * 1000.0
+        self.stats["latencies"].append(latency)
+        return latency
+
+    def _fallback_selection(
+        self,
+        obs: BattleObservation,
+        strip: StripObs,
+        options: dict[str, Any],
+        error: str,
+        request_sha256: str | None,
+        latency_ms: float | None,
+        count_failure: bool,
+    ) -> _Selection:
+        index = scripted_panel_index(obs, strip)
+        key = list(options)[index]
+        self.stats["fallbacks"] += 1
+        if count_failure:
+            self._consecutive_failures += 1
+            if self._consecutive_failures >= CIRCUIT_FAILURE_THRESHOLD:
+                self._circuit_remaining = CIRCUIT_OPEN_DECISIONS
+                self._consecutive_failures = 0
+        info = {
+            **self._base_info(),
+            "source": "fallback",
+            "fallback": True,
+            "model_fallback": True,
+            "error": self._redact(error),
+            "request_sha256": request_sha256,
+            "choice": key,
+            "probabilities": None,
+            "confidence": None,
+            "latency_ms": round(latency_ms, 1) if latency_ms is not None else None,
+        }
+        return _Selection(index, key, info)
+
+    def _choose_gate(self, obs: BattleObservation, strip: StripObs) -> _Selection:
+        options = panel_options(strip)
+        reason = self._offline_reason()
+        if reason is not None:
+            if reason == "circuit_open":
+                self._circuit_remaining -= 1
+            return self._fallback_selection(
+                obs, strip, options, reason, None, None, count_failure=False
+            )
+
+        body = {
+            "model": self.model,
+            "state": render_state(obs, strip),
+            "questions": {
+                "gate": {
+                    "type": "choice",
+                    "instructions": INSTRUCTIONS,
+                    "criteria": gate_criteria(obs, strip),
+                }
+            },
+        }
+        request_sha256 = hashlib.sha256(
+            json.dumps(body, sort_keys=True).encode("utf-8")
+        ).hexdigest()
+        headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+        }
+        last_error = "unknown"
+        last_latency: float | None = None
+        for _attempt in range(1 + RETRIES):
+            self.stats["calls"] += 1
+            started = time.perf_counter()
+            try:
+                answer = self._post(self.url, headers, body, TIMEOUT_S)
+            except (OSError, ValueError) as exc:
+                last_error = type(exc).__name__
+                last_latency = self._record_latency(started)
+                self.stats["failures"] += 1
+                continue
+            last_latency = self._record_latency(started)
+            try:
+                choice, gate = self._parse_choice(answer, options)
+            except ValueError as exc:
+                last_error = str(exc)
+                self.stats["failures"] += 1
+                continue
+            self._consecutive_failures = 0
+            index = list(options).index(choice)
+            info = {
+                **self._base_info(),
+                "source": "model",
+                "fallback": False,
+                "model_fallback": False,
+                "choice": choice,
+                "probabilities": self._redact(gate.get("probabilities")),
+                "confidence": self._redact(gate.get("confidence")),
+                "latency_ms": round(last_latency, 1),
+                "request_sha256": request_sha256,
+            }
+            return _Selection(index, choice, info)
+        return self._fallback_selection(
+            obs, strip, options, last_error, request_sha256, last_latency,
+            count_failure=True,
+        )
+
+
+# Familiar names for callers using the POC policy module's naming convention.
+RandomPolicy = RandomBattlePolicy
+RandomGatePolicy = RandomGateBattlePolicy
+ScriptedPolicy = ScriptedBattlePolicy
+DecisionPolicy = DecisionBattlePolicy
+BattleRandomPolicy = RandomBattlePolicy
+BattleRandomGatePolicy = RandomGateBattlePolicy
+BattleScriptedPolicy = ScriptedBattlePolicy
+BattleDecisionPolicy = DecisionBattlePolicy
+
+
+def make_policy(name: str, seed: int = 0) -> _BattlePolicy:
+    """Construct one of the four command-line policy variants."""
+    if name == "random":
+        return RandomBattlePolicy(seed)
+    if name == "random-gate":
+        return RandomGateBattlePolicy(seed)
+    if name == "scripted":
+        return ScriptedBattlePolicy()
+    if name == "decision":
+        return DecisionBattlePolicy()
+    raise ValueError(f"unknown battle policy: {name}")
