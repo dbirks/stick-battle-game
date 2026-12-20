@@ -68,3 +68,25 @@ func test_every_death_emits_exactly_one_kill() -> void:
 	assert_true(seen.size() > 20, "deaths happened: %d" % seen.size())
 	assert_eq(duplicates, 0, "no soldier dies twice")
 	assert_eq(enemy_kill_events, w.state.kills, "kills equals enemy kill events")
+
+
+func test_allies_reach_a_gate_before_the_first_fight() -> void:
+	# Regression (2026-12-20): in generated wave 0 the first group overtook the strip, took its
+	# panel and engaged before the allies ever reached a gate, so 8 of 20 seeds were lost
+	# whatever the player did. The player must always get the first gate choice.
+	var first_engage: Array[int] = []
+	for seed: int in range(1, 41):
+		var w := BattleWorld.new()
+		w.reset(seed, {})
+		var outcome: String = ""
+		for i: int in 3000:
+			for e: Dictionary in w.step():
+				if outcome.is_empty() and e["type"] == "gate" and e["team"] == BattleRules.ALLY:
+					outcome = "gate"
+				elif outcome.is_empty() and e["type"] == "engage":
+					outcome = "engage"
+			if not outcome.is_empty():
+				break
+		if outcome != "gate":
+			first_engage.append(seed)
+	assert_eq(first_engage, [] as Array[int], "seeds where a fight came before the first ally gate")

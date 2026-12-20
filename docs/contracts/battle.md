@@ -38,6 +38,7 @@ Shared contract for every worker on the 3D battle (ADR-0009, plan in docs/plan-3
 | `ALLY_HP` / `ALLY_DAMAGE` / `ALLY_ATTACK_INTERVAL` | 30 / 10 / 30 | melee stats |
 | `ENEMY_HP` / `ENEMY_DAMAGE` / `ENEMY_ATTACK_INTERVAL` | 30 / 10 / 33 | melee and bullet target stats |
 | `WAVE_GAP` | 120 | ticks between a wave being cleared and the next wave starting |
+| `GROUP_LEAD` | 480 | extra start delay for generated groups in waves 0 and 1 (see "Waves") |
 
 Every gate strip can be reached: it takes `(45000 - 0) / 50 = 900` ticks to arrive, and crossing the whole track takes `10000 / 140 ≈ 72` ticks.
 
@@ -149,7 +150,7 @@ For each engaged group, in id order:
 - Fixture waves run first. After they are used up, waves are generated from the RNG, so a fixture never leaves the run empty.
 - Generated wave `w` (0-based) works like this:
   - `budget = 6 + 5 * w + rng % 4` enemies, in `1 + (rng % min(3, 1 + w / 2))` groups of near-equal size.
-  - Each group: `x` is `1500 + rng % 7001`, `speed` is `80 + rng % 41`, and `t` is `group_index * (60 + rng % 61)`.
+  - Each group: `x` is `1500 + rng % 7001`, `speed` is `80 + rng % 41`, and `t` is `lead + group_index * (60 + rng % 61)`, where `lead` is `GROUP_LEAD` (480) in waves 0 and 1 and 0 after. The lead makes the allies reach the single strip before the first fight; without it, 8 of 20 seeds were lost before any choice (fixed 2026-12-20). The RNG draw order is unchanged.
   - Strips: `1 + (w >= 2 ? 1 : 0)` per wave, at `t = 30 + strip_index * 240`, with 2 panels (3 from wave 3 on).
   - Each strip has `panel_count - 1` good panels, each drawn as `rng % 2 == 0 ? add 5 + rng % 11 : mul 2 + rng % 2`. It then has one bad panel, drawn as `rng % 2 == 0 ? sub 3 + rng % 10 : div 2`, inserted at index `rng % panel_count` so its side is not predictable.
   - Draw every value with `rng.next() % range` in exactly the order written here.

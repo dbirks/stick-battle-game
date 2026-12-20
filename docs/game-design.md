@@ -6,7 +6,7 @@ Original arcade survival shooter with quick mathematical decisions. Inspiration 
 
 ### Confirmed creative decisions
 
-- Portrait, mobile browser, colorful original 2D stick figures; readable team colors and shape cues.
+- Portrait, mobile browser, colorful original stick figures; readable team colors and shape cues. Presentation is 3D: superseded "2D stick figures" (owner, 2026-12-20), see [ADR-0009](adr/0009-3d-presentation.md).
 - One finger only for gameplay: slide left/right near bottom of the screen; the squad shoots automatically. No independent aim stick or formation commands in the first version.
 - Enemies march toward the player from above; allies grow or shrink and incoming enemies are subject to the same rules.
 - Positive/negative arithmetic gates can amplify or diminish either army. **Do not implement shooting gates to flip them:** rejected as too easy. The challenge comes from routing and timing.

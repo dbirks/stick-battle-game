@@ -104,7 +104,10 @@ static func _generate(state: BattleState) -> Array:
 	for gi: int in range(group_count):
 		var x: int = 1500 + state.rng.next() % 7001
 		var speed: int = 80 + state.rng.next() % 41
-		var t: int = gi * (60 + state.rng.next() % 61)
+		# In waves 0 and 1 (one strip) groups start GROUP_LEAD later, so the allies reach
+		# the strip before the first fight and the first gate choice decides the start.
+		var lead: int = BattleRules.GROUP_LEAD if w < 2 else 0
+		var t: int = lead + gi * (60 + state.rng.next() % 61)
 		var count: int = base + (1 if gi < extra else 0)
 		events.append({"t": t, "kind": "group", "count": count, "x": x, "speed": speed})
 	var strip_count: int = 1 + (1 if w >= 2 else 0)
