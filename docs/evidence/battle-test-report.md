@@ -12,7 +12,7 @@ Date: 2026-12-20. Godot 4.7.2-stable (official), Linux, Compatibility renderer. 
 | Glimmer-reviewed native screenshots, HUD counts equal sim counts | PASS on all counts | [battle-visual-review.md](battle-visual-review.md), [second review](battle-visual-review-2.md) |
 | Mobile Chromium on the Intel GPU at >= 50 fps average in the heaviest scenario | PASS: 56.1 / 56.1 / 54.9 fps at host load ~6. Below target when other sessions saturate the host | [below](#gpu-performance) |
 | Random vs scripted vs Nemotron over 20 seeds, offline fallback | PASS | [below](#gate-chooser-comparison) |
-| CI image, deployment, touch smoke on the live URL | DEPLOY_PENDING | [below](#deployment) |
+| CI image, deployment, touch smoke on the live URL | PASS: sha-09bc7c5 live; touch smoke passed twice on the live URL | [below](#deployment) |
 
 ## make check
 
@@ -116,7 +116,10 @@ It ruled out determinism problems: no Dictionary order decides an outcome, every
 
 ## Deployment
 
-DEPLOY_SECTION
+- CI (`.github/workflows/image.yml`) built `ghcr.io/dbirks/stick-battle-game:sha-09bc7c5`, manifest digest `sha256:2f4d2b2430930d70568b763137709fefa1dd8c23b5bff142ebe075045e76a153` (resolved from the registry).
+- The home-k8s agent rolled it out pinned by digest (home-k8s commit 8e4b6c49).
+- Checked independently: `/healthz` returns `ok`, the page title is "Stick Battle" (the POC was "Stick Battle Game"), and `index.pck` is 106228 bytes (the POC's was 14856).
+- `SBG_WEB_URL=https://stick-battle-game.beluga-wyvern.ts.net` with `harness/web/test_web_smoke.py`: 1 passed (Chromium touch), 1 skipped (WebKit libraries missing), twice. Screenshots show the 3D battle.
 
 ## Limitations
 

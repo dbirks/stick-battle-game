@@ -77,3 +77,11 @@ Bugs found by the orchestrator while integrating, each with a red/green test:
 Lessons:
 - A rendered frame and a cross-policy comparison found bugs that unit tests could not, because the tests encoded the same wrong assumption as the code.
 - Performance must be split per part (`sim_ms`, `view_ms`, per view): a visual fix can quietly cost more than the whole crowd renderer.
+
+| Wave | Task | Model | Outcome | Commit |
+|---|---|---|---|---|
+| 3d-w4 | enemy bubbles avoid every uncrossed strip | mistral-5-nano-95b-a7b | done | f7d7030 |
+| 3d-w5 | second visual review of the final build | muse-glimmer-1-5-30b | done; no wrong count | 5a92385 |
+| 3d-w5 | simulation performance, bit-identical | qwen4-35b-a3b | stopped after an hour: hashes changed, under 6% gain; reverted. A Godot script with a parse error hung its run; rule added: bound every Godot run with `timeout` and keep stderr | none |
+
+The independent review (a fresh Claude subagent) found that enemy gates could exceed the new alive cap, plus oracle gaps; fixed in 9c4434c. Deployment: sha-09bc7c5 via the home-k8s agent (their commit 8e4b6c49); touch smoke passed on the live URL.

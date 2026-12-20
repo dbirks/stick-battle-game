@@ -1,10 +1,10 @@
 # ADR-0009: 3D presentation over a ground-plane deterministic simulation
 
-- Status: Proposed (2026-12-20)
+- Status: Accepted (2026-12-20)
 - Date: 2026-12-20
 - Supersedes: the "2D stick figures" line in game-design.md's confirmed decisions (owner, 2026-12-20: "I was wanting a 3d game"). ADR-0002 still stands.
 - Evidence: [3D spike](../evidence/3d-spike.md)
-- Implementation verification: Not started.
+- Implementation verification: Verified 2026-12-20, [battle test report](../evidence/battle-test-report.md).
 
 ## Context
 
@@ -35,7 +35,7 @@ Option 3.
 
 ## Verification
 
-- [ ] Simulation state hashes match across runs at the same seed and actions (`make scenarios`, `make replay-check`), with combat and gates included.
-- [ ] Rendered native screenshots reviewed: troop counts shown equal the simulation's counts, and gates are readable.
-- [ ] Mobile Chromium on the Intel GPU averages at least 50 fps in the heaviest scripted scenario.
-- [ ] Touch smoke passes on the deployed URL.
+- [x] Simulation state hashes match across runs at the same seed and actions (`make scenarios`, `make replay-check`), with combat and gates included: 9 battle scenarios twice, scripted seeds 1-3 replayed, in `make check` at 09bc7c5.
+- [x] Rendered native screenshots reviewed: troop counts shown equal the simulation's counts, and gates are readable. Two Glimmer reviews found no wrong count; overlaps they and the orchestrator found were fixed.
+- [x] Mobile Chromium on the Intel GPU averages at least 50 fps in the heaviest scripted scenario: 56.1 / 56.1 / 54.9 at host load ~6, after the enemy cap (ADR-0013).
+- [x] Touch smoke passes on the deployed URL (sha-09bc7c5, twice).
