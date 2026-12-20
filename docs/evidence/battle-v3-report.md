@@ -50,9 +50,11 @@ All 3 runs pass the ≥50 fps target, with a tighter `p5` floor than v2 (43.3–
 ## Limitations & follow-ups
 
 - Real-phone audio/touch testing not yet performed (only Chromium mobile emulation). WebKit skipped (host libs missing).
+- **Web font glyph gap (pre-existing from v2, spotted in live `artifacts/web/shots/playing.png`):** the WebAssembly export has no OS fallback font for `♟` (`U+265F`), so `ArmyLabel` renders a `[265F]` tofu box and 3D badges leave a blank gap beside the count on web. Follow-up: replace the Unicode glyph with a tiny procedural stick-figure `ImageTexture` icon.
 - Optional future pass: trim ~2 ms from `crowd_view.gd` buffer loops to raise Intel HD 630 mean fps from ~53.5 back to ~57+; widen `÷` dot spacing slightly on mid-range gate labels.
 
 ## Deployment
 
 - CI built `ghcr.io/dbirks/stick-battle-game:sha-8db5d7d` (`sha256:8c05c02bc469a7f8f98d4b23d33a83f5c5167304e83499ea9dea1f2757b87c29`, run `50676985109` success).
-- Deployment request sent to `home-k8s` (`t1`); live smoke pending rollout confirmation.
+- `home-k8s` rolled it out to https://stick-battle-game.beluga-wyvern.ts.net in commit `e694ac47`; `/healthz` returned `200`, and live `index.pck` matches the local export byte-for-byte (**238980 bytes**).
+- Live smoke (`SBG_WEB_URL=https://stick-battle-game.beluga-wyvern.ts.net uv run --project harness pytest -q -rs harness/web/test_web_smoke.py`): **2 passed** (Chromium touch + keyboard), **1 skipped** (WebKit host libraries missing).
