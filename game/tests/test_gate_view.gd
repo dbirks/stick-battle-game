@@ -277,6 +277,56 @@ func test_fourteen_groups_behind_two_strips_hold_rules_across_refreshes() -> voi
 	viewport.queue_free()
 
 
+func test_engaged_enemy_bubble_clears_every_uncrossed_strip() -> void:
+	var world: BattleWorld = BattleWorld.new()
+	var s: BattleState = world.state
+	s.allies.clear()
+	s.squad_x = 5000
+	for i: int in 96:
+		var offset: Vector2i = Formation.slot_offset(i, 96)
+		var ally: BSoldier = BSoldier.new(s.new_id(), BattleRules.ALLY, 5000 + offset.x,
+				-offset.y, BattleRules.ALLY_HP)
+		ally.slot = i
+		s.allies.append(ally)
+	var group: EnemyGroup = EnemyGroup.new(s.new_id(), 2572, 600, 0, 3)
+	group.engaged = true
+	for i: int in 19:
+		var offset: Vector2i = Formation.slot_offset(i, 19)
+		var enemy: BSoldier = BSoldier.new(s.new_id(), BattleRules.ENEMY, 2572 + offset.x,
+				600 + offset.y, BattleRules.ENEMY_HP, group.id)
+		enemy.slot = i
+		group.soldiers.append(enemy)
+	s.groups.append(group)
+	s.strips.append(GateStrip.make(s.new_id(), 7100, 3,
+			[["mul", 3], ["mul", 3], ["div", 2]]))
+	s.strips.append(GateStrip.make(s.new_id(), 19100, 4,
+			[["sub", 10], ["mul", 3], ["mul", 3]]))
+	var rig: Dictionary = _make_camera_view(world)
+	var viewport: SubViewport = rig["viewport"]
+	var view: GateView = rig["view"]
+	var camera: Camera3D = rig["camera"]
+	var ally_bubble: Label3D = view.find_child("AllyBubble", true, false) as Label3D
+	var enemy_bubble: Label3D = view.find_child("GroupBubble_%d" % group.id, true, false) as Label3D
+	assert_true(ally_bubble != null and enemy_bubble != null, "the battle camera creates both count bubbles")
+	if ally_bubble == null or enemy_bubble == null:
+		viewport.queue_free()
+		return
+	assert_eq(ally_bubble.text, "96", "the ally count matches the reproduced frame")
+	assert_eq(enemy_bubble.text, "19", "the enemy count matches the reproduced frame")
+	var ally_rect: Rect2 = GateView._bubble_screen_rect(ally_bubble,
+			ally_bubble.global_position, camera)
+	var enemy_rect: Rect2 = GateView._bubble_screen_rect(enemy_bubble,
+			enemy_bubble.global_position, camera)
+	var upcoming_rects: Array[Rect2] = []
+	for strip: GateStrip in s.strips:
+		if not strip.ally_crossed:
+			upcoming_rects.append_array(_strip_label_rects(view, strip.id, camera))
+	_assert_clears(enemy_rect, upcoming_rects,
+			"engaged enemy bubble clears every strip the allies have not crossed")
+	_assert_clears(enemy_rect, [ally_rect], "engaged enemy bubble clears the ally bubble")
+	viewport.queue_free()
+
+
 func test_gate_event_flashes_the_strip() -> void:
 	var world: BattleWorld = _make_world()
 	var view: GateView = _make_view(world)

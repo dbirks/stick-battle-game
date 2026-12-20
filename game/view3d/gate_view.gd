@@ -14,6 +14,11 @@ const BUBBLE_PUSH_STEP: float = 0.25
 const BUBBLE_PUSH_STEPS: int = 120
 const BUBBLE_LOWER_STEP: float = 0.10
 const BUBBLE_RISE_STEP: float = 0.20
+const ENEMY_BUBBLE_LOWER_STEPS: int = 12
+const ENEMY_BUBBLE_RISE_STEPS: int = 45
+const ENEMY_BUBBLE_SIDE_STEPS: int = 1
+const ENEMY_BUBBLE_SIDE_STEP: float = 0.50
+const ENEMY_BUBBLE_MAX_SCREEN_DISTANCE: float = 240.0
 const ALLY_BUBBLE_MIN_HEIGHT: float = 56.0
 const ALLY_BUBBLE_MAX_HEIGHT: float = 96.0
 const ENEMY_BUBBLE_MIN_HEIGHT: float = 30.0
@@ -326,8 +331,10 @@ static func _update_bubble_backing(label: Label3D) -> void:
 	var quad: QuadMesh = backing.mesh as QuadMesh
 	if quad == null:
 		return
-	quad.size = Vector2(_bubble_world_width(label) * 1.18,
+	var size: Vector2 = Vector2(_bubble_world_width(label) * 1.18,
 			_bubble_world_height(label) * 1.12)
+	if quad.size != size:
+		quad.size = size
 
 
 ## Screen rects for every label of one strip's panels. Computed once per frame
@@ -385,33 +392,108 @@ static func _place_ally_bubble(label: Label3D, start: Vector3,
 	return [result, _bubble_screen_rect(label, result, camera)]
 
 
-## Returns [position, screen rect at that position].
-static func _place_enemy_bubble(label: Label3D, start: Vector3, ally_at: Vector3,
-		ally_label: Label3D, ally_rect: Rect2, strip_rects: Dictionary, ids: Array[int],
-		placed_rects: Array[Rect2], camera: Camera3D) -> Array:
+static func _enemy_bubble_clear(rect: Rect2, ally_rect: Rect2,
+		obstacle_rects: Array[Rect2], placed_rects: Array[Rect2]) -> bool:
+	for obstacle: Rect2 in obstacle_rects:
+		if _screen_rects_overlap(rect, obstacle):
+			return false
+	if _screen_rects_overlap(rect, ally_rect):
+		return false
+	for other_rect: Rect2 in placed_rects:
+		if _screen_rects_overlap(rect, other_rect):
+			return false
+	return true
+
+
+static func _enemy_candidate_rect(label: Label3D, anchor_screen: Vector2, at: Vector3,
+		camera: Camera3D) -> Rect2:
+	if camera.is_position_behind(at):
+		return Rect2()
+	var rect: Rect2 = _bubble_screen_rect(label, at, camera)
+	var candidate_screen: Vector2 = rect.position + rect.size * 0.5
+	if anchor_screen.distance_to(candidate_screen) > ENEMY_BUBBLE_MAX_SCREEN_DISTANCE:
+		return Rect2()
+	return rect
+
+
+static func _enemy_lower_candidate(anchor: Vector3, step: int) -> Vector3:
+	return Vector3(anchor.x, maxf(BUBBLE_MIN_Y, anchor.y - float(step) * BUBBLE_LOWER_STEP),
+			anchor.z + float(step) * BUBBLE_PUSH_STEP * 0.35)
+
+
+static func _enemy_rise_candidate(anchor: Vector3, step: int) -> Vector3:
+	return Vector3(anchor.x, anchor.y + float(step) * BUBBLE_RISE_STEP,
+			anchor.z - float(step) * BUBBLE_PUSH_STEP * 0.35)
+
+
+static func _enemy_search_candidate(anchor: Vector3, first: Vector3, phase: int,
+		index: int) -> Vector3:
+	if phase == 0:
+		return first
+	if phase == 1:
+		return _enemy_lower_candidate(anchor, index + 1)
+	if phase == 2:
+		return _enemy_rise_candidate(anchor, index + 1)
+	# Sideways candidates are tried around the anchor and around both vertical
+	# searches, so a vertical move alone does not have to clear every label.
+	var side_count: int = ENEMY_BUBBLE_SIDE_STEPS * 2
+	var vertical_index: int = index / side_count
+	var side_index: int = index % side_count
+	var vertical: Vector3 = anchor
+	if vertical_index > 0 and vertical_index <= ENEMY_BUBBLE_LOWER_STEPS:
+		vertical = _enemy_lower_candidate(anchor, vertical_index)
+	elif vertical_index > ENEMY_BUBBLE_LOWER_STEPS:
+		vertical = _enemy_rise_candidate(anchor, vertical_index - ENEMY_BUBBLE_LOWER_STEPS)
+	var side_step: int = side_index / 2 + 1
+	var side_sign: float = -1.0 if side_index % 2 == 0 else 1.0
+	return Vector3(vertical.x + side_sign * float(side_step) * ENEMY_BUBBLE_SIDE_STEP,
+			vertical.y, vertical.z)
+
+
+## Returns [position, screen rect at that position]. The previous offset is
+## always considered first; fresh candidates stay within a screen-space
+## distance of the crowd so the count remains attributable to its group.
+static func _place_enemy_bubble(label: Label3D, anchor: Vector3, start: Vector3,
+		ally_at: Vector3, ally_label: Label3D, ally_rect: Rect2,
+		obstacle_rects: Array[Rect2], placed_rects: Array[Rect2], camera: Camera3D) -> Array:
 	if camera == null:
 		return [_avoid_ally_overlap(label, start, ally_at, ally_label, camera), Rect2()]
-	var result: Vector3 = _ensure_world_separation(start, ally_at)
-	var rect: Rect2 = _fit_and_rect(label, result, camera, ENEMY_BUBBLE_MIN_HEIGHT,
+	var base: Vector3 = _ensure_world_separation(anchor, ally_at)
+	var first: Vector3 = _ensure_world_separation(start, ally_at)
+	var search_base: Vector3 = Vector3(anchor.x, first.y, first.z)
+	var anchor_screen: Vector2 = camera.unproject_position(anchor)
+	var first_rect: Rect2 = _fit_and_rect(label, first, camera, ENEMY_BUBBLE_MIN_HEIGHT,
 			ENEMY_BUBBLE_MAX_HEIGHT)
-	for _step: int in BUBBLE_PUSH_STEPS:
-		var clear: bool = not _overlaps_strip_labels(rect, strip_rects, ids)
-		if clear:
-			clear = not _screen_rects_overlap(rect, ally_rect)
-		if clear:
-			for other_rect: Rect2 in placed_rects:
-				if _screen_rects_overlap(rect, other_rect):
-					clear = false
-					break
-		if clear:
-			return [result, rect]
-		# Rise above nearer gate labels and ease away from the ally bubble;
-		# x remains the crowd's center throughout.
-		result.y += BUBBLE_RISE_STEP
-		result.z -= BUBBLE_PUSH_STEP * 0.35
-		rect = _bubble_screen_rect(label, result, camera)
-	_fit_bubble(label, result, camera, ENEMY_BUBBLE_MIN_HEIGHT, ENEMY_BUBBLE_MAX_HEIGHT)
-	return [result, _bubble_screen_rect(label, result, camera)]
+	for phase: int in 4:
+		var count: int = 1
+		if phase == 1:
+			count = ENEMY_BUBBLE_LOWER_STEPS
+		elif phase == 2:
+			count = ENEMY_BUBBLE_RISE_STEPS
+		elif phase == 3:
+			count = (ENEMY_BUBBLE_LOWER_STEPS + ENEMY_BUBBLE_RISE_STEPS + 1) \
+					* ENEMY_BUBBLE_SIDE_STEPS * 2
+		for index: int in count:
+			var candidate: Vector3 = _enemy_search_candidate(search_base, first, phase, index)
+			candidate = _ensure_world_separation(candidate, ally_at)
+			var candidate_rect: Rect2 = Rect2()
+			if phase == 0:
+				if not camera.is_position_behind(candidate):
+					candidate_rect = first_rect
+				if anchor_screen.distance_to(candidate_rect.position + candidate_rect.size * 0.5) \
+						> ENEMY_BUBBLE_MAX_SCREEN_DISTANCE:
+					continue
+			else:
+				candidate_rect = _enemy_candidate_rect(label, anchor_screen, candidate, camera)
+			if candidate_rect.size.x <= 0.0:
+				continue
+			if _enemy_bubble_clear(candidate_rect, ally_rect, obstacle_rects, placed_rects):
+				return [candidate, candidate_rect]
+	# Do not escape a dense projection by floating the count into the sky.
+	# The smallest readable bubble stays at the crowd anchor instead.
+	var fallback: Vector3 = base
+	_fit_bubble(label, fallback, camera, ENEMY_BUBBLE_MIN_HEIGHT, ENEMY_BUBBLE_MIN_HEIGHT)
+	return [fallback, _bubble_screen_rect(label, fallback, camera)]
 
 
 static func _avoid_ally_overlap(label: Label3D, at: Vector3, ally_at: Vector3,
@@ -475,10 +557,14 @@ func _sync_bubbles(s: BattleState) -> void:
 		ally_at = Vector3((ally_center_x - 5000.0) / 1000.0, BUBBLE_Y,
 				-_formation_center_z(s.allies) / 1000.0)
 	var nearest_ids: Array[int] = []
+	var uncrossed_rects: Array[Rect2] = []
 	if camera != null:
 		var nearest: GateStrip = _nearest_ally_strip(s)
 		if nearest != null:
 			nearest_ids.append(nearest.id)
+		for strip: GateStrip in s.strips:
+			if not strip.ally_crossed and strip_rects.has(strip.id):
+				uncrossed_rects.append_array(strip_rects[strip.id])
 	# Temporal coherence: start from last frame's cleared offset from the anchor.
 	var ally_start: Vector3 = ally_at + _ally_offset
 	var ally_result: Array = _place_ally_bubble(_ally_bubble, ally_start,
@@ -502,14 +588,9 @@ func _sync_bubbles(s: BattleState) -> void:
 			enemy_center_x = float(g.x)
 		var enemy_at: Vector3 = Vector3((enemy_center_x - 5000.0) / 1000.0, BUBBLE_Y,
 				-_formation_center_z(g.soldiers) / 1000.0)
-		var nearer_ids: Array[int] = []
-		if camera != null:
-			for strip: GateStrip in s.strips:
-				if strip.z < g.z and strip_rects.has(strip.id):
-					nearer_ids.append(strip.id)
 		var prev_offset: Vector3 = _group_offsets.get(g.id, Vector3.ZERO)
-		var placed: Array = _place_enemy_bubble(label, enemy_at + prev_offset,
-				_ally_bubble.position, _ally_bubble, ally_rect, strip_rects, nearer_ids,
+		var placed: Array = _place_enemy_bubble(label, enemy_at, enemy_at + prev_offset,
+				_ally_bubble.position, _ally_bubble, ally_rect, uncrossed_rects,
 				placed_rects, camera)
 		label.position = placed[0]
 		if camera != null:
