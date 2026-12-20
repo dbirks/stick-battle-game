@@ -24,9 +24,13 @@ const GATE_FONT_SIZE: int = 120
 const GATE_PIXEL_SIZE: float = 0.009
 const GATE_OUTLINE_SIZE: int = 18
 const BADGE_FONT_SIZE: int = 96
-const BADGE_PIXEL_SIZE: float = 0.006
+const BADGE_PIXEL_SIZE: float = 0.00032
 const BADGE_OUTLINE_SIZE: int = 12
 const BADGE_OUTLINE_COLOR: Color = Color("#101522")
+const BADGE_BACKING_COLOR: Color = Color("#101522")
+const BADGE_BACKING_ALPHA: float = 0.65
+const BADGE_BACKING_TEXTURE_SIZE: int = 64
+const BADGE_BACKING_RADIUS: int = 12
 const BADGE_REAR_OFFSET: int = 900
 const BADGE_SCREEN_MARGIN: float = 120.0
 const BADGE_MIN_PROJECT_DEPTH: float = 14.0
@@ -87,6 +91,7 @@ var _feedback_strip: int = -1
 ## Reused scratch storage keeps refresh() free of per-frame dictionaries/arrays.
 var _live: Dictionary = {}
 var _expired_ids: Array[int] = []
+static var _badge_texture_cache: ImageTexture
 
 
 func bind(world: BattleWorld) -> void:
@@ -507,9 +512,12 @@ func _sync_badges(s: BattleState) -> void:
 	else:
 		if _ally_badge == null:
 			_ally_badge = _make_badge("AllyBadge", ALLY_COLOR)
-		_ally_badge.text = str(s.allies.size())
-		_layout_badge(_ally_badge)
+		var ally_text: String = str(s.allies.size())
+		if _ally_badge.text != ally_text:
+			_ally_badge.text = ally_text
+			_layout_badge(_ally_badge)
 		_ally_badge.position = _clamp_badge_to_view(_ally_badge_position(s.allies))
+		_fit_badge_to_camera(_ally_badge)
 	_live.clear()
 	for g: EnemyGroup in s.groups:
 		if g.z > ENEMY_BADGE_MAX_Z or g.soldiers.is_empty():
@@ -519,9 +527,12 @@ func _sync_badges(s: BattleState) -> void:
 		if badge == null:
 			badge = _make_badge("GroupBadge_%d" % g.id, ENEMY_COLOR)
 			_group_badges[g.id] = badge
-		badge.text = str(g.soldiers.size())
-		_layout_badge(badge)
+		var group_text: String = str(g.soldiers.size())
+		if badge.text != group_text:
+			badge.text = group_text
+			_layout_badge(badge)
 		badge.position = _enemy_badge_position(g)
+		_fit_badge_to_camera(badge)
 	_expired_ids.clear()
 	for id: int in _group_badges:
 		if not _live.has(id):
@@ -537,6 +548,7 @@ func _make_badge(badge_name: String, color: Color) -> Label3D:
 	label.text = "0"
 	label.font_size = BADGE_FONT_SIZE
 	label.pixel_size = BADGE_PIXEL_SIZE
+	label.fixed_size = true
 	label.outline_size = BADGE_OUTLINE_SIZE
 	label.modulate = color
 	label.outline_modulate = BADGE_OUTLINE_COLOR
@@ -547,12 +559,24 @@ func _make_badge(badge_name: String, color: Color) -> Label3D:
 	label.render_priority = 50
 	label.outline_render_priority = 49
 	label.set_meta("badge_color", color)
+	var backing: Sprite3D = Sprite3D.new()
+	backing.name = "BadgeBacking"
+	backing.texture = _badge_texture()
+	backing.pixel_size = BADGE_PIXEL_SIZE
+	backing.fixed_size = true
+	backing.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	backing.no_depth_test = true
+	backing.render_priority = 48
+	backing.modulate = Color(BADGE_BACKING_COLOR, BADGE_BACKING_ALPHA)
+	backing.position = Vector3(0.0, 0.0, -0.01)
+	label.add_child(backing)
 	var glyph: Label3D = Label3D.new()
 	glyph.name = "BadgeGlyph"
 	# A chess-pawn silhouette is a compact stick-figure glyph at phone size.
 	glyph.text = STICK_GLYPH
 	glyph.font_size = BADGE_FONT_SIZE
 	glyph.pixel_size = BADGE_PIXEL_SIZE
+	glyph.fixed_size = true
 	glyph.outline_size = BADGE_OUTLINE_SIZE
 	glyph.modulate = color
 	glyph.outline_modulate = BADGE_OUTLINE_COLOR
@@ -562,7 +586,7 @@ func _make_badge(badge_name: String, color: Color) -> Label3D:
 	glyph.no_depth_test = true
 	glyph.render_priority = 51
 	glyph.outline_render_priority = 50
-	glyph.position = Vector3(-0.35, 0.0, -0.02)
+	glyph.position = Vector3.ZERO
 	label.add_child(glyph)
 	_layout_badge(label)
 	add_child(label)
@@ -571,11 +595,64 @@ func _make_badge(badge_name: String, color: Color) -> Label3D:
 
 func _layout_badge(label: Label3D) -> void:
 	var glyph: Label3D = label.get_node_or_null("BadgeGlyph") as Label3D
+	var backing: Sprite3D = label.get_node_or_null("BadgeBacking") as Sprite3D
+	if glyph == null or backing == null:
+		return
+	# These are reference-distance metres. fixed_size scales the geometry, while
+	# _fit_badge_to_camera scales the glyph's local offset with camera depth.
+	var unit: float = float(BADGE_FONT_SIZE) * BADGE_PIXEL_SIZE
+	var count_width: float = float(label.text.length()) * unit * 0.56
+	var glyph_width: float = unit * 0.62
+	var gap: float = unit * 0.12
+	var padding: float = unit * 0.18
+	var width: float = count_width + glyph_width + gap + 2.0 * padding
+	var height: float = unit * 1.35 + float(BADGE_OUTLINE_SIZE) * BADGE_PIXEL_SIZE
+	var texture_extent: float = float(BADGE_BACKING_TEXTURE_SIZE) * BADGE_PIXEL_SIZE
+	backing.scale = Vector3(width / texture_extent, height / texture_extent, 1.0)
+	# Centre the combined pawn-and-count content inside the rounded plate.
+	var count_center: float = (glyph_width + gap) * 0.5
+	var glyph_center: float = -(count_width + gap) * 0.5
+	label.offset = Vector2(count_center / BADGE_PIXEL_SIZE, 0.0)
+	label.set_meta("glyph_reference_x", glyph_center)
+	glyph.position.x = glyph_center
+
+
+func _fit_badge_to_camera(label: Label3D) -> void:
+	var glyph: Label3D = label.get_node_or_null("BadgeGlyph") as Label3D
 	if glyph == null:
 		return
-	# Keep the pawn outside the count rather than letting it cover the first digit.
-	var glyph_offset: float = 0.25 + float(label.text.length()) * BADGE_FONT_SIZE * BADGE_PIXEL_SIZE * 0.28
-	glyph.position.x = -glyph_offset
+	var depth: float = 1.0
+	var viewport: Viewport = get_viewport()
+	if viewport != null:
+		var camera: Camera3D = viewport.get_camera_3d()
+		if camera != null:
+			depth = (label.global_position - camera.global_position).dot(-camera.global_transform.basis.z)
+			if depth <= 0.0:
+				depth = BADGE_MIN_PROJECT_DEPTH
+	var reference_x: float = float(label.get_meta("glyph_reference_x", 0.0))
+	glyph.position.x = reference_x * depth
+
+
+static func _badge_texture() -> ImageTexture:
+	if _badge_texture_cache != null:
+		return _badge_texture_cache
+	var image: Image = Image.create(BADGE_BACKING_TEXTURE_SIZE, BADGE_BACKING_TEXTURE_SIZE,
+			false, Image.FORMAT_RGBA8)
+	image.fill(Color(1.0, 1.0, 1.0, 0.0))
+	var radius: float = float(BADGE_BACKING_RADIUS)
+	var extent: float = float(BADGE_BACKING_TEXTURE_SIZE)
+	for y: int in BADGE_BACKING_TEXTURE_SIZE:
+		for x: int in BADGE_BACKING_TEXTURE_SIZE:
+			var px: float = float(x) + 0.5
+			var py: float = float(y) + 0.5
+			var nearest_x: float = clampf(px, radius, extent - radius)
+			var nearest_y: float = clampf(py, radius, extent - radius)
+			var dx: float = px - nearest_x
+			var dy: float = py - nearest_y
+			if dx * dx + dy * dy <= radius * radius:
+				image.set_pixel(x, y, Color.WHITE)
+	_badge_texture_cache = ImageTexture.create_from_image(image)
+	return _badge_texture_cache
 
 
 static func _rear_centre(t: Troops, ally: bool) -> Vector2:
@@ -635,8 +712,7 @@ func _clamp_badge_to_view(at: Vector3) -> Vector3:
 
 
 static func _enemy_badge_position(g: EnemyGroup) -> Vector3:
-	var rear: Vector2 = _rear_centre(g.soldiers, false)
-	return Vector3((rear.x - 5000.0) / 1000.0, ENEMY_BADGE_Y, -rear.y / 1000.0)
+	return Vector3((float(g.x) - 5000.0) / 1000.0, ENEMY_BADGE_Y, -float(g.z) / 1000.0)
 
 
 func _sync_pickups(s: BattleState) -> void:

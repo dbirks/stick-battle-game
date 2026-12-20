@@ -41,7 +41,7 @@ func _active_floats(view: GateView) -> Array[Label3D]:
 	return result
 
 
-func test_badges_match_state_and_have_no_dark_plates() -> void:
+func test_badges_match_state_and_have_dark_backings() -> void:
 	var world: BattleWorld = _make_world()
 	var view: GateView = _make_view(world)
 	var before: String = world.state_hash()
@@ -54,6 +54,16 @@ func test_badges_match_state_and_have_no_dark_plates() -> void:
 		assert_true(ally.no_depth_test, "ally badge draws over strip panels")
 		assert_true(ally.outline_size > 0 and ally.outline_modulate == GateView.BADGE_OUTLINE_COLOR,
 				"ally badge has a dark outline for contrast over blue soldiers")
+		assert_true(ally.fixed_size, "ally badge keeps a constant screen size")
+		var ally_backing: Sprite3D = ally.get_node_or_null("BadgeBacking") as Sprite3D
+		assert_true(ally_backing != null and ally_backing.visible, "ally badge has a visible backing")
+		if ally_backing != null:
+			assert_true(ally_backing.no_depth_test, "ally backing draws over strip panels")
+			assert_true(ally_backing.fixed_size, "ally backing keeps its screen size")
+			assert_true(ally_backing.modulate.a > 0.0 and ally_backing.modulate.a <= 0.7,
+					"ally backing is dark and translucent")
+			assert_true(ally_backing.render_priority < ally.render_priority,
+					"ally backing is drawn behind its label")
 		var ally_glyph: Label3D = ally.get_node_or_null("BadgeGlyph") as Label3D
 		assert_true(ally_glyph != null, "ally badge has a stick glyph")
 		if ally_glyph != null:
@@ -68,14 +78,19 @@ func test_badges_match_state_and_have_no_dark_plates() -> void:
 		assert_eq(enemy.text, str(group.soldiers.size()), "enemy badge equals group size")
 		assert_eq(enemy.modulate, GateView.ENEMY_COLOR, "enemy badge is team coloured")
 		assert_true(enemy.no_depth_test, "enemy badge draws over strip panels")
+		assert_true(enemy.fixed_size, "enemy badge has a constant screen size")
+		var enemy_backing: Sprite3D = enemy.get_node_or_null("BadgeBacking") as Sprite3D
+		assert_true(enemy_backing != null and enemy_backing.visible, "enemy badge has a visible backing")
+		if enemy_backing != null:
+			assert_true(enemy_backing.no_depth_test, "enemy backing draws over strip panels")
+			assert_true(enemy_backing.fixed_size, "enemy backing has a constant screen size")
 		var enemy_glyph: Label3D = enemy.get_node_or_null("BadgeGlyph") as Label3D
 		assert_true(enemy_glyph != null, "enemy badge has a stick glyph")
 		if enemy_glyph != null:
 			assert_true(enemy_glyph.no_depth_test, "enemy glyph draws over strip panels")
-		assert_true(absf(enemy.position.z + 26.9) < 0.0001, "enemy badge is above the rear row")
+		assert_true(absf(enemy.position.z + 26.0) < 0.0001, "enemy badge is above the front row")
 	assert_true(view.find_child("BubbleBacking", true, false) == null, "old dark bubble backing is gone")
-	assert_true(view.find_child("BadgeBacking", true, false) == null, "no badge backing plate is created")
-	assert_true(view.find_child("CountPlate", true, false) == null, "no count plate is created")
+	assert_true(view.find_child("CountPlate", true, false) == null, "no old count plate is created")
 	assert_eq(world.state_hash(), before, "refresh does not mutate simulation state")
 	view.free()
 
@@ -98,9 +113,31 @@ func test_enemy_badges_only_show_near_groups() -> void:
 	if far_badge != null:
 		assert_eq(far_badge.text, "1", "one-soldier group keeps its count badge")
 		assert_true(far_badge.no_depth_test, "one-soldier enemy badge draws over strip panels")
+		assert_true(far_badge.fixed_size, "one-soldier enemy badge has a constant screen size")
+		var far_backing: Sprite3D = far_badge.get_node_or_null("BadgeBacking") as Sprite3D
+		assert_true(far_backing != null and far_backing.visible and far_backing.no_depth_test,
+				"one-soldier enemy badge has a visible overlay backing")
 		var far_glyph: Label3D = far_badge.get_node_or_null("BadgeGlyph") as Label3D
 		assert_true(far_glyph != null and far_glyph.no_depth_test,
 				"one-soldier enemy glyph also draws over strip panels")
+	view.free()
+
+
+func test_one_soldier_enemy_badge_at_38000_is_fixed_size() -> void:
+	var world: BattleWorld = _make_world()
+	var group: EnemyGroup = world.state.groups[0]
+	group.soldiers.truncate(1)
+	group.z = 38000
+	group.soldiers.z[0] = 38000
+	var view: GateView = _make_view(world)
+	view.refresh([])
+	var badge: Label3D = view.get_node_or_null("GroupBadge_%d" % group.id) as Label3D
+	assert_true(badge != null, "one-soldier group at z=38000 has a badge")
+	if badge != null:
+		assert_eq(badge.text, "1", "badge shows the one-soldier count")
+		assert_true(badge.fixed_size, "distant enemy badge is fixed to screen size")
+		assert_true(badge.no_depth_test, "distant enemy badge draws over strip panels")
+		assert_true(absf(badge.position.z + 38.0) < 0.0001, "badge is anchored at the group front")
 	view.free()
 
 
