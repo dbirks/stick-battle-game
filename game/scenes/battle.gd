@@ -4,11 +4,29 @@ extends Node3D
 
 const PARTS: Array[String] = ["res://view3d/arena_view.gd", "res://view3d/crowd_view.gd", "res://view3d/gate_view.gd", "res://view3d/hud.gd"]
 ## Fixed fixtures selectable by `?scenario=` (web) or `--scenario=` (native) for perf runs (ADR-0011).
+## Fixed fixtures selectable by `?scenario=` (web) or `--scenario=` (native).
+## heavy: 300 allies under a sustained stream of 200-soldier groups for ~20 s (ADR-0011 perf).
+## defeat: one soldier against a fast group, for a deterministic defeat -> Retry check.
 const SCENARIOS: Dictionary = {
 	"heavy": {"allies": 300, "waves": [{"events": [
-		{"t": 0, "kind": "group", "count": 200, "x": 3000, "speed": 150},
-		{"t": 0, "kind": "group", "count": 200, "x": 7000, "speed": 150},
+		{"t": 0, "kind": "group", "count": 200, "x": 2500, "speed": 150},
+		{"t": 90, "kind": "group", "count": 200, "x": 7500, "speed": 150},
+		{"t": 180, "kind": "group", "count": 200, "x": 2500, "speed": 150},
+		{"t": 270, "kind": "group", "count": 200, "x": 7500, "speed": 150},
+		{"t": 360, "kind": "group", "count": 200, "x": 2500, "speed": 150},
+		{"t": 450, "kind": "group", "count": 200, "x": 7500, "speed": 150},
+		{"t": 540, "kind": "group", "count": 200, "x": 2500, "speed": 150},
+		{"t": 630, "kind": "group", "count": 200, "x": 7500, "speed": 150},
+		{"t": 720, "kind": "group", "count": 200, "x": 2500, "speed": 150},
+		{"t": 810, "kind": "group", "count": 200, "x": 7500, "speed": 150},
+		{"t": 900, "kind": "group", "count": 200, "x": 2500, "speed": 150},
+		{"t": 990, "kind": "group", "count": 200, "x": 7500, "speed": 150},
+		{"t": 1080, "kind": "group", "count": 200, "x": 2500, "speed": 150},
+		{"t": 1170, "kind": "group", "count": 200, "x": 7500, "speed": 150},
 		{"t": 0, "kind": "strip", "panels": [["add", 5], ["mul", 2]]},
+	]}]},
+	"defeat": {"allies": 1, "waves": [{"events": [
+		{"t": 0, "kind": "group", "count": 60, "x": 5000, "speed": 150},
 	]}]},
 }
 
