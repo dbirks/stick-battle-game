@@ -102,7 +102,7 @@ For `n` soldiers:
   - `div`: `c / n` (floor)
 - New soldiers get new ids and take the next slots. They start at their slot target with full HP, `cd = 0` and `foe_id = -1`.
 - Removed soldiers are the highest slots. They emit `gate_loss` and are not counted as kills or `ally_losses`.
-- **Enemy crossing:** once per (strip, group). It applies when `group.z <= strip.z` and the group id is not in `strip.crossed`. When a strip spawns, every existing group with `z < strip.z` is added to `crossed` without applying anything, because those groups are already past it.
+- **Enemy crossing:** once per (strip, group). It applies when `group.z <= strip.z` and the group id is not in `strip.crossed`. When a strip spawns, every existing group with `z < strip.z` is added to `crossed` without applying anything, because those groups are already past it. Waves calls `Gates.on_strip_spawned(state, strip)` right after adding the strip, and that call does the marking.
 - **Ally crossing:** once per strip. It applies when `strip.z <= ALLY_FRONT_Z` and not `ally_crossed`, using `squad_x`.
 - A group reduced to 0 is removed and emits `group_destroyed`. Allies reduced to 0 set the phase to `defeat`.
 
