@@ -31,9 +31,11 @@ def truth(state: dict) -> dict:
         "groups": [{"id": g["id"], "count": len(g["soldiers"]), "z_m": g["z"] / 1000} for g in state["groups"]],
         "wave_label": f"Wave {state['wave'] + 1}",
         "kills": state["kills"],
+        # Every strip on track, nearest first; "crossed" ones are behind or under the allies.
         "strips": [
-            {"id": s["id"], "z_m": s["z"] / 1000, "panels": [f"{_LABEL[p[2]]}{p[3]}" for p in s["panels"]]}
-            for s in state["strips"] if not s["ally_crossed"]
+            {"id": s["id"], "z_m": s["z"] / 1000, "crossed": s["ally_crossed"],
+             "panels": [f"{_LABEL[p[2]]}{p[3]}" for p in s["panels"]]}
+            for s in sorted(state["strips"], key=lambda s: s["z"])
         ],
         "phase": state["phase"],
     }
