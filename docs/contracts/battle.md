@@ -149,7 +149,7 @@ For each engaged group, in id order:
 - A wave is `{"events": [{"t": int, "kind": "group", "count": int, "x": int, "speed": int} | {"t": int, "kind": "strip", "panels": [[op, n], ...]}]}`, where `t` counts ticks from the wave's start.
 - Fixture waves run first. After they are used up, waves are generated from the RNG, so a fixture never leaves the run empty.
 - Generated wave `w` (0-based) works like this:
-  - `budget = 6 + 5 * w + rng % 4` enemies, in `1 + (rng % min(3, 1 + w / 2))` groups of near-equal size.
+  - `budget = 6 + 5 * w + 2 * w * w + rng % 4` enemies, in `max(1 + (rng % min(3, 1 + w / 2)), ceil(budget / GROUP_CAP))` groups of near-equal size. The quadratic term (2026-12-20) makes a strong player fall eventually: with a linear budget the scripted policy survived every seed, because a capped army's fire kills a 200-group before contact. Measured: scripted falls at waves 31-39 (seeds 1-5, 40000-tick cap).
   - Each group: `x` is `1500 + rng % 7001`, `speed` is `80 + rng % 41`, and `t` is `lead + group_index * (60 + rng % 61)`, where `lead` is `GROUP_LEAD` (480) in waves 0 and 1 and 0 after. The lead makes the allies reach the single strip before the first fight; without it, 8 of 20 seeds were lost before any choice (fixed 2026-12-20). The RNG draw order is unchanged.
   - Strips: `1 + (w >= 2 ? 1 : 0)` per wave, at `t = 30 + strip_index * 240`, with 2 panels (3 from wave 3 on).
   - Each strip has `panel_count - 1` good panels, each drawn as `rng % 2 == 0 ? add 5 + rng % 11 : mul 2 + rng % 2`. It then has one bad panel, drawn as `rng % 2 == 0 ? sub 3 + rng % 10 : div 2`, inserted at index `rng % panel_count` so its side is not predictable.

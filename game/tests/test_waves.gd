@@ -125,7 +125,7 @@ func test_generated_budgets_w0_to_w4() -> void:
 	for w: int in range(5):
 		assert_eq(int(st.wave), w, "wave index before start")
 		var probe := Xorshift32.new(st.rng.state)
-		var expected: int = 6 + 5 * w + probe.next() % 4
+		var expected: int = 6 + 5 * w + 2 * w * w + probe.next() % 4
 		budgets.append(expected)
 		Waves.update(st)  # the gap hits 0 here: wave w starts
 		assert_eq(int(st.wave_tick), 1, "wave %d started" % w)
@@ -276,7 +276,7 @@ func test_fixture_waves_used_before_generated() -> void:
 	# generated from the seed-1 stream, which the fixtures never touched.
 	assert_eq(int(st.wave), 2, "wave 2 reached")
 	var probe := Xorshift32.new(1)
-	var expected_budget: int = 16 + probe.next() % 4
+	var expected_budget: int = 6 + 5 * 2 + 2 * 2 * 2 + probe.next() % 4
 	for i: int in range(120):
 		_tick(st)  # ticks 132..251; wave 2 starts at tick 246
 	var gen_groups: Array = []

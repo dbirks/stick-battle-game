@@ -96,8 +96,10 @@ static func check_clear(state: BattleState) -> void:
 ## contract's exact order: budget, group count, per group (x, speed, t), then strips.
 static func _generate(state: BattleState) -> Array:
 	var w: int = state.wave
-	var budget: int = 6 + 5 * w + state.rng.next() % 4
-	var group_count: int = 1 + state.rng.next() % mini(3, 1 + w / 2)
+	var budget: int = 6 + 5 * w + 2 * w * w + state.rng.next() % 4
+	# At least enough groups that none exceeds GROUP_CAP; the rng draw is kept either way.
+	var group_count: int = maxi(1 + state.rng.next() % mini(3, 1 + w / 2),
+			(budget + BattleRules.GROUP_CAP - 1) / BattleRules.GROUP_CAP)
 	var events: Array = []
 	var base: int = budget / group_count
 	var extra: int = budget % group_count

@@ -90,3 +90,19 @@ func test_allies_reach_a_gate_before_the_first_fight() -> void:
 		if outcome != "gate":
 			first_engage.append(seed)
 	assert_eq(first_engage, [] as Array[int], "seeds where a fight came before the first ally gate")
+
+
+func test_generated_waves_respect_group_cap_and_budget() -> void:
+	for wave: int in [0, 1, 5, 12, 20, 30, 40]:
+		for seed: int in [1, 2, 3]:
+			var world := BattleWorld.new()
+			world.reset(seed, {})
+			world.state.wave = wave
+			var events: Array = Waves._generate(world.state)
+			var total: int = 0
+			for e: Dictionary in events:
+				if e["kind"] == "group":
+					assert_true(int(e["count"]) >= 1 and int(e["count"]) <= BattleRules.GROUP_CAP, "wave %d group size %d within 1..GROUP_CAP" % [wave, e["count"]])
+					total += int(e["count"])
+			var low: int = 6 + 5 * wave + 2 * wave * wave
+			assert_true(total >= low and total <= low + 3, "wave %d total %d is the budget" % [wave, total])
