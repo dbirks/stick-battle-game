@@ -46,6 +46,8 @@ Implement gate math and single group-cross tracking, telegraphed incoming gates,
 
 Status 2026-12-20: gate math, single crossing per (strip, group), both armies, telegraphed strips, and zero/floor/cap/repeat/reset fixtures are built and tested; counts and labels were reviewed against the simulation. Not done: the enemy-baiting experiment and good/bad route fairness tests beyond the policy comparison.
 
+Battle v2 update 2026-12-20 ([plan](plan-3d-v2.md), [report](evidence/battle-v2-report.md)): gates now apply once per (strip, soldier) by the panel each soldier crosses ([ADR-0014](adr/0014-per-soldier-gates.md)), the army cap is 1000 ([ADR-0015](adr/0015-soa-simulation.md)), and four enemy kinds plus four weapon pickups exist as data ([ADR-0016](adr/0016-enemy-types-and-weapons.md)); this starts Milestone 3's weapon types and difficulty budget. Still not done: upgrade choices, a run summary, sound, and a human playtest.
+
 ## Milestone 3 — roguelite run
 
 Seeded wave sequencing and deterministic difficulty budget; two weapon types, limited data-driven upgrade choices and tradeoffs, carry losses across waves. Start/death/retry UI, run summary. Iterate on tough but fair and meaningful choices instead of guaranteed snowballing. Headless and native stress tests, browser smoke, a human playtest. No procedural generation via AI or online service.

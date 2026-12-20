@@ -1,10 +1,10 @@
 # ADR-0016: Enemy types and weapon pickups as data
 
-- Status: Proposed (2026-12-20)
+- Status: Accepted (2026-12-20)
 - Date: 2026-12-20
 - Owner / reviewers: orchestrator; independent reviewer
 - Related: [plan-3d-v2.md](../plan-3d-v2.md) items 11-12
-- Implementation verification: Not started
+- Implementation verification: Verified 2026-12-20: unit tests, brute/boss/pickup scenarios, rendered preview review ([v2 report](../evidence/battle-v2-report.md)).
 
 ## Context and problem
 
@@ -25,6 +25,6 @@ Everything stays integer and table-driven, so new types and weapons don't need n
 
 ## Verification and acceptance criteria
 
-- Unit tests: each type's hp and damage; a brute takes exactly ceil(300 / damage) hits; each weapon's bullet pattern.
-- Scenarios: a boss fixture; a pickup fixture.
-- Rendered review: big enemies and health bars read clearly, and the active weapon is visible.
+- [x] Unit tests: each type's hp and damage; a brute takes exactly ceil(300 / damage) hits (30 rifle, 8 heavy); each weapon's bullet pattern (`test_fire.gd`, `test_melee.gd`, `test_pickups.gd`).
+- [x] Scenarios: a boss fixture (300 hits, 1 kill); a brute fixture (30 hits, 1 kill); a pickup fixture (spread shots, then rifle after expiry).
+- [x] Rendered review: big enemies and health bars read clearly, and the active weapon is visible (hand-built preview with brutes, giants and a boss; [review 2](../evidence/battle-visual-review-v2b.md)). A live boss frame with truth is still a follow-up.

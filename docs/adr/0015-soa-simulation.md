@@ -1,10 +1,10 @@
 # ADR-0015: Struct-of-arrays soldiers so the army can reach 1000
 
-- Status: Proposed (2026-12-20)
+- Status: Accepted (2026-12-20)
 - Date: 2026-12-20
 - Owner / reviewers: orchestrator; independent reviewer
 - Related: [plan-3d-v2.md](../plan-3d-v2.md) item 5, ADR-0011, ADR-0013 (its revisit trigger)
-- Implementation verification: Not started
+- Implementation verification: Verified 2026-12-20: bit identity before rule changes, profile, GPU test ([v2 report](../evidence/battle-v2-report.md)).
 
 ## Context and problem
 
@@ -27,5 +27,5 @@ This touches every simulation file, the views and the tests. Workers convert one
 ## Verification and acceptance criteria
 
 - [x] Before the v2 rule changes: SoA gives identical hashes to the object version: every event of 5 seeds × 12000 ticks and the heavy scenario, and all 9 battle scenarios ([evidence](../evidence/soa-bit-identity.md)).
-- Native profile of the heaviest scenario: faster per soldier. (A first guess said 3×; a micro-benchmark measured 2.2× on a movement loop, and the conversion measured 1.8× per tick: [evidence](../evidence/soa-bit-identity.md).)
-- GPU test: the new heaviest scenario (1000 allies against the alive-enemy cap) at ≥50 fps mean, with host load recorded.
+- [x] Native profile of the heaviest scenario: faster per soldier. (A first guess said 3×; a micro-benchmark measured 2.2× on a movement loop, and the conversion measured 1.8× per tick: [evidence](../evidence/soa-bit-identity.md).)
+- [x] GPU test: the new heaviest scenario (1000 allies against the alive-enemy cap) at ≥50 fps mean, with host load recorded: 57.7 / 57.7 / 57.7 fps at load 8.2 / 7.7 / 8.3 (Intel HD 630, ANGLE; `artifacts/perf/perf-20261220T0853*.json`, `…0854*.json`).

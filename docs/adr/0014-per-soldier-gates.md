@@ -1,10 +1,10 @@
 # ADR-0014: Gates apply per soldier, by the panel each soldier crosses
 
-- Status: Proposed (2026-12-20)
+- Status: Accepted (2026-12-20)
 - Date: 2026-12-20
 - Owner / reviewers: orchestrator; independent reviewer
 - Related: [plan-3d-v2.md](../plan-3d-v2.md) item 9, ADR-0009, ADR-0013; supersedes the "once per (strip, group)" rule in docs/contracts/battle.md
-- Implementation verification: Not started
+- Implementation verification: Verified 2026-12-20 at ac9b0ff: unit tests, oracle, battle_straddle/gate_* scenarios, planted regressions, two Glimmer reviews, independent review ([v2 report](../evidence/battle-v2-report.md)).
 
 ## Context and problem
 
@@ -35,7 +35,7 @@ All of this happens in the tick of crossing, within the caps (`ARMY_CAP` and the
 
 ## Verification and acceptance criteria
 
-- Unit tests per op with an army straddling two panels: counts and ids exact.
-- Oracle: each (strip, soldier) applied at most once; every result re-derived from the event's panel, crosser count and cap.
-- Planted regression: a soldier applied twice by one strip is caught with nonzero exit.
-- Rendered review: the indicator shows each panel's result.
+- [x] Unit tests per op with an army straddling two panels: counts and ids exact (`test_gates.gd`: split mul/sub, staggered rows, running div/add/sub counters, caps; `battle_straddle` fixture 2 → 3 → 6).
+- [x] Oracle: each (strip, soldier) applied at most once; every result re-derived from the event's panel, crosser count and cap; since the independent review also running `seen` totals, the re-derived enemy cap, `before` chaining and stray `gate_loss` (`harness/battle_scenario.py`).
+- [x] Planted regression: a soldier applied twice by one strip is caught with nonzero exit (`make test-gd` exit 2, `make scenarios` exit 2; also negative count and alive cap exceeded).
+- [x] Rendered review: the indicator shows each panel's result (one label per panel of the latest strip plus a HUD toast; [review 1](../evidence/battle-visual-review-v2.md), [review 2](../evidence/battle-visual-review-v2b.md)).

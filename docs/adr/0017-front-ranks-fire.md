@@ -1,10 +1,10 @@
 # ADR-0017: Only the front ranks fire
 
-- Status: Proposed (2026-12-20)
+- Status: Accepted (2026-12-20)
 - Date: 2026-12-20
 - Owner / reviewers: orchestrator; independent reviewer
 - Related: [plan-3d-v2.md](../plan-3d-v2.md) items 1, 3, 5, 12; ADR-0014, ADR-0015, ADR-0016
-- Implementation verification: Not started
+- Implementation verification: Verified 2026-12-20 at ac9b0ff ([v2 report](../evidence/battle-v2-report.md)).
 
 ## Context and problem
 
@@ -32,6 +32,6 @@ Front ranks fire, with `FIRE_ROWS = 4`: at most 72 shooters (18 columns). They f
 
 ## Verification and acceptance criteria
 
-- Unit test: only allies with slot < FIRE_ROWS * cols fire; after front losses the next rank fires.
-- Long runs: a strong (scripted) player reaches boss waves and still eventually loses; a random player loses early.
-- Perf: the heavy scenario's fire cost drops accordingly (profile recorded).
+- [x] Unit test: only allies with slot < FIRE_ROWS * cols fire; after front losses the next rank fires (`test_fire.gd`).
+- [x] Long runs: a strong (scripted) player reaches boss waves and still eventually loses (seeds 1-5: waves 20-28, all defeated by tick 53220); a random player loses early (median 1 wave, 17/20 lost by tick 12000).
+- [x] Perf: the heavy scenario's fire cost drops accordingly (profile recorded): fire 0.98 → 0.53 ms/tick.
