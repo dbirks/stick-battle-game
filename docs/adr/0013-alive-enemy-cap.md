@@ -27,6 +27,7 @@ Add `MAX_ALIVE_ENEMIES` (starting value 600) to the contract.
 - Waves emit events whose `t <= wave_tick`, instead of `t == wave_tick`. This is identical when nothing waits.
 - A due group whose spawn would take the living enemies above the cap stays pending. Later groups wait behind it, preserving order; strips are never held.
 - A wave cannot clear while a group is pending, so the full budget still arrives.
+- Enemy gates clamp growth to the room left under the cap: the group cap is `min(GROUP_CAP, before + room)`, and the `gate` event reports it. The first version only held spawns; the independent review showed ×2 gates taking six 100-groups to 1200 alive (fixture `battle_alive_cap`).
 
 The heavy benchmark is then defined at the cap, as the heaviest scene the game can produce.
 

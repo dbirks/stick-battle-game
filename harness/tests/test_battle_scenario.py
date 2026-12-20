@@ -83,8 +83,8 @@ def test_negative_count_is_flagged() -> None:
 def test_duplicate_kill_id_is_flagged() -> None:
     tracker = InvariantTracker()
     kill = {"type": "kill", "tick": 3, "id": 42, "team": 0}  # ally death: no kills-counter effect
-    assert tracker.check(_state(), [dict(kill)]) == []
-    violations = tracker.check(_state(), [dict(kill)])
+    assert tracker.check(_state(ally_losses=1), [dict(kill)]) == []
+    violations = tracker.check(_state(ally_losses=1), [dict(kill)])
     assert any("duplicate kill id" in v for v in violations), violations
     # Enemy duplicates are flagged too (the counter stays consistent at kills=1).
     tracker2 = InvariantTracker()
@@ -98,7 +98,7 @@ def test_kills_counter_must_match_enemy_kill_events() -> None:
     enemy_kill = {"type": "kill", "tick": 3, "id": 42, "team": 1}
     ally_kill = {"type": "kill", "tick": 4, "id": 43, "team": 0}
     # Only enemy kills add to `kills`; ally deaths go to ally_losses.
-    assert InvariantTracker().check(_state(kills=1), [dict(enemy_kill), dict(ally_kill)]) == []
+    assert InvariantTracker().check(_state(kills=1, ally_losses=1), [dict(enemy_kill), dict(ally_kill)]) == []
     violations = InvariantTracker().check(_state(kills=0), [dict(enemy_kill)])
     assert any("enemy kill events" in v for v in violations), violations
     # Events are accumulated before the counter is compared, so same-tick kills match.
@@ -276,3 +276,24 @@ def test_invariant_flags_gate_math_that_breaks_the_contract() -> None:
     assert any("contract says 0" in v for v in checker.check(state, [bad]))
     good = dict(bad, strip=8, after=0)
     assert not any("contract says" in v for v in InvariantTracker().check(state, [good]))
+
+
+def test_invariant_flags_alive_enemies_above_the_cap() -> None:
+    """ADR-0013: more than MAX_ALIVE_ENEMIES living enemies is a violation."""
+    from harness.battle_scenario import InvariantTracker
+    from harness.protocol import MAX_ALIVE_ENEMIES
+
+    soldiers = [[1000 + i, 5000, 9000, 30, 0, i, -1] for i in range(MAX_ALIVE_ENEMIES // 3 + 1)]
+    groups = [{"id": 900 + g, "x": 5000, "z": 9000, "speed": 100, "engaged": False, "wave": 0,
+               "soldiers": [[r[0] + 10000 * g] + r[1:] for r in soldiers]} for g in range(3)]
+    violations = InvariantTracker().check(_state(groups=groups), [])
+    assert any("MAX_ALIVE_ENEMIES" in v for v in violations), violations
+
+
+def test_invariant_reconciles_ally_losses_with_ally_kill_events() -> None:
+    from harness.battle_scenario import InvariantTracker
+
+    tracker = InvariantTracker()
+    assert not any("ally_losses" in v for v in tracker.check(_state(ally_losses=0), []))
+    violations = tracker.check(_state(ally_losses=1), [])
+    assert any("ally_losses=1 != ally kill events seen=0" in v for v in violations), violations

@@ -133,3 +133,42 @@ func test_alive_enemies_never_exceed_the_cap() -> void:
 	assert_true(peak <= BattleRules.MAX_ALIVE_ENEMIES, "peak alive %d <= cap" % peak)
 	assert_eq(spawned, 4, "every held group eventually spawns")
 	assert_true(cleared_tick > 0, "the wave clears after the held groups")
+
+
+func test_enemy_gates_never_push_alive_enemies_past_the_cap() -> void:
+	# Independent review 2026-12-20: x2 gates on six 100-groups reached 1200 alive.
+	var xs: Array[int] = [1000, 2500, 4000, 5500, 7000, 8500]
+	var events: Array = [{"t": 0, "kind": "strip", "panels": [["mul", 2], ["mul", 2]]}]
+	for x: int in xs:
+		events.append({"t": 0, "kind": "group", "count": 100, "x": x, "speed": 150})
+	var w := BattleWorld.new()
+	w.reset(1, {"allies": 1, "squad_x": 5000, "waves": [{"events": events}]})
+	var peak: int = 0
+	var gates: int = 0
+	for i: int in 400:
+		for e: Dictionary in w.step():
+			if e["type"] == "gate" and e["team"] == BattleRules.ENEMY:
+				gates += 1
+				assert_true(int(e["cap"]) <= BattleRules.GROUP_CAP, "enemy gate cap within GROUP_CAP")
+		peak = maxi(peak, w.state.alive_enemy_count())
+	assert_true(gates > 0, "enemy groups crossed the strip: %d" % gates)
+	assert_true(peak <= BattleRules.MAX_ALIVE_ENEMIES, "peak alive %d <= cap" % peak)
+
+
+func test_gate_removing_a_paired_ally_frees_its_partner() -> void:
+	var w := BattleWorld.new()
+	w.reset(1, {"allies": 3, "squad_x": 5000})
+	var s: BattleState = w.state
+	var g := EnemyGroup.new(s.new_id(), 5000, BattleRules.CONTACT_Z, 100, 0)
+	g.engaged = true
+	var e := BSoldier.new(s.new_id(), BattleRules.ENEMY, 5000, 600, BattleRules.ENEMY_HP, g.id)
+	g.soldiers.append(e)
+	s.groups.append(g)
+	var last: BSoldier = s.allies[2]
+	last.foe_id = e.id
+	e.foe_id = last.id
+	var strip := GateStrip.make(s.new_id(), BattleRules.ALLY_FRONT_Z, 0, [["sub", 1], ["sub", 1]])
+	s.strips.append(strip)
+	Gates.update(s)
+	assert_eq(s.allies.size(), 2, "sub 1 removed the highest slot")
+	assert_eq(e.foe_id, -1, "the removed ally's partner is free")

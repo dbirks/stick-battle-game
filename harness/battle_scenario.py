@@ -36,6 +36,7 @@ from harness.protocol import (
     BATTLE_SCENE,
     GROUP_CAP,
     GATE_OPS,
+    MAX_ALIVE_ENEMIES,
     GatePanelObs,
     MAX_STEP_TICKS,
     Action,
@@ -287,9 +288,10 @@ class InvariantTracker:
     - every soldier hp is within its team max (allies <= ALLY_HP, enemies <= ENEMY_HP)
       and at least 1 (dead soldiers are removed in the same tick, step 10);
     - counts are never negative (kills/ally_losses counters) and allies <= ARMY_CAP,
-      each group <= GROUP_CAP;
+      each group <= GROUP_CAP, living enemies in all groups <= MAX_ALIVE_ENEMIES (ADR-0013);
     - all soldier ids are unique across allies and groups;
-    - state ``kills`` equals the number of enemy ``kill`` events seen since reset;
+    - state ``kills`` equals the number of enemy ``kill`` events seen since reset, and
+      ``ally_losses`` the number of ally ``kill`` events (gate losses count in neither);
     - ``phase == "defeat"`` iff there are no allies.
     Event checks (cumulative over the whole run):
     - each ``kill`` event id appears exactly once;
@@ -300,6 +302,7 @@ class InvariantTracker:
         self._kill_ids: set[int] = set()
         self._gate_keys: set[tuple[int, int, int]] = set()
         self._enemy_kills = 0
+        self._ally_kills = 0
 
     def check(self, state: dict[str, Any], events: list[dict[str, Any]]) -> list[str]:
         violations: list[str] = []
@@ -317,6 +320,8 @@ class InvariantTracker:
                     self._kill_ids.add(kill_id)
                 if event.get("team") == TEAM_ENEMY:
                     self._enemy_kills += 1
+                elif event.get("team") == TEAM_ALLY:
+                    self._ally_kills += 1
             elif event_type == "gate":
                 key = (event["strip"], event["team"], event["group"])
                 if key in self._gate_keys:
@@ -325,7 +330,12 @@ class InvariantTracker:
                     self._gate_keys.add(key)
                 # Independent check of the contract's gate math (harness/protocol.py), so a
                 # wrong result shows even when array sizes cannot go negative.
-                cap = ARMY_CAP if event["team"] == TEAM_ALLY else GROUP_CAP
+                team_max = ARMY_CAP if event["team"] == TEAM_ALLY else GROUP_CAP
+                # The game reports the cap it used: enemy growth is clamped to the room
+                # under MAX_ALIVE_ENEMIES (ADR-0013), never above the team maximum.
+                cap = int(event.get("cap", team_max))
+                if not int(event["before"]) <= cap <= team_max:
+                    violations.append(f"gate {key} cap {cap} outside {event['before']}..{team_max}")
                 panel = GatePanelObs(x0=0.0, x1=1.0, op=event["op"], n=int(event["n"]))
                 expected_after = panel.apply(int(event["before"]), cap)
                 if event["after"] != expected_after:
@@ -343,12 +353,17 @@ class InvariantTracker:
                 violations.append(f"group {group['id']} count {len(soldiers)} > GROUP_CAP {GROUP_CAP}")
             for row in soldiers:
                 self._check_soldier(row, ENEMY_HP_MAX, seen_ids, violations, f"group {group['id']}")
+        alive_enemies = sum(len(group["soldiers"]) for group in groups)
+        if alive_enemies > MAX_ALIVE_ENEMIES:
+            violations.append(f"alive enemies {alive_enemies} > MAX_ALIVE_ENEMIES {MAX_ALIVE_ENEMIES}")
         kills = state["kills"]
         ally_losses = state["ally_losses"]
         if kills < 0 or ally_losses < 0:
             violations.append(f"negative count: kills={kills}, ally_losses={ally_losses}")
         if kills != self._enemy_kills:
             violations.append(f"state kills={kills} != enemy kill events seen={self._enemy_kills}")
+        if ally_losses != self._ally_kills:
+            violations.append(f"state ally_losses={ally_losses} != ally kill events seen={self._ally_kills}")
         defeat = state["phase"] == "defeat"
         if defeat != (len(allies) == 0):
             violations.append(f"phase={state['phase']!r} but ally count={len(allies)} (defeat iff allies are 0)")

@@ -259,6 +259,7 @@ class BattleObservation:
 
 ARMY_CAP = 300
 GROUP_CAP = 200
+MAX_ALIVE_ENEMIES = 600  # ADR-0013: most enemies alive at once
 
 
 def _op(v: Any) -> str:

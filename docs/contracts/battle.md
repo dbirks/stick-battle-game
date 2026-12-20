@@ -98,13 +98,13 @@ For `n` soldiers:
 
 - A strip spans the track. With `k` panels (2 or 3), panel `j` covers `x0 = j * TRACK_W / k` to `x1 = (j + 1) * TRACK_W / k`.
 - A group picks the panel whose `[x0, x1)` holds its center x. The last panel includes `TRACK_W`.
-- Math on count `c`, with cap `ARMY_CAP` for allies and `GROUP_CAP` for a group:
+- Math on count `c`, with cap `ARMY_CAP` for allies and, for a group, `min(GROUP_CAP, c + max(0, MAX_ALIVE_ENEMIES - living enemies))`, so a gate never takes the living enemies above `MAX_ALIVE_ENEMIES` (ADR-0013; found by the independent review). The `gate` event reports the cap used:
   - `add`: `min(cap, c + n)`
   - `sub`: `max(0, c - n)`
   - `mul`: `min(cap, c * n)`
   - `div`: `c / n` (floor)
 - New soldiers get new ids and take the next slots. They start at their slot target with full HP, `cd = 0` and `foe_id = -1`.
-- Removed soldiers are the highest slots. They emit `gate_loss` and are not counted as kills or `ally_losses`.
+- Removed soldiers are the highest slots. They emit `gate_loss` and are not counted as kills or `ally_losses`. Their melee partners get `foe_id = -1`, as in `remove_dead`.
 - **Enemy crossing:** once per (strip, group). It applies when `group.z <= strip.z` and the group id is not in `strip.crossed`. When a strip spawns, every existing group with `z < strip.z` is added to `crossed` without applying anything, because those groups are already past it. Waves calls `Gates.on_strip_spawned(state, strip)` right after adding the strip, and that call does the marking.
 - **Ally crossing:** once per strip. It applies when `strip.z <= ALLY_FRONT_Z` and not `ally_crossed`, using `squad_x`.
 - A group reduced to 0 is removed and emits `group_destroyed`. Allies reduced to 0 set the phase to `defeat`.
@@ -187,7 +187,7 @@ Events are `{"type", "tick", ...}`:
 | `group_spawn` | `id`, `count`, `x` |
 | `strip_spawn` | `id` |
 | `engage` | `group` |
-| `gate` | `strip`, `team`, `group`, `op`, `n`, `before`, `after` |
+| `gate` | `strip`, `team`, `group`, `op`, `n`, `before`, `after`, `cap` (the cap the math used) |
 | `gate_loss` | `id`, `team` |
 | `shot` | `id`, `owner` |
 | `hit` | `bullet`, `target` |
