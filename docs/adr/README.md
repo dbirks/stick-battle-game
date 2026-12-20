@@ -21,4 +21,5 @@ Record choices such as engine/version/renderer, deterministic simulation and tic
 - [0005 – Minimal in-repo GDScript test runner](0005-in-repo-gdscript-test-runner.md) — Accepted; verified.
 - [0006 – Loopback JSON-lines harness bridge](0006-harness-protocol-tcp-loopback.md) — Accepted; independently reviewed.
 - [0007 – Decision policy over System One](0007-decision-policy-systemone.md) — Accepted; measured.
+- [0008 – Web build as a static nginx image on GHCR](0008-container-image-ghcr.md) — Proposed; CI and deployment pending.
 - [ADR template](template.md).

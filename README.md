@@ -44,3 +44,7 @@ The development-agent swarm should use the owner's **POTETO stack** for design, 
 8. [Illustrative scenario](examples/scenarios/shared-gate.json) — proposed declarative test fixture, not an implemented runner format.
 
 Do not assume any third-party tool is installed or tested. The first engineering milestone establishes a reproducible local Linux workflow and validates a minimal Godot game in a phone-sized browser before choosing additional infrastructure.
+
+## Container image
+
+On every push to main, GitHub Actions builds the release web export and publishes `ghcr.io/dbirks/stick-battle-game` (tags `sha-<short>` and `latest`). The image is static nginx, non-root, on port 8080, with a `/healthz` endpoint. See [ADR-0008](docs/adr/0008-container-image-ghcr.md). Local build: `make export-web && docker build -f deploy/Dockerfile -t stick-battle-game .`

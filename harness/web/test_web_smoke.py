@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import contextlib
+import os
 import struct
 import time
 import zlib
@@ -16,10 +18,19 @@ _SHOTS = _WEB / "shots"
 _PLAYER = (79, 195, 247)  # #4FC3F7
 _COIN = (255, 213, 79)  # #FFD54F
 
+# SBG_WEB_URL points the smoke at an already-running server (e.g. the deploy image).
+_EXTERNAL_URL = os.environ.get("SBG_WEB_URL")
+
 pytestmark = pytest.mark.skipif(
-    not (_WEB / "index.html").exists(),
+    not _EXTERNAL_URL and not (_WEB / "index.html").exists(),
     reason="web export missing; run the pinned Godot Web export first",
 )
+
+
+def _served() -> contextlib.AbstractContextManager[str]:
+    if _EXTERNAL_URL:
+        return contextlib.nullcontext(_EXTERNAL_URL.rstrip("/") + "/")
+    return serve_dir(_WEB)
 
 
 def _png(data: bytes) -> tuple[int, int, int, list[bytearray]]:
@@ -200,7 +211,7 @@ def _assert_clean(messages: list[str], errors: list[str]) -> None:
 
 
 def test_chromium_web_smoke() -> None:
-    with serve_dir(_WEB) as url, sync_playwright() as playwright:
+    with _served() as url, sync_playwright() as playwright:
         browser = playwright.chromium.launch(headless=True)
         context = _context(browser)
         page = context.new_page()
@@ -244,7 +255,7 @@ def test_chromium_web_smoke() -> None:
 
 
 def test_webkit_web_smoke() -> None:
-    with serve_dir(_WEB) as url, sync_playwright() as playwright:
+    with _served() as url, sync_playwright() as playwright:
         try:
             browser = playwright.webkit.launch(headless=True)
         except Exception as exc:
