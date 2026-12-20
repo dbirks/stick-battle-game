@@ -59,3 +59,25 @@ func test_labels_show_wave_and_kills_from_state() -> void:
 	assert_true(result.contains("17"), "result shows the kills: %s" % result)
 	assert_eq((hud.find_child("TitleLabel", true, false) as Label).text, "Stick Battle", "start screen title")
 	hud.free()
+
+
+func test_kills_label_is_visible_inside_portrait_safe_area() -> void:
+	var tree: SceneTree = Engine.get_main_loop() as SceneTree
+	var viewport: SubViewport = SubViewport.new()
+	viewport.size = Vector2i(540, 960)
+	tree.root.add_child(viewport)
+	var hud: Hud = Hud.new()
+	viewport.add_child(hud)
+	hud.show_screen("playing")
+	var wave: Label = hud.find_child("WaveLabel", true, false) as Label
+	var kills: Label = hud.find_child("KillsLabel", true, false) as Label
+	assert_true(kills != null and kills.is_visible_in_tree(), "KillsLabel is visible on the playing screen")
+	if wave != null and kills != null:
+		assert_eq(kills.get_theme_font_size("font_size"), wave.get_theme_font_size("font_size"),
+				"wave and kills use the same font size")
+		var kills_rect: Rect2 = kills.get_global_rect()
+		assert_true(kills_rect.position.x >= 0.0 and kills_rect.end.x <= 540.0,
+				"KillsLabel stays inside the portrait viewport: %s" % str(kills_rect))
+		assert_true(kills_rect.position.y >= 0.0 and kills_rect.end.y <= 960.0,
+				"KillsLabel stays inside the vertical safe area: %s" % str(kills_rect))
+	viewport.queue_free()

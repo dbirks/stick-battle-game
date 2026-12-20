@@ -4,16 +4,26 @@ class_name GateView extends Node3D
 
 const PANEL_HEIGHT: float = 2.6
 const PANEL_DEPTH: float = 0.16
-const PANEL_GAP: int = 40 # track units trimmed from each side of a panel
-const BUBBLE_Y: float = 2.5
+const PANEL_GAP: int = 120 # track units trimmed from each side of a panel
+const BUBBLE_Y: float = 4.5
+const BUBBLE_WORLD_HEIGHT: float = 3.0
+const BUBBLE_MIN_SEPARATION: float = 1.5
+const BUBBLE_PUSH_STEP: float = 0.25
+const BUBBLE_PUSH_STEPS: int = 120
+const GATE_FONT_SIZE: int = 120
+const GATE_PIXEL_SIZE: float = 0.009
+const GATE_OUTLINE_SIZE: int = 18
+const BUBBLE_FONT_SIZE: int = 160
+const BUBBLE_PIXEL_SIZE: float = 0.014
+const BUBBLE_OUTLINE_SIZE: int = 20
 const FLASH_FRAMES: int = 18
 const ALLY_COLOR: Color = Color("#2f7dff")
 const ENEMY_COLOR: Color = Color("#ff3b3b")
 const OP_COLORS: Dictionary = {
-	"add": Color("#00bfa5"),
-	"mul": Color("#26c6da"),
-	"sub": Color("#ff7043"),
-	"div": Color("#ef5350"),
+	"add": Color("#22c55e"),
+	"mul": Color("#3b82f6"),
+	"sub": Color("#ef4444"),
+	"div": Color("#ef4444"),
 }
 
 var _world: BattleWorld
@@ -113,44 +123,125 @@ func _sync_strips(s: BattleState) -> void:
 
 
 func _make_strip(strip: GateStrip) -> Node3D:
-	var node := Node3D.new()
+	var node: Node3D = Node3D.new()
 	node.name = "Strip_%d" % strip.id
 	var mats: Array[StandardMaterial3D] = []
 	for i: int in strip.panels.size():
 		var p: GatePanel = strip.panels[i]
 		var width: float = float(p.x1 - p.x0 - 2 * PANEL_GAP) / 1000.0
-		var mesh := BoxMesh.new()
+		var base_color: Color = OP_COLORS.get(p.op, Color("#9e9e9e"))
+		var mesh: BoxMesh = BoxMesh.new()
 		mesh.size = Vector3(width, PANEL_HEIGHT, PANEL_DEPTH)
-		var mat := StandardMaterial3D.new()
+		var mat: StandardMaterial3D = StandardMaterial3D.new()
 		mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
-		mat.albedo_color = Color(OP_COLORS.get(p.op, Color("#9e9e9e")), 0.38)
-		var panel := MeshInstance3D.new()
+		mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		mat.disable_fog = true
+		mat.albedo_color = Color(base_color, 0.60)
+		var panel: MeshInstance3D = MeshInstance3D.new()
 		panel.name = "Panel%d" % i
 		panel.mesh = mesh
 		panel.material_override = mat
 		panel.position = Vector3(_panel_center_x(p), PANEL_HEIGHT * 0.5, 0.0)
 		node.add_child(panel)
 		mats.append(mat)
-		var label := Label3D.new()
+		# A nested, opaque top rail keeps the panel itself translucent while
+		# giving every gate a crisp, readable silhouette.
+		var frame_mesh: BoxMesh = BoxMesh.new()
+		frame_mesh.size = Vector3(width, 0.16, PANEL_DEPTH * 1.4)
+		var frame_mat: StandardMaterial3D = StandardMaterial3D.new()
+		frame_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+		frame_mat.disable_fog = true
+		frame_mat.albedo_color = base_color.lightened(0.35)
+		var frame: MeshInstance3D = MeshInstance3D.new()
+		frame.name = "TopFrame"
+		frame.mesh = frame_mesh
+		frame.material_override = frame_mat
+		frame.position = Vector3(0.0, PANEL_HEIGHT * 0.5 - 0.08, 0.0)
+		panel.add_child(frame)
+		var label: Label3D = Label3D.new()
 		label.name = "GateLabel%d" % i
 		label.text = op_text(p.op, p.n)
-		label.font_size = 120
-		label.outline_size = 28
-		label.outline_modulate = Color(0.05, 0.05, 0.08, 0.95)
-		label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-		label.no_depth_test = true
-		label.position = Vector3(_panel_center_x(p), PANEL_HEIGHT * 0.62, PANEL_DEPTH)
+		label.font_size = GATE_FONT_SIZE
+		label.pixel_size = GATE_PIXEL_SIZE
+		label.outline_size = GATE_OUTLINE_SIZE
+		label.modulate = Color.WHITE
+		label.outline_modulate = Color("#101522")
+		label.billboard = BaseMaterial3D.BILLBOARD_DISABLED
+		label.rotation_degrees = Vector3(-17.0, 0.0, 0.0)
+		label.no_depth_test = false
+		label.position = Vector3(_panel_center_x(p), PANEL_HEIGHT * 0.52, PANEL_DEPTH)
 		node.add_child(label)
 	_panel_mats[strip.id] = mats
 	add_child(node)
 	return node
 
 
+static func _formation_center_z(soldiers: Array[BSoldier]) -> float:
+	if soldiers.is_empty():
+		return 0.0
+	var min_z: int = soldiers[0].z
+	var max_z: int = soldiers[0].z
+	for soldier: BSoldier in soldiers:
+		min_z = mini(min_z, soldier.z)
+		max_z = maxi(max_z, soldier.z)
+	return float(min_z + max_z) * 0.5
+
+
+static func _ensure_world_separation(at: Vector3, ally_at: Vector3) -> Vector3:
+	if at.distance_to(ally_at) >= BUBBLE_MIN_SEPARATION:
+		return at
+	var dx: float = at.x - ally_at.x
+	var dy: float = at.y - ally_at.y
+	var needed_z: float = sqrt(maxf(0.0, BUBBLE_MIN_SEPARATION * BUBBLE_MIN_SEPARATION - dx * dx - dy * dy))
+	# Enemy side is -Z in the view; moving to a more negative Z is the
+	# simulation's +Z direction and puts the bubble farther away from allies.
+	return Vector3(at.x, at.y, ally_at.z - needed_z - 0.05)
+
+
+static func _bubble_screen_rect(label: Label3D, at: Vector3, camera: Camera3D) -> Rect2:
+	var center: Vector2 = camera.unproject_position(at)
+	var top: Vector2 = camera.unproject_position(at + Vector3(0.0, BUBBLE_WORLD_HEIGHT * 0.5, 0.0))
+	var bottom: Vector2 = camera.unproject_position(at - Vector3(0.0, BUBBLE_WORLD_HEIGHT * 0.5, 0.0))
+	var height: float = maxf(1.0, absf(top.y - bottom.y))
+	# A conservative width estimate includes the thick team-colored outline.
+	var width: float = height * maxf(0.8, float(label.text.length()) * 0.85)
+	return Rect2(center - Vector2(width, height) * 0.5, Vector2(width, height))
+
+
+static func _screen_rects_overlap(a: Rect2, b: Rect2) -> bool:
+	var a_center: Vector2 = a.position + a.size * 0.5
+	var b_center: Vector2 = b.position + b.size * 0.5
+	var padding: float = 12.0
+	var overlap_x: bool = absf(a_center.x - b_center.x) < (a.size.x + b.size.x) * 0.5 + padding
+	var overlap_y: bool = absf(a_center.y - b_center.y) < (a.size.y + b.size.y) * 0.5 + padding
+	return overlap_x and overlap_y
+
+
+func _avoid_ally_overlap(label: Label3D, at: Vector3, ally_at: Vector3,
+		ally_label: Label3D, camera: Camera3D) -> Vector3:
+	var result: Vector3 = _ensure_world_separation(at, ally_at)
+	if camera == null:
+		return result
+	for _step: int in BUBBLE_PUSH_STEPS:
+		var enemy_rect: Rect2 = _bubble_screen_rect(label, result, camera)
+		var ally_rect: Rect2 = _bubble_screen_rect(ally_label, ally_at, camera)
+		if not _screen_rects_overlap(enemy_rect, ally_rect):
+			return _ensure_world_separation(result, ally_at)
+		result.z -= BUBBLE_PUSH_STEP
+	return _ensure_world_separation(result, ally_at)
+
+
 func _sync_bubbles(s: BattleState) -> void:
 	if _ally_bubble == null:
 		_ally_bubble = _make_bubble("AllyBubble", ALLY_COLOR)
 	_ally_bubble.text = str(s.allies.size())
-	_ally_bubble.position = Vector3((float(s.squad_x) - 5000.0) / 1000.0, BUBBLE_Y, 0.0)
+	var ally_z: float = _formation_center_z(s.allies)
+	var ally_at: Vector3 = Vector3((float(s.squad_x) - 5000.0) / 1000.0, BUBBLE_Y, -ally_z / 1000.0)
+	_ally_bubble.position = ally_at
+	var camera: Camera3D = null
+	var viewport: Viewport = get_viewport()
+	if viewport != null:
+		camera = viewport.get_camera_3d()
 	var live: Dictionary = {}
 	for g: EnemyGroup in s.groups:
 		live[g.id] = true
@@ -159,7 +250,9 @@ func _sync_bubbles(s: BattleState) -> void:
 			label = _make_bubble("GroupBubble_%d" % g.id, ENEMY_COLOR)
 			_group_bubbles[g.id] = label
 		label.text = str(g.soldiers.size())
-		label.position = Vector3((float(g.x) - 5000.0) / 1000.0, BUBBLE_Y, -float(g.z) / 1000.0)
+		var enemy_z: float = _formation_center_z(g.soldiers)
+		var enemy_at: Vector3 = Vector3((float(g.x) - 5000.0) / 1000.0, BUBBLE_Y, -enemy_z / 1000.0)
+		label.position = _avoid_ally_overlap(label, enemy_at, ally_at, _ally_bubble, camera)
 	for id: Variant in _group_bubbles.keys():
 		if not live.has(id):
 			_remove_node(_group_bubbles[id])
@@ -167,11 +260,13 @@ func _sync_bubbles(s: BattleState) -> void:
 
 
 func _make_bubble(bubble_name: String, color: Color) -> Label3D:
-	var label := Label3D.new()
+	var label: Label3D = Label3D.new()
 	label.name = bubble_name
 	label.text = "0"
-	label.font_size = 110
-	label.outline_size = 32
+	label.font_size = BUBBLE_FONT_SIZE
+	label.pixel_size = BUBBLE_PIXEL_SIZE
+	label.outline_size = BUBBLE_OUTLINE_SIZE
+	label.modulate = Color.WHITE
 	label.outline_modulate = color
 	label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
 	label.no_depth_test = true

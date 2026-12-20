@@ -54,19 +54,20 @@ func _build() -> void:
 	layer = 1
 	top_bar = HBoxContainer.new()
 	top_bar.name = "TopBar"
-	wave_label = Label.new()
-	wave_label.name = "WaveLabel"
-	wave_label.text = "Wave 1"
-	wave_label.add_theme_font_size_override("font_size", 28)
-	var spacer := Control.new()
+	top_bar.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	top_bar.add_theme_constant_override("separation", 8)
+	wave_label = _make_top_label("WaveLabel", "Wave 1")
+	var wave_backing: PanelContainer = _make_top_backing("WaveBacking")
+	wave_backing.add_child(wave_label)
+	top_bar.add_child(wave_backing)
+	var spacer: Control = Control.new()
+	spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
-	kills_label = Label.new()
-	kills_label.name = "KillsLabel"
-	kills_label.text = "Kills 0"
-	kills_label.add_theme_font_size_override("font_size", 28)
-	top_bar.add_child(wave_label)
 	top_bar.add_child(spacer)
-	top_bar.add_child(kills_label)
+	kills_label = _make_top_label("KillsLabel", "Kills 0")
+	var kills_backing: PanelContainer = _make_top_backing("KillsBacking")
+	kills_backing.add_child(kills_label)
+	top_bar.add_child(kills_backing)
 	add_child(top_bar)
 
 	start_screen = Control.new()
@@ -148,11 +149,63 @@ func _update_result() -> void:
 	result_label.text = "Defeated on wave %d\nKills: %d" % [s.wave + 1, s.kills]
 
 
+func _make_top_label(label_name: String, text: String) -> Label:
+	var label: Label = Label.new()
+	label.name = label_name
+	label.text = text
+	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	label.add_theme_font_size_override("font_size", 28)
+	label.add_theme_color_override("font_color", Color.WHITE)
+	label.add_theme_color_override("font_outline_color", Color("#101522"))
+	label.add_theme_constant_override("outline_size", 3)
+	return label
+
+
+func _make_top_backing(backing_name: String) -> PanelContainer:
+	var backing: PanelContainer = PanelContainer.new()
+	backing.name = backing_name
+	backing.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	var style: StyleBoxFlat = StyleBoxFlat.new()
+	style.bg_color = Color(0.025, 0.035, 0.07, 0.62)
+	style.corner_radius_top_left = 8
+	style.corner_radius_top_right = 8
+	style.corner_radius_bottom_left = 8
+	style.corner_radius_bottom_right = 8
+	style.content_margin_left = 10.0
+	style.content_margin_right = 10.0
+	style.content_margin_top = 5.0
+	style.content_margin_bottom = 5.0
+	backing.add_theme_stylebox_override("panel", style)
+	return backing
+
+
 func _layout_safe_area() -> void:
+	var viewport_size: Vector2 = Vector2(540, 960)
+	var viewport: Viewport = get_viewport()
+	if viewport != null:
+		var visible_size: Vector2 = viewport.get_visible_rect().size
+		if visible_size.x > 0.0 and visible_size.y > 0.0:
+			viewport_size = visible_size
+	var viewport_rect: Rect2i = Rect2i(Vector2i.ZERO,
+			Vector2i(int(viewport_size.x), int(viewport_size.y)))
 	var safe: Rect2i = DisplayServer.get_display_safe_area()
 	if safe.size.x <= 0 or safe.size.y <= 0:
-		var viewport: Viewport = get_viewport()
-		var size: Vector2 = viewport.get_visible_rect().size if viewport != null else Vector2(540, 960)
-		safe = Rect2i(0, 0, int(size.x), int(size.y))
-	top_bar.position = Vector2(safe.position) + Vector2(12, 8)
-	top_bar.size = Vector2(maxi(0, safe.size.x - 24), 44)
+		safe = viewport_rect
+	else:
+		# Xvfb and desktop windows can report a larger display safe area than
+		# the actual game viewport. Never use that larger width for the HUD.
+		var clipped: Rect2i = safe.intersection(viewport_rect)
+		if clipped.size.x > 0 and clipped.size.y > 0:
+			safe = clipped
+	var left: int = safe.position.x + 12
+	var right: int = maxi(left + 1, safe.position.x + safe.size.x - 12)
+	var top: int = safe.position.y + 8
+	top_bar.set_anchors_preset(Control.PRESET_TOP_WIDE)
+	top_bar.offset_left = float(left)
+	# TOP_WIDE's right anchor is the viewport's right edge, so the
+	# offset is relative to that edge rather than an absolute screen x.
+	top_bar.offset_right = float(right - int(viewport_size.x))
+	top_bar.offset_top = float(top)
+	top_bar.offset_bottom = float(top + 52)
