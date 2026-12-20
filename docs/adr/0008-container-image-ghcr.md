@@ -1,9 +1,9 @@
 # ADR-0008: Ship the web build as a static nginx image on GHCR
 
-- Status: Proposed (2026-12-19)
+- Status: Accepted (2026-12-19)
 - Date: 2026-12-19
 - Owner: Orchestrator
-- Implementation verification: Image built in CI and verified; cluster deployment requested from the home-k8s agent.
+- Implementation verification: Verified: built in CI, deployed on home-k8s, mobile touch smoke passes against the live URL.
 
 ## Context
 
@@ -31,4 +31,4 @@ The owner wants the game deployed to their home Kubernetes cluster, built by a G
 
 - [x] Local: `docker build -f deploy/Dockerfile .`; the container serves `/healthz`, `.wasm` comes back as `application/wasm`, and the mobile Chromium touch smoke passes against it (`SBG_WEB_URL=http://127.0.0.1:18080`).
 - [x] CI run 50573325431 on 26a6ca8: all steps green, pushed `sha-26a6ca8` and `latest` (digest `sha256:6329c7d0…0477`). Anonymous pull works (package is public). The pulled image passes `/healthz` and the mobile Chromium touch smoke.
-- [ ] home-k8s deployment reachable, and touch smoke passes against its URL.
+- [x] home-k8s (commits 8545d648, 5f6040e8): `https://stick-battle-game.beluga-wyvern.ts.net` (tailnet only), image `sha-26a6ca8` pinned by digest. Checked independently by the orchestrator: `/healthz` ok, `.wasm` served as `application/wasm` over HTTP/2, and `SBG_WEB_URL=<url> pytest harness/web/test_web_smoke.py` gives 1 passed, 1 skipped (WebKit).
