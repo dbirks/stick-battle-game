@@ -158,3 +158,91 @@ func test_camera_juice_and_wave_mood() -> void:
 	assert_true(world_environment.environment.fog_light_color != morning_fog, "boss wave shifts fog color")
 	assert_eq(world.state_hash(), hash_before, "camera and mood refresh do not mutate simulation state")
 	viewport.queue_free()
+
+
+func test_wildflower_and_pine_meshes() -> void:
+	var flowers: ArrayMesh = ArenaGeometry.wildflower_mesh()
+	var pines: ArrayMesh = ArenaGeometry.pine_mesh()
+	assert_eq(flowers.get_surface_count(), 1, "wildflowers are one lightweight mesh")
+	assert_eq(pines.get_surface_count(), 1, "pines are one lightweight mesh")
+	var flower_arrays: Array = flowers.surface_get_arrays(0)
+	var flower_vertices: PackedVector3Array = flower_arrays[Mesh.ARRAY_VERTEX]
+	var min_flower_y: float = 1000.0
+	for vertex: Vector3 in flower_vertices:
+		min_flower_y = minf(min_flower_y, vertex.y)
+	assert_true(flower_vertices.size() > 0 and absf(min_flower_y) < 0.0001, "wildflower blades start at y=0")
+	for color: Color in [Color("#ffd95a"), Color("#fffdf5"), Color("#ff8c7a")]:
+		assert_true(_mesh_has_color(flowers, color), "wildflower blossom color %s is present" % color.to_html())
+	for color: Color in [Color("#2d6a4f"), Color("#3b8059"), Color("#4f9468")]:
+		assert_true(_mesh_has_color(pines, color), "pine cone color %s is present" % color.to_html())
+	var pine_arrays: Array = pines.surface_get_arrays(0)
+	var pine_vertices: PackedVector3Array = pine_arrays[Mesh.ARRAY_VERTEX]
+	var min_pine_y: float = 1000.0
+	for vertex: Vector3 in pine_vertices:
+		min_pine_y = minf(min_pine_y, vertex.y)
+	assert_true(pine_vertices.size() > 0 and absf(min_pine_y) < 0.0001, "pine trunk starts at y=0")
+
+
+func test_wildflower_and_pine_layers_scroll_and_stay_grounded() -> void:
+	var tree: SceneTree = Engine.get_main_loop() as SceneTree
+	var root: Node3D = Node3D.new()
+	tree.root.add_child(root)
+	var scenery: ArenaScenery = ArenaScenery.new()
+	scenery.setup(root)
+	var flowers: MultiMeshInstance3D = root.get_node("Wildflowers") as MultiMeshInstance3D
+	var pines: MultiMeshInstance3D = root.get_node("Pines") as MultiMeshInstance3D
+	assert_true(flowers != null and pines != null, "both scenery layers are MultiMesh instances")
+	if flowers == null or pines == null:
+		root.queue_free()
+		return
+	assert_eq(flowers.multimesh.instance_count, 96, "wildflower layer has 96 instances")
+	assert_eq(pines.multimesh.instance_count, 28, "pine layer has 28 instances")
+	var flower_before: Transform3D = _buffer_transform(flowers.multimesh, 0)
+	var pine_before: Transform3D = _buffer_transform(pines.multimesh, 0)
+	var min_pine_scale: float = 1000.0
+	var max_pine_scale: float = 0.0
+	for i: int in range(flowers.multimesh.instance_count):
+		var origin: Vector3 = _buffer_transform(flowers.multimesh, i).origin
+		var distance: float = absf(origin.x)
+		assert_true(distance >= 6.19 and distance <= 24.01, "wildflowers stay off the road")
+		assert_true(absf(origin.y - ArenaGeometry.terrain_height(origin.x)) < 0.05, "wildflowers follow terrain height")
+	for i: int in range(pines.multimesh.instance_count):
+		var transform: Transform3D = _buffer_transform(pines.multimesh, i)
+		var origin: Vector3 = transform.origin
+		var distance: float = absf(origin.x)
+		assert_true(distance >= 13.49 and distance <= 38.01, "pines stay on the outer foothills")
+		assert_true(absf(origin.y - ArenaGeometry.terrain_height(origin.x)) < 0.05, "pines follow terrain height")
+		var pine_scale: float = transform.basis.get_scale().x
+		min_pine_scale = minf(min_pine_scale, pine_scale)
+		max_pine_scale = maxf(max_pine_scale, pine_scale)
+	assert_true(min_pine_scale >= 0.89 and max_pine_scale <= 1.61 and max_pine_scale - min_pine_scale > 0.1,
+			"pine scales vary within 0.9..1.6")
+	var pine_material: ShaderMaterial = pines.material_override as ShaderMaterial
+	assert_true(pine_material != null and pine_material.shader.resource_path == "res://view3d/prop_sway.gdshader",
+			"pines use the shared sway shader")
+	scenery.refresh(10)
+	var flower_after: Transform3D = _buffer_transform(flowers.multimesh, 0)
+	var pine_after: Transform3D = _buffer_transform(pines.multimesh, 0)
+	assert_true(absf(flower_after.origin.z - flower_before.origin.z) > 0.01, "wildflowers scroll with the arena")
+	assert_true(absf(pine_after.origin.z - pine_before.origin.z) > 0.01, "pines scroll with the arena")
+	root.queue_free()
+
+
+func _buffer_transform(multimesh: MultiMesh, index: int) -> Transform3D:
+	var buffer: PackedFloat32Array = multimesh.buffer
+	var offset: int = index * 12
+	var basis: Basis = Basis(
+			Vector3(buffer[offset + 0], buffer[offset + 4], buffer[offset + 8]),
+			Vector3(buffer[offset + 1], buffer[offset + 5], buffer[offset + 9]),
+			Vector3(buffer[offset + 2], buffer[offset + 6], buffer[offset + 10]))
+	var origin: Vector3 = Vector3(buffer[offset + 3], buffer[offset + 7], buffer[offset + 11])
+	return Transform3D(basis, origin)
+
+
+func _mesh_has_color(mesh: ArrayMesh, color: Color) -> bool:
+	var arrays: Array = mesh.surface_get_arrays(0)
+	var colors: PackedColorArray = arrays[Mesh.ARRAY_COLOR]
+	for candidate: Color in colors:
+		if candidate == color:
+			return true
+	return false

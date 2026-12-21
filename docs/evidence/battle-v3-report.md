@@ -58,3 +58,13 @@ All 3 runs pass the ≥50 fps target, with a tighter `p5` floor than v2 (43.3–
 - CI built `ghcr.io/dbirks/stick-battle-game:sha-8db5d7d` (`sha256:8c05c02bc469a7f8f98d4b23d33a83f5c5167304e83499ea9dea1f2757b87c29`, run `50676985109` success).
 - `home-k8s` rolled it out to https://stick-battle-game.beluga-wyvern.ts.net in commit `e694ac47`; `/healthz` returned `200`, and live `index.pck` matches the local export byte-for-byte (**238980 bytes**).
 - Live smoke (`SBG_WEB_URL=https://stick-battle-game.beluga-wyvern.ts.net uv run --project harness pytest -q -rs harness/web/test_web_smoke.py`): **2 passed** (Chromium touch + keyboard), **1 skipped** (WebKit host libraries missing).
+
+## v3.2 update: zero missing WebAssembly glyphs, weapon sprites, meadow life & CrowdView perf
+
+Testing `ThemeDB.fallback_font` with `allow_system_fallback = false` (matching WASM) revealed 4 missing glyphs: `U+265F` (`♟`), `U+2192` (`→`), `U+22D4` (`⋔`), and `U+25C6` (`◆`). (`×`, `÷`, `−` are embedded.)
+
+- **HUD (`v32-hud-icons`):** replaced `♟` with a cached procedural 32×32 running stick-figure `TextureRect` (`ArmyIcon`), switched gate toasts from `→` to `=`, and added `test_all_hud_glyphs_exist_in_embedded_font()`.
+- **3D badges & pickups (`v32-gate-icons`):** replaced `♟` with a cached procedural stick-figure `Sprite3D` (`BadgeGlyph`), replaced all 4 pickup icons with crisp dark-outlined procedural 48×48 weapon `Sprite3D` textures (rifle/rapid/spread/heavy), and added `test_all_gate_view_glyphs_exist_in_embedded_font()`.
+- **Meadow life (`v32-arena-life`):** added 96 scrolling roadside wildflowers and 28 swaying hillside pine silhouettes (2 extra MultiMeshes).
+- **CrowdView perf (`v32-crowd-perf`):** reused event/decay scratch containers, O(1) monotonic spawn pop-in detection (removed per-frame 1000-entry `Dictionary` rebuild), pre-filled shadow buffer; native `refresh_ms` dropped **~33%** (`4.34–4.55 → 2.78–3.07 ms`) and WebAssembly `view_ms_mean` dropped from `6.92–7.14 ms` to **`5.59–5.79 ms`**.
+- **Checks:** `env -u LLMC_API_KEY make check` exited **0** (GD **180/180**, pytest **182/182**, 13 battle scenarios ×2 identical hashes, replays identical, web smoke **2 passed, 1 skipped**). `make perf-web` ×3 (Intel HD 630): **52.9 / 52.9 / 53.2 fps mean** (`p5` **44.7 / 42.2 / 44.9**). Verified visually in `artifacts/web/shots/{playing,enemies,defeat}.png`: zero missing glyphs.

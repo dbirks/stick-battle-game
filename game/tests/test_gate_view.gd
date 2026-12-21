@@ -45,15 +45,24 @@ func _assert_badge_layout(badge: Label3D, pixel_size: float) -> void:
 	assert_true(absf(badge.pixel_size - pixel_size) < 0.0000001,
 			"badge uses its team's pixel size")
 	var backing: Sprite3D = badge.get_node_or_null("BadgeBacking") as Sprite3D
-	var glyph: Label3D = badge.get_node_or_null("BadgeGlyph") as Label3D
-	assert_true(backing != null and glyph != null, "badge has backing and glyph")
+	var glyph: Sprite3D = badge.get_node_or_null("BadgeGlyph") as Sprite3D
+	assert_true(backing != null and glyph != null, "badge has backing and procedural glyph")
 	if backing == null or glyph == null:
 		return
+	assert_true(backing != null and backing.texture != null, "badge backing has a texture")
+	assert_true(glyph.texture != null, "badge glyph has a procedural texture")
+	assert_true(glyph.fixed_size and glyph.no_depth_test,
+			"badge glyph is a fixed-size overlay")
+	assert_eq(glyph.billboard, BaseMaterial3D.BILLBOARD_ENABLED,
+			"badge glyph faces the camera")
+	assert_eq(glyph.modulate, badge.modulate, "badge glyph uses the team colour")
+	assert_true(glyph.render_priority > badge.render_priority,
+			"badge glyph draws above the count and backing")
 	assert_true(absf(backing.pixel_size - pixel_size) < 0.0000001,
 			"backing shares the badge pixel size")
-	assert_true(absf(glyph.pixel_size - pixel_size) < 0.0000001,
-			"glyph shares the badge pixel size")
 	var unit: float = float(badge.font_size) * pixel_size
+	assert_true(absf(glyph.pixel_size * float(GateView.BADGE_GLYPH_TEXTURE_SIZE) - unit) < 0.0001,
+			"glyph height matches the count font")
 	var count_width: float = float(badge.text.length()) * unit * 0.56
 	var glyph_width: float = unit * 0.62
 	var gap: float = unit * 0.12
@@ -62,9 +71,9 @@ func _assert_badge_layout(badge: Label3D, pixel_size: float) -> void:
 	var height: float = unit * 1.35 + float(badge.outline_size) * pixel_size
 	var texture_extent: float = float(GateView.BADGE_BACKING_TEXTURE_SIZE) * pixel_size
 	assert_true(absf(backing.scale.x - width / texture_extent) < 0.0001,
-			"backing width keeps pawn and count inside the plate")
+			"backing width keeps stick figure and count inside the plate")
 	assert_true(absf(backing.scale.y - height / texture_extent) < 0.0001,
-			"backing height keeps pawn and count inside the plate")
+			"backing height keeps stick figure and count inside the plate")
 	var count_center: float = (glyph_width + gap) * 0.5
 	var glyph_center: float = -(count_width + gap) * 0.5
 	assert_true(absf(badge.offset.x - count_center / pixel_size) < 0.0001,
@@ -97,12 +106,13 @@ func test_badges_match_state_and_have_dark_backings() -> void:
 					"ally backing is dark and translucent")
 			assert_true(ally_backing.render_priority < ally.render_priority,
 					"ally backing is drawn behind its label")
-		var ally_glyph: Label3D = ally.get_node_or_null("BadgeGlyph") as Label3D
-		assert_true(ally_glyph != null, "ally badge has a stick glyph")
+		var ally_glyph: Sprite3D = ally.get_node_or_null("BadgeGlyph") as Sprite3D
+		assert_true(ally_glyph != null, "ally badge has a procedural stick glyph")
 		if ally_glyph != null:
-			assert_true(ally_glyph.no_depth_test, "ally glyph draws over strip panels")
-			assert_true(ally_glyph.outline_size > 0 and ally_glyph.outline_modulate == GateView.BADGE_OUTLINE_COLOR,
-					"ally glyph has a dark outline")
+			assert_true(ally_glyph.texture != null and ally_glyph.no_depth_test,
+					"ally glyph draws over strip panels")
+			assert_true(ally_glyph.fixed_size and ally_glyph.render_priority == 51,
+					"ally glyph is a crisp fixed-size overlay")
 		assert_true(ally.position.z > 1.0, "ally badge is just behind the rear centre")
 	var group: EnemyGroup = world.state.groups[0]
 	var enemy: Label3D = view.get_node_or_null("GroupBadge_%d" % group.id) as Label3D
@@ -119,10 +129,11 @@ func test_badges_match_state_and_have_dark_backings() -> void:
 		if enemy_backing != null:
 			assert_true(enemy_backing.no_depth_test, "enemy backing draws over strip panels")
 			assert_true(enemy_backing.fixed_size, "enemy backing has a constant screen size")
-		var enemy_glyph: Label3D = enemy.get_node_or_null("BadgeGlyph") as Label3D
-		assert_true(enemy_glyph != null, "enemy badge has a stick glyph")
+		var enemy_glyph: Sprite3D = enemy.get_node_or_null("BadgeGlyph") as Sprite3D
+		assert_true(enemy_glyph != null, "enemy badge has a procedural stick glyph")
 		if enemy_glyph != null:
-			assert_true(enemy_glyph.no_depth_test, "enemy glyph draws over strip panels")
+			assert_true(enemy_glyph.texture != null and enemy_glyph.no_depth_test,
+					"enemy glyph draws over strip panels")
 		assert_true(absf(enemy.position.z + 26.0) < 0.0001, "enemy badge is above the front row")
 	assert_true(view.find_child("BubbleBacking", true, false) == null, "old dark bubble backing is gone")
 	assert_true(view.find_child("CountPlate", true, false) == null, "no old count plate is created")
@@ -144,7 +155,7 @@ func test_badge_glyph_follows_camera_depth() -> void:
 	var badge: Label3D = view.get_node_or_null("GroupBadge_%d" % group.id) as Label3D
 	assert_true(badge != null, "camera fixture has an enemy badge")
 	if badge != null:
-		var glyph: Label3D = badge.get_node_or_null("BadgeGlyph") as Label3D
+		var glyph: Sprite3D = badge.get_node_or_null("BadgeGlyph") as Sprite3D
 		assert_true(glyph != null, "camera fixture has a badge glyph")
 		if glyph != null:
 			var reference_x: float = float(badge.get_meta("glyph_reference_x"))
@@ -200,8 +211,8 @@ func test_enemy_badges_only_show_near_groups() -> void:
 		var far_backing: Sprite3D = far_badge.get_node_or_null("BadgeBacking") as Sprite3D
 		assert_true(far_backing != null and far_backing.visible and far_backing.no_depth_test,
 				"one-soldier enemy badge has a visible overlay backing")
-		var far_glyph: Label3D = far_badge.get_node_or_null("BadgeGlyph") as Label3D
-		assert_true(far_glyph != null and far_glyph.no_depth_test,
+		var far_glyph: Sprite3D = far_badge.get_node_or_null("BadgeGlyph") as Sprite3D
+		assert_true(far_glyph != null and far_glyph.texture != null and far_glyph.no_depth_test,
 				"one-soldier enemy glyph also draws over strip panels")
 	view.free()
 
@@ -427,18 +438,17 @@ func test_pickups_move_show_weapon_and_leave_with_state() -> void:
 		if pad != null:
 			var material: StandardMaterial3D = pad.material_override as StandardMaterial3D
 			assert_true(material != null and material.emission_enabled, "pickup pad glows")
-		var icon: Label3D = node.get_node_or_null("WeaponIcon") as Label3D
+		var icon: Sprite3D = node.get_node_or_null("WeaponIcon") as Sprite3D
 		var weapon_name: Label3D = node.get_node_or_null("WeaponName") as Label3D
-		assert_true(icon != null and icon.text == GateView.WEAPON_ICONS[BattleRules.RAPID],
-				"pickup shows the weapon icon")
+		assert_true(icon != null and icon.texture != null, "pickup shows a procedural weapon icon")
 		assert_true(weapon_name != null and weapon_name.text == "rapid",
 				"pickup shows the weapon name")
 		assert_true(icon != null and not icon.fixed_size and not icon.no_depth_test,
 				"pickup icon scales with distance and is depth tested")
+		assert_true(icon != null and icon.modulate == Color.WHITE,
+				"pickup icon preserves its baked colour and outline")
 		assert_true(weapon_name != null and not weapon_name.fixed_size and not weapon_name.no_depth_test,
 				"pickup name scales with distance and is depth tested")
-		assert_eq(GateView.WEAPON_ICONS[BattleRules.HEAVY], "◆",
-				"heavy pickup uses a crisp diamond instead of a circle")
 		pickup.z = 11000
 		view.refresh([])
 		assert_eq(node.position.z, -11.0, "pickup moves with state z")
@@ -447,6 +457,57 @@ func test_pickups_move_show_weapon_and_leave_with_state() -> void:
 	assert_true(view.get_node_or_null("Pickup_%d" % pickup.id) == null,
 			"pickup node is removed when state removes it")
 	view.free()
+
+
+func test_procedural_icons_are_cached_and_colored() -> void:
+	var stick: ImageTexture = GateView._stick_icon_texture()
+	assert_true(stick != null, "stick icon texture exists")
+	if stick != null:
+		assert_eq(stick.get_width(), GateView.BADGE_GLYPH_TEXTURE_SIZE,
+				"stick icon is 32 pixels wide")
+		assert_eq(stick.get_height(), GateView.BADGE_GLYPH_TEXTURE_SIZE,
+				"stick icon is 32 pixels tall")
+		assert_true(GateView._stick_icon_texture() == stick, "stick icon texture is cached")
+	for weapon: int in BattleRules.WEAPON_NAMES.size():
+		var texture: ImageTexture = GateView._weapon_icon_texture(weapon)
+		assert_true(texture != null, "weapon icon texture exists")
+		if texture == null:
+			continue
+		assert_eq(texture.get_width(), GateView.WEAPON_ICON_TEXTURE_SIZE,
+				"weapon icon is 48 pixels wide")
+		assert_eq(texture.get_height(), GateView.WEAPON_ICON_TEXTURE_SIZE,
+				"weapon icon is 48 pixels tall")
+		assert_true(GateView._weapon_icon_texture(weapon) == texture,
+				"weapon icon texture is cached")
+		var image: Image = texture.get_image()
+		var colored: bool = false
+		var outlined: bool = false
+		for y: int in GateView.WEAPON_ICON_TEXTURE_SIZE:
+			for x: int in GateView.WEAPON_ICON_TEXTURE_SIZE:
+				var pixel: Color = image.get_pixel(x, y)
+				if pixel.a > 0.0 and pixel.is_equal_approx(GateView._weapon_color(weapon)):
+					colored = true
+				if pixel.a > 0.0 and pixel.is_equal_approx(GateView.BADGE_OUTLINE_COLOR):
+					outlined = true
+		assert_true(colored, "weapon icon bakes its team-independent weapon colour")
+		assert_true(outlined, "weapon icon has a dark outline baked into the texture")
+
+
+func test_all_gate_view_glyphs_exist_in_embedded_font() -> void:
+	var font: FontFile = ThemeDB.fallback_font.duplicate() as FontFile
+	assert_true(font != null, "fallback font can be duplicated as a FontFile")
+	if font == null:
+		return
+	font.allow_system_fallback = false
+	for op: String in BattleRules.OPS:
+		var text: String = GateView.op_text(op, 12)
+		for i: int in text.length():
+			var cp: int = text.unicode_at(i)
+			assert_true(font.has_char(cp), "embedded font contains operator character U+%04X" % cp)
+	for weapon_name: String in BattleRules.WEAPON_NAMES:
+		for i: int in weapon_name.length():
+			var cp: int = weapon_name.unicode_at(i)
+			assert_true(font.has_char(cp), "embedded font contains weapon character U+%04X" % cp)
 
 
 func test_ally_badge_stays_on_screen_with_600_allies() -> void:
@@ -556,17 +617,19 @@ func test_pickup_pad_uses_full_lane_width_and_world_sized_labels() -> void:
 					"pad is depth tested and does not override closer panels")
 			assert_true(material != null and material.emission_enabled and material.emission_energy_multiplier > 0.0,
 					"pad retains a subtle ground glow")
-		var icon: Label3D = node.get_node_or_null("WeaponIcon") as Label3D
+		var icon: Sprite3D = node.get_node_or_null("WeaponIcon") as Sprite3D
 		var weapon_name: Label3D = node.get_node_or_null("WeaponName") as Label3D
-		assert_true(icon != null and icon.font_size >= GateView.PICKUP_ICON_FONT_SIZE,
-				"weapon icon is large")
+		assert_true(icon != null and icon.texture != null, "weapon icon has a procedural texture")
 		assert_true(weapon_name != null and weapon_name.font_size >= GateView.PICKUP_NAME_FONT_SIZE,
 				"weapon name is large")
 		assert_true(icon != null and not icon.no_depth_test and not icon.fixed_size and icon.render_priority == 5,
 				"pickup icon is world-sized, depth tested, and below gate labels")
+		assert_true(icon != null and absf(icon.pixel_size - GateView.PICKUP_ICON_PIXEL_SIZE) < 0.0001,
+				"pickup icon uses its world-size pixel scale")
 		assert_true(weapon_name != null and not weapon_name.no_depth_test and not weapon_name.fixed_size
 				and weapon_name.render_priority == 5, "pickup name is world-sized, depth tested, and below gate labels")
-		assert_true(icon != null and icon.offset.y > 0.0, "pickup icon is offset above its name")
+		assert_true(icon != null and absf(icon.position.y - (GateView.PICKUP_LABEL_Y + GateView.PICKUP_ICON_Y_OFFSET)) < 0.0001,
+				"pickup icon sits cleanly above its name")
 		assert_true(weapon_name != null and absf(weapon_name.position.y - GateView.PICKUP_LABEL_Y) < 0.0001,
 				"weapon name sits cleanly above the beacon")
 		var beacon: MeshInstance3D = node.get_node_or_null("Beacon") as MeshInstance3D

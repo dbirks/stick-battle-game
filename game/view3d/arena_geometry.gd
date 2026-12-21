@@ -145,6 +145,54 @@ static func tree_mesh() -> ArrayMesh:
 	return st.commit()
 
 
+static func wildflower_mesh() -> ArrayMesh:
+	var st: SurfaceTool = SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var grass_colors: Array[Color] = [Color("#4f9468"), Color("#3b8059"), Color("#6f9f58")]
+	for i: int in range(3):
+		var angle: float = float(i) * TAU / 3.0
+		var offset: Vector3 = Vector3(cos(angle) * 0.075, 0.0, sin(angle) * 0.075)
+		var sideways: Vector3 = Vector3(cos(angle + PI * 0.5) * 0.025, 0.0, sin(angle + PI * 0.5) * 0.025)
+		var tip: Vector3 = offset + Vector3(cos(angle) * 0.055, 0.26 + float(i % 2) * 0.07, sin(angle) * 0.055)
+		_colored_triangle(st, offset - sideways, tip, offset + sideways, grass_colors[i])
+		_colored_triangle(st, offset + sideways, tip, offset - sideways, grass_colors[i].darkened(0.08))
+	var blossom_colors: Array[Color] = [Color("#ffd95a"), Color("#fffdf5"), Color("#ff8c7a")]
+	var blossom_offsets: Array[Vector3] = [
+		Vector3(-0.11, 0.25, 0.02),
+		Vector3(0.10, 0.31, -0.04),
+		Vector3(0.0, 0.38, 0.09),
+	]
+	for i: int in range(3):
+		_sphere(st, 0.065, 0.11, 5, 2, blossom_offsets[i], Vector3.ONE, blossom_colors[i])
+	return st.commit()
+
+
+static func pine_mesh() -> ArrayMesh:
+	var st: SurfaceTool = SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var trunk: CylinderMesh = CylinderMesh.new()
+	trunk.top_radius = 0.10
+	trunk.bottom_radius = 0.16
+	trunk.height = 0.8
+	trunk.radial_segments = 6
+	trunk.rings = 1
+	_append(st, trunk, Transform3D(Basis.IDENTITY, Vector3(0.0, 0.4, 0.0)), Color("#76513a"))
+	var radii: PackedFloat32Array = PackedFloat32Array([0.82, 0.60, 0.40])
+	var heights: PackedFloat32Array = PackedFloat32Array([1.25, 1.10, 1.0])
+	var centers: PackedFloat32Array = PackedFloat32Array([1.35, 1.95, 2.50])
+	var cone_colors: Array[Color] = [Color("#2d6a4f"), Color("#3b8059"), Color("#4f9468")]
+	for i: int in range(3):
+		var cone: CylinderMesh = CylinderMesh.new()
+		cone.top_radius = 0.0
+		cone.bottom_radius = radii[i]
+		cone.height = heights[i]
+		cone.radial_segments = 7
+		cone.rings = 1
+		var rotation: Basis = Basis.from_euler(Vector3(0.0, float(i) * 0.35, 0.0))
+		_append(st, cone, Transform3D(rotation, Vector3(0.0, centers[i], 0.0)), cone_colors[i])
+	return st.commit()
+
+
 static func rock_mesh() -> ArrayMesh:
 	var st: SurfaceTool = SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)

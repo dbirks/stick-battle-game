@@ -85,7 +85,17 @@ var _ally_material: ShaderMaterial
 var _hit_flashes: Dictionary = {}
 var _recoils: Dictionary = {}
 var _spawn_pops: Dictionary = {}
-var _prev_ally_id_set: Dictionary = {}
+## Soldier ids are strictly monotonically increasing (BattleState.new_id, never
+## reused), so any ally with id greater than this is a fresh spawn: O(1)
+## pop-in detection with no per-frame id-set rebuild.
+var _max_seen_ally_id: int = -1
+## Reused per-frame containers: event buckets and decay expiry lists.
+var _evt_killed: Dictionary = {}
+var _evt_gate_losses: Dictionary = {}
+var _evt_hit_targets: Dictionary = {}
+var _evt_melee_targets: Dictionary = {}
+var _evt_shot_owners: Dictionary = {}
+var _expired_ids: Array[int] = []
 var _initialized: bool = false
 var _prev_squad_x: int = 0
 var _squad_lean: float = 0.0
@@ -109,6 +119,9 @@ var _scratch_deaths: PackedFloat32Array = PackedFloat32Array()
 var _scratch_shadows: PackedFloat32Array = PackedFloat32Array()
 var _scratch_muzzles: PackedFloat32Array = PackedFloat32Array()
 var _scratch_dust: PackedFloat32Array = PackedFloat32Array()
+## Leading floats of _scratch_shadows already holding the constant ally
+## shadow pattern (basis, ground height, colour); only x/z change per frame.
+var _shadow_const_filled: int = 0
 var _prev_ally_ids: PackedInt32Array = PackedInt32Array()
 var _prev_ally_xs: PackedInt32Array = PackedInt32Array()
 var _prev_ally_zs: PackedInt32Array = PackedInt32Array()
@@ -127,7 +140,8 @@ func bind(world: BattleWorld) -> void:
 	_hit_flashes.clear()
 	_recoils.clear()
 	_spawn_pops.clear()
-	_prev_ally_id_set.clear()
+	_max_seen_ally_id = -1
+	_shadow_const_filled = 0
 	death_effects.clear()
 	spark_effects.clear()
 	muzzle_effects.clear()
@@ -331,7 +345,8 @@ func on_restart() -> void:
 	_hit_flashes.clear()
 	_recoils.clear()
 	_spawn_pops.clear()
-	_prev_ally_id_set.clear()
+	_max_seen_ally_id = -1
+	_shadow_const_filled = 0
 	death_effects.clear()
 	spark_effects.clear()
 	muzzle_effects.clear()
@@ -362,12 +377,10 @@ func _cache_previous() -> void:
 		_prev_ally_ids.resize(ally_count)
 		_prev_ally_xs.resize(ally_count)
 		_prev_ally_zs.resize(ally_count)
-	_prev_ally_id_set.clear()
 	for i: int in ally_count:
 		_prev_ally_ids[i] = ally_ids[i]
 		_prev_ally_xs[i] = ally_xs[i]
 		_prev_ally_zs[i] = ally_zs[i]
-		_prev_ally_id_set[ally_ids[i]] = true
 	_prev_ally_count = ally_count
 	var enemy_count: int = 0
 	for group: EnemyGroup in _world.state.groups:
@@ -430,11 +443,17 @@ func _update_squad_lean() -> void:
 
 
 func _process_events(events: Array[Dictionary]) -> void:
-	var killed: Dictionary = {}
-	var gate_losses: Dictionary = {}
-	var hit_targets: Dictionary = {}
-	var melee_targets: Dictionary = {}
-	var shot_owners: Dictionary = {}
+	# Reused member buckets: cleared only when they still hold last frame's data.
+	if not _evt_killed.is_empty():
+		_evt_killed.clear()
+	if not _evt_gate_losses.is_empty():
+		_evt_gate_losses.clear()
+	if not _evt_hit_targets.is_empty():
+		_evt_hit_targets.clear()
+	if not _evt_melee_targets.is_empty():
+		_evt_melee_targets.clear()
+	if not _evt_shot_owners.is_empty():
+		_evt_shot_owners.clear()
 	for event: Dictionary in events:
 		var event_type: String = String(event.get("type", ""))
 		if event_type == "hit" or event_type == "melee_hit":
@@ -442,30 +461,30 @@ func _process_events(events: Array[Dictionary]) -> void:
 			if target >= 0:
 				_hit_flashes[target] = HIT_FLASH_FRAMES
 				if event_type == "hit":
-					hit_targets[target] = int(hit_targets.get(target, 0)) + 1
+					_evt_hit_targets[target] = int(_evt_hit_targets.get(target, 0)) + 1
 				else:
-					melee_targets[target] = int(melee_targets.get(target, 0)) + 1
+					_evt_melee_targets[target] = int(_evt_melee_targets.get(target, 0)) + 1
 		elif event_type == "kill":
 			var id: int = int(event.get("id", -1))
 			if id >= 0:
-				killed[id] = int(event.get("team", BattleRules.ALLY))
+				_evt_killed[id] = int(event.get("team", BattleRules.ALLY))
 		elif event_type == "gate_loss":
 			var id: int = int(event.get("id", -1))
 			if id >= 0:
-				gate_losses[id] = int(event.get("team", BattleRules.ALLY))
+				_evt_gate_losses[id] = int(event.get("team", BattleRules.ALLY))
 		elif event_type == "shot":
 			var owner: int = int(event.get("owner", -1))
 			if owner >= 0:
 				_recoils[owner] = RECOIL_FRAMES
-				shot_owners[owner] = true
-	if not killed.is_empty():
-		_spawn_deaths(killed, false)
-	if not gate_losses.is_empty():
-		_spawn_deaths(gate_losses, true)
-	if not hit_targets.is_empty() or not melee_targets.is_empty():
-		_spawn_sparks(hit_targets, melee_targets)
-	if not shot_owners.is_empty():
-		_spawn_muzzles(shot_owners)
+				_evt_shot_owners[owner] = true
+	if not _evt_killed.is_empty():
+		_spawn_deaths(_evt_killed, false)
+	if not _evt_gate_losses.is_empty():
+		_spawn_deaths(_evt_gate_losses, true)
+	if not _evt_hit_targets.is_empty() or not _evt_melee_targets.is_empty():
+		_spawn_sparks(_evt_hit_targets, _evt_melee_targets)
+	if not _evt_shot_owners.is_empty():
+		_spawn_muzzles(_evt_shot_owners)
 
 
 func _spawn_deaths(events: Dictionary, gate_loss: bool) -> void:
@@ -570,46 +589,49 @@ func _spawn_muzzle(x: int, z: int, weapon: int) -> void:
 func _decay_hit_flashes() -> void:
 	if _hit_flashes.is_empty():
 		return
-	var expired: Array[int] = []
+	_expired_ids.clear()
 	for key: Variant in _hit_flashes.keys():
 		var id: int = int(key)
 		var remaining: int = int(_hit_flashes[key]) - 1
 		if remaining <= 0:
-			expired.append(id)
+			_expired_ids.append(id)
 		else:
 			_hit_flashes[key] = remaining
-	for id: int in expired:
+	for id: int in _expired_ids:
 		_hit_flashes.erase(id)
+	_expired_ids.clear()
 
 
 func _decay_recoils() -> void:
 	if _recoils.is_empty():
 		return
-	var expired: Array[int] = []
+	_expired_ids.clear()
 	for key: Variant in _recoils.keys():
 		var id: int = int(key)
 		var remaining: int = int(_recoils[key]) - 1
 		if remaining <= 0:
-			expired.append(id)
+			_expired_ids.append(id)
 		else:
 			_recoils[key] = remaining
-	for id: int in expired:
+	for id: int in _expired_ids:
 		_recoils.erase(id)
+	_expired_ids.clear()
 
 
 func _decay_spawn_pops() -> void:
 	if _spawn_pops.is_empty():
 		return
-	var expired: Array[int] = []
+	_expired_ids.clear()
 	for key: Variant in _spawn_pops.keys():
 		var id: int = int(key)
-		var remaining: int = int(_spawn_pops[id]) - 1
+		var remaining: int = int(_spawn_pops[key]) - 1
 		if remaining <= 0:
-			expired.append(id)
+			_expired_ids.append(id)
 		else:
-			_spawn_pops[id] = remaining
-	for id: int in expired:
+			_spawn_pops[key] = remaining
+	for id: int in _expired_ids:
 		_spawn_pops.erase(id)
+	_expired_ids.clear()
 
 
 func _write_quad_transform(buffer: PackedFloat32Array, offset: int, basis: PackedFloat32Array, origin: Vector3) -> void:
@@ -656,6 +678,8 @@ func _write_allies(mm: MultiMesh) -> void:
 	var base: PackedFloat32Array = _team_bases[BattleRules.ALLY]
 	var color: PackedFloat32Array = _team_colors[BattleRules.ALLY]
 	var has_flashes: bool = not _hit_flashes.is_empty()
+	var has_recoils: bool = not _recoils.is_empty()
+	var has_pops: bool = not _spawn_pops.is_empty()
 	var offset: int = 0
 	for i: int in count:
 		var id: int = ids[i]
@@ -679,7 +703,7 @@ func _write_allies(mm: MultiMesh) -> void:
 		var attack: float = 0.0
 		if foes[i] >= 0:
 			attack = 1.0
-		elif _recoils.has(id):
+		elif has_recoils and _recoils.has(id):
 			attack = -float(int(_recoils[id])) / float(RECOIL_FRAMES)
 		scratch[offset + 17] = attack
 		var flash: float = 0.0
@@ -687,10 +711,15 @@ func _write_allies(mm: MultiMesh) -> void:
 			flash = float(int(_hit_flashes[id])) / float(HIT_FLASH_FRAMES)
 		scratch[offset + 18] = flash
 		# The first snapshot establishes the starting squad without a spawn hop.
-		if _initialized and not _prev_ally_id_set.has(id):
-			_spawn_pops[id] = POP_IN_FRAMES
+		# Ids never reuse, so id > _max_seen_ally_id is exactly "newly spawned";
+		# such a soldier starts at full pop progress (POP_IN_FRAMES / POP_IN_FRAMES).
 		var pop: float = 0.0
-		if _spawn_pops.has(id):
+		if id > _max_seen_ally_id:
+			if _initialized:
+				_spawn_pops[id] = POP_IN_FRAMES
+				pop = 1.0
+			_max_seen_ally_id = id
+		elif has_pops and _spawn_pops.has(id):
 			pop = float(int(_spawn_pops[id])) / float(POP_IN_FRAMES)
 		scratch[offset + 19] = pop
 		offset += SOLDIER_FLOATS
@@ -757,26 +786,50 @@ func _write_enemies(mm: MultiMesh) -> void:
 
 func _write_shadows(mm: MultiMesh) -> void:
 	var allies: Troops = _world.state.allies
+	var ally_count: int = allies.size()
 	var enemy_count: int = 0
 	for group: EnemyGroup in _world.state.groups:
 		enemy_count += group.soldiers.size()
-	var count: int = allies.size() + enemy_count
+	var count: int = ally_count + enemy_count
 	var scratch: PackedFloat32Array = _grow_plain(_scratch_shadows, count * QUAD_FLOATS)
 	mm.instance_count = count
 	mm.visible_instance_count = count
 	var ally_xs: PackedInt32Array = allies.x
 	var ally_zs: PackedInt32Array = allies.z
 	var ally_basis: PackedFloat32Array = _shadow_bases[0]
+	# Ally shadows share one constant pattern (basis, ground height, colour); only
+	# x/z change per frame. Enemy slots are rewritten in full because a slot's
+	# kind shifts when groups die. Slots this frame's enemy writes may clobber
+	# lose their pre-filled constants, so cap the pre-filled span at the ally area.
+	var ally_slots: int = ally_count * QUAD_FLOATS
+	var prefilled: int = mini(_shadow_const_filled, scratch.size())
+	if enemy_count > 0 and prefilled > ally_slots:
+		prefilled = ally_slots
 	var offset: int = 0
-	for i: int in allies.size():
-		var origin: Vector3 = Vector3(
-			float(ally_xs[i] - BattleRules.START_X) / 1000.0, SHADOW_Y, -float(ally_zs[i]) / 1000.0)
-		_write_quad_transform(scratch, offset, ally_basis, origin)
-		scratch[offset + 12] = SHADOW_COLOR.r
-		scratch[offset + 13] = SHADOW_COLOR.g
-		scratch[offset + 14] = SHADOW_COLOR.b
-		scratch[offset + 15] = SHADOW_COLOR.a
+	var shadow_r: float = SHADOW_COLOR.r
+	var shadow_g: float = SHADOW_COLOR.g
+	var shadow_b: float = SHADOW_COLOR.b
+	var shadow_a: float = SHADOW_COLOR.a
+	for i: int in ally_count:
+		if offset >= prefilled:
+			scratch[offset + 0] = ally_basis[0]
+			scratch[offset + 1] = ally_basis[1]
+			scratch[offset + 2] = ally_basis[2]
+			scratch[offset + 4] = ally_basis[4]
+			scratch[offset + 5] = ally_basis[5]
+			scratch[offset + 6] = ally_basis[6]
+			scratch[offset + 7] = SHADOW_Y
+			scratch[offset + 8] = ally_basis[8]
+			scratch[offset + 9] = ally_basis[9]
+			scratch[offset + 10] = ally_basis[10]
+			scratch[offset + 12] = shadow_r
+			scratch[offset + 13] = shadow_g
+			scratch[offset + 14] = shadow_b
+			scratch[offset + 15] = shadow_a
+		scratch[offset + 3] = float(ally_xs[i] - BattleRules.START_X) / 1000.0
+		scratch[offset + 11] = -float(ally_zs[i]) / 1000.0
 		offset += QUAD_FLOATS
+	_shadow_const_filled = ally_slots
 	for group: EnemyGroup in _world.state.groups:
 		var soldiers: Troops = group.soldiers
 		var xs: PackedInt32Array = soldiers.x
@@ -784,13 +837,23 @@ func _write_shadows(mm: MultiMesh) -> void:
 		var kinds: PackedInt32Array = soldiers.kind
 		for i: int in soldiers.size():
 			var kind: int = clampi(kinds[i], 0, BattleRules.KIND_SIZE.size() - 1)
-			var origin: Vector3 = Vector3(
-				float(xs[i] - BattleRules.START_X) / 1000.0, SHADOW_Y, -float(zs[i]) / 1000.0)
-			_write_quad_transform(scratch, offset, _shadow_bases[kind + 1], origin)
-			scratch[offset + 12] = SHADOW_COLOR.r
-			scratch[offset + 13] = SHADOW_COLOR.g
-			scratch[offset + 14] = SHADOW_COLOR.b
-			scratch[offset + 15] = SHADOW_COLOR.a
+			var basis: PackedFloat32Array = _shadow_bases[kind + 1]
+			scratch[offset + 0] = basis[0]
+			scratch[offset + 1] = basis[1]
+			scratch[offset + 2] = basis[2]
+			scratch[offset + 3] = float(xs[i] - BattleRules.START_X) / 1000.0
+			scratch[offset + 4] = basis[4]
+			scratch[offset + 5] = basis[5]
+			scratch[offset + 6] = basis[6]
+			scratch[offset + 7] = SHADOW_Y
+			scratch[offset + 8] = basis[8]
+			scratch[offset + 9] = basis[9]
+			scratch[offset + 10] = basis[10]
+			scratch[offset + 11] = -float(zs[i]) / 1000.0
+			scratch[offset + 12] = shadow_r
+			scratch[offset + 13] = shadow_g
+			scratch[offset + 14] = shadow_b
+			scratch[offset + 15] = shadow_a
 			offset += QUAD_FLOATS
 	mm.buffer = scratch
 	_scratch_shadows = scratch

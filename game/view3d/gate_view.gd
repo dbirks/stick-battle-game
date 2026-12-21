@@ -60,14 +60,13 @@ const PICKUP_LABEL_Y: float = 1.45
 const PICKUP_BEACON_Y: float = 1.05
 const PICKUP_BEACON_BOB: float = 0.16
 const PICKUP_BEACON_SPEED: float = 4.0
-const PICKUP_ICON_FONT_SIZE: int = 128
 const PICKUP_NAME_FONT_SIZE: int = 80
-# World-sized labels shrink naturally with distance instead of covering nearer gates.
-const PICKUP_ICON_PIXEL_SIZE: float = 0.009
+# World-sized icons and labels shrink naturally with distance instead of covering nearer gates.
+const PICKUP_ICON_PIXEL_SIZE: float = 0.015
 const PICKUP_NAME_PIXEL_SIZE: float = 0.008
-const PICKUP_ICON_OFFSET_Y: float = 62.0
-const STICK_GLYPH: String = "♟"
-const WEAPON_ICONS: Array[String] = ["•", "»", "⋔", "◆"]
+const PICKUP_ICON_Y_OFFSET: float = 0.56
+const BADGE_GLYPH_TEXTURE_SIZE: int = 32
+const WEAPON_ICON_TEXTURE_SIZE: int = 48
 const MAX_GATE_BURSTS: int = 48
 const GATE_SPARKLE_FRAMES: int = 20
 const GATE_SPARKLE_TEXTURE_SIZE: int = 32
@@ -124,6 +123,8 @@ var _feedback_strip: int = -1
 var _live: Dictionary = {}
 var _expired_ids: Array[int] = []
 static var _badge_texture_cache: ImageTexture
+static var _stick_icon_texture_cache: ImageTexture
+static var _weapon_icon_texture_cache: Dictionary = {}
 static var _sparkle_texture_cache: ImageTexture
 static var _depth_occluder_material_cache: ShaderMaterial
 
@@ -667,22 +668,15 @@ func _make_badge(badge_name: String, color: Color, pixel_size: float = BADGE_PIX
 	backing.modulate = Color(BADGE_BACKING_COLOR, BADGE_BACKING_ALPHA)
 	backing.position = Vector3(0.0, 0.0, -0.01)
 	label.add_child(backing)
-	var glyph: Label3D = Label3D.new()
+	var glyph: Sprite3D = Sprite3D.new()
 	glyph.name = "BadgeGlyph"
-	# A chess-pawn silhouette is a compact stick-figure glyph at phone size.
-	glyph.text = STICK_GLYPH
-	glyph.font_size = BADGE_FONT_SIZE
-	glyph.pixel_size = pixel_size
+	glyph.texture = _stick_icon_texture()
 	glyph.fixed_size = true
-	glyph.outline_size = BADGE_OUTLINE_SIZE
-	glyph.modulate = color
-	glyph.outline_modulate = BADGE_OUTLINE_COLOR
 	glyph.billboard = BaseMaterial3D.BILLBOARD_ENABLED
-	glyph.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	glyph.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
 	glyph.no_depth_test = true
 	glyph.render_priority = 51
-	glyph.outline_render_priority = 50
+	glyph.modulate = color
+	glyph.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
 	glyph.position = Vector3.ZERO
 	label.add_child(glyph)
 	_layout_badge(label)
@@ -691,7 +685,7 @@ func _make_badge(badge_name: String, color: Color, pixel_size: float = BADGE_PIX
 
 
 func _layout_badge(label: Label3D) -> void:
-	var glyph: Label3D = label.get_node_or_null("BadgeGlyph") as Label3D
+	var glyph: Sprite3D = label.get_node_or_null("BadgeGlyph") as Sprite3D
 	var backing: Sprite3D = label.get_node_or_null("BadgeBacking") as Sprite3D
 	if glyph == null or backing == null:
 		return
@@ -700,9 +694,10 @@ func _layout_badge(label: Label3D) -> void:
 	# Use the badge's own metrics: enemy badges are compact without changing the
 	# ally badge, and the backing must scale with the same units as the text.
 	var pixel_size: float = label.pixel_size
-	backing.pixel_size = pixel_size
-	glyph.pixel_size = pixel_size
 	var unit: float = float(label.font_size) * pixel_size
+	backing.pixel_size = pixel_size
+	# A 32-pixel icon is scaled to the same reference height as the count font.
+	glyph.pixel_size = unit / float(BADGE_GLYPH_TEXTURE_SIZE)
 	var count_width: float = float(label.text.length()) * unit * 0.56
 	var glyph_width: float = unit * 0.62
 	var gap: float = unit * 0.12
@@ -711,7 +706,7 @@ func _layout_badge(label: Label3D) -> void:
 	var height: float = unit * 1.35 + float(label.outline_size) * pixel_size
 	var texture_extent: float = float(BADGE_BACKING_TEXTURE_SIZE) * pixel_size
 	backing.scale = Vector3(width / texture_extent, height / texture_extent, 1.0)
-	# Centre the combined pawn-and-count content inside the rounded plate.
+	# Centre the combined stick-figure-and-count content inside the rounded plate.
 	var count_center: float = (glyph_width + gap) * 0.5
 	var glyph_center: float = -(count_width + gap) * 0.5
 	label.offset = Vector2(count_center / pixel_size, 0.0)
@@ -720,7 +715,7 @@ func _layout_badge(label: Label3D) -> void:
 
 
 func _fit_badge_to_camera(label: Label3D) -> void:
-	var glyph: Label3D = label.get_node_or_null("BadgeGlyph") as Label3D
+	var glyph: Sprite3D = label.get_node_or_null("BadgeGlyph") as Sprite3D
 	if glyph == null:
 		return
 	var depth: float = 1.0
@@ -870,6 +865,171 @@ static func _weapon_color(weapon: int) -> Color:
 	return Color("#ffd166")
 
 
+static func _new_icon_mask(size: int) -> PackedByteArray:
+	var mask: PackedByteArray = PackedByteArray()
+	mask.resize(size * size)
+	mask.fill(0)
+	return mask
+
+
+static func _mask_pixel(mask: PackedByteArray, size: int, x: int, y: int) -> void:
+	if x < 0 or y < 0 or x >= size or y >= size:
+		return
+	mask[y * size + x] = 1
+
+
+static func _mask_disc(mask: PackedByteArray, size: int, center: Vector2, radius: float) -> void:
+	var min_x: int = floori(center.x - radius)
+	var max_x: int = ceili(center.x + radius)
+	var min_y: int = floori(center.y - radius)
+	var max_y: int = ceili(center.y + radius)
+	for y: int in range(min_y, max_y + 1):
+		for x: int in range(min_x, max_x + 1):
+			var dx: float = float(x) + 0.5 - center.x
+			var dy: float = float(y) + 0.5 - center.y
+			if dx * dx + dy * dy <= radius * radius:
+				_mask_pixel(mask, size, x, y)
+
+
+static func _mask_line(mask: PackedByteArray, size: int, from: Vector2, to: Vector2,
+		width: float) -> void:
+	var radius: float = width * 0.5
+	var min_x: int = floori(minf(from.x, to.x) - radius)
+	var max_x: int = ceili(maxf(from.x, to.x) + radius)
+	var min_y: int = floori(minf(from.y, to.y) - radius)
+	var max_y: int = ceili(maxf(from.y, to.y) + radius)
+	var dx: float = to.x - from.x
+	var dy: float = to.y - from.y
+	var length_squared: float = dx * dx + dy * dy
+	for y: int in range(min_y, max_y + 1):
+		for x: int in range(min_x, max_x + 1):
+			var px: float = float(x) + 0.5
+			var py: float = float(y) + 0.5
+			var t: float = 0.0
+			if length_squared > 0.0:
+				t = clampf(((px - from.x) * dx + (py - from.y) * dy) / length_squared, 0.0, 1.0)
+			var closest_x: float = from.x + dx * t
+			var closest_y: float = from.y + dy * t
+			var distance_x: float = px - closest_x
+			var distance_y: float = py - closest_y
+			if distance_x * distance_x + distance_y * distance_y <= radius * radius:
+				_mask_pixel(mask, size, x, y)
+
+
+static func _mask_polygon(mask: PackedByteArray, size: int, points: PackedVector2Array) -> void:
+	if points.size() < 3:
+		return
+	for y: int in size:
+		for x: int in size:
+			var px: float = float(x) + 0.5
+			var py: float = float(y) + 0.5
+			var inside: bool = false
+			var previous: int = points.size() - 1
+			for i: int in points.size():
+				var a: Vector2 = points[i]
+				var b: Vector2 = points[previous]
+				if (a.y > py) != (b.y > py):
+					var crossing_x: float = (b.x - a.x) * (py - a.y) / (b.y - a.y) + a.x
+					if px < crossing_x:
+						inside = not inside
+				previous = i
+			if inside:
+				_mask_pixel(mask, size, x, y)
+
+
+static func _mask_near(mask: PackedByteArray, size: int, x: int, y: int, radius: int) -> bool:
+	for dy: int in range(-radius, radius + 1):
+		for dx: int in range(-radius, radius + 1):
+			var nx: int = x + dx
+			var ny: int = y + dy
+			if nx >= 0 and ny >= 0 and nx < size and ny < size and mask[ny * size + nx] != 0:
+				return true
+	return false
+
+
+static func _stick_icon_texture() -> ImageTexture:
+	if _stick_icon_texture_cache != null:
+		return _stick_icon_texture_cache
+	var size: int = BADGE_GLYPH_TEXTURE_SIZE
+	var mask: PackedByteArray = _new_icon_mask(size)
+	_mask_disc(mask, size, Vector2(16.0, 6.0), 4.2)
+	_mask_line(mask, size, Vector2(16.0, 11.0), Vector2(16.0, 20.0), 4.0)
+	_mask_line(mask, size, Vector2(16.0, 13.0), Vector2(7.0, 20.0), 3.2)
+	_mask_line(mask, size, Vector2(16.0, 13.0), Vector2(25.0, 20.0), 3.2)
+	_mask_line(mask, size, Vector2(16.0, 20.0), Vector2(8.0, 29.0), 4.0)
+	_mask_line(mask, size, Vector2(16.0, 20.0), Vector2(24.0, 29.0), 4.0)
+	var image: Image = Image.create(size, size, false, Image.FORMAT_RGBA8)
+	image.fill(Color(1.0, 1.0, 1.0, 0.0))
+	for y: int in size:
+		for x: int in size:
+			if mask[y * size + x] != 0:
+				image.set_pixel(x, y, Color.WHITE)
+	_stick_icon_texture_cache = ImageTexture.create_from_image(image)
+	return _stick_icon_texture_cache
+
+
+static func _mask_arrow(mask: PackedByteArray, size: int, from: Vector2, to: Vector2,
+		width: float) -> void:
+	_mask_line(mask, size, from, to, width)
+	var direction: Vector2 = (to - from).normalized()
+	var perpendicular: Vector2 = Vector2(-direction.y, direction.x)
+	var base: Vector2 = to - direction * (width * 2.2)
+	var left: Vector2 = base + perpendicular * (width * 1.25)
+	var right: Vector2 = base - perpendicular * (width * 1.25)
+	_mask_polygon(mask, size, PackedVector2Array([to, left, right]))
+
+
+static func _weapon_icon_mask(weapon: int) -> PackedByteArray:
+	var size: int = WEAPON_ICON_TEXTURE_SIZE
+	var mask: PackedByteArray = _new_icon_mask(size)
+	match weapon:
+		BattleRules.RIFLE:
+			_mask_polygon(mask, size, PackedVector2Array([
+				Vector2(24.0, 4.0), Vector2(18.0, 15.0), Vector2(30.0, 15.0),
+			]))
+			_mask_line(mask, size, Vector2(24.0, 12.0), Vector2(24.0, 35.0), 8.0)
+			_mask_line(mask, size, Vector2(19.0, 37.0), Vector2(29.0, 37.0), 4.0)
+		BattleRules.RAPID:
+			for i: int in 3:
+				var y: float = 16.0 + float(i) * 10.0
+				_mask_line(mask, size, Vector2(12.0, y), Vector2(24.0, y - 8.0), 4.0)
+				_mask_line(mask, size, Vector2(24.0, y - 8.0), Vector2(36.0, y), 4.0)
+		BattleRules.SPREAD:
+			_mask_arrow(mask, size, Vector2(24.0, 41.0), Vector2(24.0, 5.0), 5.0)
+			_mask_arrow(mask, size, Vector2(24.0, 41.0), Vector2(7.0, 14.0), 5.0)
+			_mask_arrow(mask, size, Vector2(24.0, 41.0), Vector2(41.0, 14.0), 5.0)
+		BattleRules.HEAVY:
+			_mask_polygon(mask, size, PackedVector2Array([
+				Vector2(24.0, 3.0), Vector2(29.0, 15.0), Vector2(42.0, 10.0),
+				Vector2(35.0, 23.0), Vector2(45.0, 24.0), Vector2(35.0, 27.0),
+				Vector2(42.0, 38.0), Vector2(29.0, 33.0), Vector2(24.0, 45.0),
+				Vector2(19.0, 33.0), Vector2(6.0, 38.0), Vector2(13.0, 27.0),
+				Vector2(3.0, 24.0), Vector2(13.0, 21.0), Vector2(6.0, 10.0),
+				Vector2(19.0, 15.0),
+			]))
+	return mask
+
+
+static func _weapon_icon_texture(weapon: int) -> ImageTexture:
+	var index: int = clampi(weapon, 0, BattleRules.WEAPON_NAMES.size() - 1)
+	if _weapon_icon_texture_cache.has(index):
+		return _weapon_icon_texture_cache[index] as ImageTexture
+	var size: int = WEAPON_ICON_TEXTURE_SIZE
+	var mask: PackedByteArray = _weapon_icon_mask(index)
+	var image: Image = Image.create(size, size, false, Image.FORMAT_RGBA8)
+	image.fill(Color(0.0, 0.0, 0.0, 0.0))
+	var interior: Color = _weapon_color(index)
+	for y: int in size:
+		for x: int in size:
+			if mask[y * size + x] != 0:
+				image.set_pixel(x, y, interior)
+			elif _mask_near(mask, size, x, y, 2):
+				image.set_pixel(x, y, BADGE_OUTLINE_COLOR)
+	var texture: ImageTexture = ImageTexture.create_from_image(image)
+	_weapon_icon_texture_cache[index] = texture
+	return texture
+
+
 func _make_pickup(pickup: Pickup) -> Node3D:
 	var node: Node3D = Node3D.new()
 	node.name = "Pickup_%d" % pickup.id
@@ -901,10 +1061,19 @@ func _make_pickup(pickup: Pickup) -> Node3D:
 	beacon.position = Vector3(0.0, PICKUP_BEACON_Y, 0.0)
 	beacon.rotation = Vector3(0.35, 0.0, PI * 0.25)
 	node.add_child(beacon)
-	var icon: Label3D = _make_pickup_label("WeaponIcon", WEAPON_ICONS[weapon],
-			PICKUP_ICON_FONT_SIZE, PICKUP_ICON_PIXEL_SIZE, color, Vector3(0.0, PICKUP_LABEL_Y, 0.0))
-	icon.offset = Vector2(0.0, PICKUP_ICON_OFFSET_Y)
-	icon.set_meta("weapon_icon", WEAPON_ICONS[weapon])
+	var icon: Sprite3D = Sprite3D.new()
+	icon.name = "WeaponIcon"
+	icon.texture = _weapon_icon_texture(weapon)
+	# The texture contains the weapon colour and its dark outline, so multiplying
+	# it by white preserves both instead of tinting the outline.
+	icon.modulate = Color.WHITE
+	icon.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	icon.no_depth_test = false
+	icon.fixed_size = false
+	icon.pixel_size = PICKUP_ICON_PIXEL_SIZE
+	icon.render_priority = 5
+	icon.texture_filter = BaseMaterial3D.TEXTURE_FILTER_NEAREST
+	icon.position = Vector3(0.0, PICKUP_LABEL_Y + PICKUP_ICON_Y_OFFSET, 0.0)
 	node.add_child(icon)
 	var weapon_name: String = String(BattleRules.WEAPON_NAMES[weapon])
 	var name_label: Label3D = _make_pickup_label("WeaponName", weapon_name,

@@ -6,7 +6,6 @@ signal start_pressed
 signal retry_pressed
 
 const BUTTON_MIN_SIZE: Vector2 = Vector2(120, 56)
-const STICK_GLYPH: String = "♟"
 const TOP_LABEL_FONT_SIZE: int = 24
 const TOAST_SECONDS: float = 1.2
 const TOAST_TICKS: int = 72
@@ -38,6 +37,7 @@ var top_bar: VBoxContainer
 var wave_label: Label
 var kills_label: Label
 var army_label: Label
+var army_icon: TextureRect
 var army_backing: PanelContainer
 var weapon_label: Label
 var weapon_bar: ProgressBar
@@ -82,6 +82,7 @@ var _toast_after: PackedInt32Array = PackedInt32Array()
 var _toast_remaining: PackedFloat32Array = PackedFloat32Array()
 var _toast_ticks: PackedInt32Array = PackedInt32Array()
 var _toast_count: int = 0
+static var _stick_icon_texture_cache: ImageTexture
 
 
 func _init() -> void:
@@ -109,7 +110,7 @@ func refresh(events: Array[Dictionary]) -> void:
 	_update_army_pop(s.allies.size())
 	wave_label.text = "Wave %d" % (s.wave + 1)
 	kills_label.text = "Kills %d" % s.kills
-	army_label.text = "%s %d" % [STICK_GLYPH, s.allies.size()]
+	army_label.text = "%d" % s.allies.size()
 	var weapon_index: int = clampi(s.weapon, 0, BattleRules.WEAPON_NAMES.size() - 1)
 	weapon_label.text = BattleRules.WEAPON_NAMES[weapon_index]
 	weapon_fill_style.bg_color = _weapon_color(weapon_index)
@@ -196,9 +197,23 @@ func _build() -> void:
 	var wave_backing: PanelContainer = _make_top_backing("WaveBacking")
 	wave_backing.add_child(wave_label)
 	status_row.add_child(wave_backing)
-	army_label = _make_top_label("ArmyLabel", "%s 0" % STICK_GLYPH)
+	army_label = _make_top_label("ArmyLabel", "0")
 	army_backing = _make_top_backing("ArmyBacking")
-	army_backing.add_child(army_label)
+	var army_row: HBoxContainer = HBoxContainer.new()
+	army_row.name = "ArmyRow"
+	army_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	army_row.add_theme_constant_override("separation", 5)
+	army_icon = TextureRect.new()
+	army_icon.name = "ArmyIcon"
+	army_icon.texture = _stick_icon_texture()
+	army_icon.custom_minimum_size = Vector2(20, 20)
+	army_icon.expand_mode = TextureRect.EXPAND_IGNORE_SIZE
+	army_icon.stretch_mode = TextureRect.STRETCH_KEEP_ASPECT_CENTERED
+	army_icon.modulate = Color("#60a5fa")
+	army_icon.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	army_row.add_child(army_icon)
+	army_row.add_child(army_label)
+	army_backing.add_child(army_row)
 	army_style = army_backing.get_theme_stylebox("panel") as StyleBoxFlat
 	if army_style != null:
 		army_style.border_width_left = 2
@@ -353,6 +368,79 @@ func _build() -> void:
 	add_child(result_screen)
 
 	show_screen("playing")
+
+
+static func _stick_circle_coverage(px: float, py: float, cx: float, cy: float, radius: float) -> float:
+	var dx: float = px - cx
+	var dy: float = py - cy
+	return clampf(radius + 0.5 - sqrt(dx * dx + dy * dy), 0.0, 1.0)
+
+
+static func _stick_segment_coverage(px: float, py: float, ax: float, ay: float,
+		bx: float, by: float, start_radius: float, end_radius: float) -> float:
+	var vx: float = bx - ax
+	var vy: float = by - ay
+	var wx: float = px - ax
+	var wy: float = py - ay
+	var length_squared: float = vx * vx + vy * vy
+	var t: float = 0.0
+	if length_squared > 0.0:
+		t = clampf((wx * vx + wy * vy) / length_squared, 0.0, 1.0)
+	var dx: float = px - (ax + vx * t)
+	var dy: float = py - (ay + vy * t)
+	var radius: float = lerpf(start_radius, end_radius, t)
+	return clampf(radius + 0.5 - sqrt(dx * dx + dy * dy), 0.0, 1.0)
+
+
+static func _stick_icon_texture() -> ImageTexture:
+	if _stick_icon_texture_cache != null:
+		return _stick_icon_texture_cache
+	var image: Image = Image.create(32, 32, false, Image.FORMAT_RGBA8)
+	image.fill(Color(0, 0, 0, 0))
+	var border: Color = Color("#101522")
+	for y: int in 32:
+		for x: int in 32:
+			var px: float = float(x) + 0.5
+			var py: float = float(y) + 0.5
+			# Round head, a tapered torso, and four bold limbs form the icon.
+			var outer: float = _stick_circle_coverage(px, py, 16.0, 6.0, 5.0)
+			var inner: float = _stick_circle_coverage(px, py, 16.0, 6.0, 3.6)
+			outer = maxf(outer, _stick_segment_coverage(px, py,
+					16.0, 10.5, 16.0, 21.5, 3.2, 2.2))
+			inner = maxf(inner, _stick_segment_coverage(px, py,
+					16.0, 10.5, 16.0, 21.5, 2.0, 1.2))
+			outer = maxf(outer, _stick_segment_coverage(px, py,
+					15.5, 13.0, 7.0, 19.0, 2.0, 1.6))
+			inner = maxf(inner, _stick_segment_coverage(px, py,
+					15.5, 13.0, 7.0, 19.0, 1.0, 0.8))
+			outer = maxf(outer, _stick_segment_coverage(px, py,
+					16.5, 13.0, 25.0, 19.0, 2.0, 1.6))
+			inner = maxf(inner, _stick_segment_coverage(px, py,
+					16.5, 13.0, 25.0, 19.0, 1.0, 0.8))
+			outer = maxf(outer, _stick_segment_coverage(px, py,
+					15.5, 21.0, 10.0, 29.0, 2.1, 1.8))
+			inner = maxf(inner, _stick_segment_coverage(px, py,
+					15.5, 21.0, 10.0, 29.0, 1.1, 0.9))
+			outer = maxf(outer, _stick_segment_coverage(px, py,
+					16.5, 21.0, 22.0, 29.0, 2.1, 1.8))
+			inner = maxf(inner, _stick_segment_coverage(px, py,
+					16.5, 21.0, 22.0, 29.0, 1.1, 0.9))
+			inner = minf(inner, outer)
+			if outer <= 0.0:
+				continue
+			var color: Color = Color(border.r, border.g, border.b, outer)
+			if inner > 0.0:
+				var output_alpha: float = inner + outer * (1.0 - inner)
+				var border_weight: float = outer * (1.0 - inner)
+				if output_alpha > 0.0:
+					color = Color(
+							(inner + border.r * border_weight) / output_alpha,
+							(inner + border.g * border_weight) / output_alpha,
+							(inner + border.b * border_weight) / output_alpha,
+							output_alpha)
+			image.set_pixel(x, y, color)
+	_stick_icon_texture_cache = ImageTexture.create_from_image(image)
+	return _stick_icon_texture_cache
 
 
 func _make_button(button_name: String, text: String, min_size: Vector2, font_size: int) -> Button:
@@ -857,7 +945,7 @@ func _set_toast_text(toast_index: int, panels: Dictionary, after: int) -> void:
 		else:
 			segment.visible = false
 	var after_segment: Label = row.get_child(MAX_GATE_PANELS) as Label
-	after_segment.text = "→ %d" % after
+	after_segment.text = "= %d" % after
 	after_segment.add_theme_color_override("font_color", Color.WHITE)
 
 
@@ -874,7 +962,7 @@ func _format_toast(panels: Dictionary, after: int) -> String:
 	for panel_id: int in _sorted_panel_ids(panels):
 		var panel: Dictionary = panels[panel_id]
 		parts.append(String(panel["text"]))
-	parts.append("→ %d" % after)
+	parts.append("= %d" % after)
 	return " ".join(parts)
 
 

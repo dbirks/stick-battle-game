@@ -119,3 +119,5 @@ Orchestrator: Antigravity (`Gemini Helium`) with a one-shot creative brainstorm 
 | v3.1 review | v31-visual-review | glimmer | (pending evidence commit) |
 
 Findings caught by visual inspection & Glimmer: CCW inside-out winding in `stick_mesh.gd` (fixed via `_tri()`), terrain mint gap & hard road end (`v3-arena-polish`), `BILLBOARD_PARTICLES` blowing `GateSparkles` up to 1 m squares (`v31-gates-fx`), distant `fixed_size` pickup ballooning over closer strips/boss (`v31-gates-fx`), and pure-white hit flash washing out armored giants (`v31-chars-flash`). Evidence: [battle-v3-report.md](battle-v3-report.md).
+
+| v3.2 glyphs/life/perf | v32-hud-icons, v32-gate-icons, v32-arena-life; v32-crowd-perf | mistral ×3; qwen | (v3.2 commit) |

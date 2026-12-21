@@ -98,6 +98,27 @@ func setup(parent: Node3D) -> void:
 		var z: float = 14.0 - float(row) * 11.0 - float((row * 3) % 4)
 		_spec(bush_positions, bush_bases, x, ArenaGeometry.terrain_height(x), z, 0.75 + float(row % 4) * 0.12, float(i * 17) * 0.013)
 
+	var flower_positions: Array[Vector3] = []
+	var flower_bases: Array[Basis] = []
+	for i: int in range(96):
+		var flower_side: float = -1.0 if i % 2 == 0 else 1.0
+		var flower_row: int = i / 2
+		var flower_spread: float = _noise01(i, 101)
+		var flower_x: float = flower_side * lerpf(6.2, 24.0, flower_spread * flower_spread)
+		var flower_z: float = 22.0 - float(flower_row) * 4.2 - _noise01(i, 103) * 2.4
+		var flower_scale: float = 0.78 + _noise01(i, 107) * 0.52
+		_spec(flower_positions, flower_bases, flower_x, ArenaGeometry.terrain_height(flower_x), flower_z, flower_scale, _noise01(i, 109) * TAU)
+
+	var pine_positions: Array[Vector3] = []
+	var pine_bases: Array[Basis] = []
+	for i: int in range(28):
+		var pine_side: float = -1.0 if i % 2 == 0 else 1.0
+		var pine_row: int = i / 2
+		var pine_x: float = pine_side * lerpf(13.5, 38.0, _noise01(i, 211))
+		var pine_z: float = 18.0 - float(pine_row) * 14.0 - _noise01(i, 223) * 5.0
+		var pine_scale: float = 0.9 + _noise01(i, 227) * 0.7
+		_spec(pine_positions, pine_bases, pine_x, ArenaGeometry.terrain_height(pine_x), pine_z, pine_scale, _noise01(i, 229) * TAU)
+
 	var cloud_positions: Array[Vector3] = []
 	var cloud_bases: Array[Basis] = []
 	for i: int in range(7):
@@ -108,8 +129,11 @@ func setup(parent: Node3D) -> void:
 
 	var prop_material: StandardMaterial3D = ArenaGeometry.prop_material()
 	var tree_sway_material: ShaderMaterial = ArenaGeometry.sway_material(0.0)
+	var pine_sway_material: ShaderMaterial = ArenaGeometry.sway_material(0.45)
 	var pennant_sway_material: ShaderMaterial = ArenaGeometry.sway_material(1.0)
 	_make_layer(parent, "Trees", ArenaGeometry.tree_mesh(), tree_sway_material, tree_positions, tree_bases, false)
+	_make_layer(parent, "Wildflowers", ArenaGeometry.wildflower_mesh(), prop_material, flower_positions, flower_bases, false)
+	_make_layer(parent, "Pines", ArenaGeometry.pine_mesh(), pine_sway_material, pine_positions, pine_bases, false)
 	_make_layer(parent, "Pennants", ArenaGeometry.pennant_mesh(), pennant_sway_material, pennant_positions, pennant_bases, false)
 	_make_layer(parent, "Bushes", ArenaGeometry.bush_mesh(), prop_material, bush_positions, bush_bases, false)
 	_make_layer(parent, "Rocks", ArenaGeometry.rock_mesh(), prop_material, rock_positions, rock_bases, false)
@@ -164,6 +188,13 @@ func _make_layer(parent: Node3D, node_name: String, mesh: Mesh, material: Materi
 	parent.add_child(instance)
 	layer.mm.buffer = layer.buffer
 	_layers.append(layer)
+
+
+static func _noise01(index: int, salt: int) -> float:
+	var value: int = (index + 1) * 1664525 + salt * 1013904223
+	value = (value ^ (value >> 13)) * 1274126177
+	value = (value ^ (value >> 16)) & 0x7fffffff
+	return float(value) / 2147483647.0
 
 
 static func _write_transform(layer: Layer, index: int, basis: Basis, point: Vector3) -> void:

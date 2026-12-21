@@ -3,6 +3,41 @@ extends GdTest
 ## mirror the bound state (wave 1-based, kills) and buttons stay tappable.
 
 
+func _assert_embedded_text(font: FontFile, text: String, node_name: String) -> void:
+	for i: int in text.length():
+		var codepoint: int = text.unicode_at(i)
+		# Newline is a Label layout control, not a glyph to render.
+		if codepoint == 10:
+			continue
+		assert_true(font.has_char(codepoint),
+				"%s contains missing U+%04X in %s" % [node_name, codepoint, text])
+
+
+func _assert_hud_embedded_glyphs(font: FontFile, hud: Hud) -> void:
+	var controls: Array[Control] = [
+		hud.wave_label,
+		hud.kills_label,
+		hud.army_label,
+		hud.weapon_label,
+		hud.mute_button,
+		hud.title_label,
+		hud.start_button,
+		hud.retry_button,
+		hud.result_label,
+		hud.boss_label,
+		hud.callout_banner,
+	]
+	for control: Control in controls:
+		_assert_embedded_text(font, String(control.get("text")), String(control.name))
+	for toast: Label in hud._toast_labels:
+		_assert_embedded_text(font, toast.text, toast.name)
+		var row: HBoxContainer = toast.get_node("OpRow") as HBoxContainer
+		for child: Node in row.get_children():
+			var segment: Label = child as Label
+			if segment != null:
+				_assert_embedded_text(font, segment.text, segment.name)
+
+
 func test_screen_visibility() -> void:
 	var hud := Hud.new()
 	hud.show_screen("start")
@@ -89,7 +124,9 @@ func test_army_label_and_weapon_bar_follow_state() -> void:
 	world.reset(1, {"allies": 7})
 	hud.bind(world)
 	var army: Label = hud.find_child("ArmyLabel", true, false) as Label
-	assert_eq(army.text, "♟ 7", "ArmyLabel contains the stick glyph and exact ally count")
+	var army_icon: TextureRect = hud.find_child("ArmyIcon", true, false) as TextureRect
+	assert_true(army_icon != null and army_icon.texture != null, "ArmyIcon has a procedural texture")
+	assert_eq(army.text, "7", "ArmyLabel contains only the exact ally count")
 	world.state.weapon = BattleRules.RAPID
 	world.state.weapon_ticks = BattleRules.WEAPON_TICKS / 2
 	hud.refresh([])
@@ -116,7 +153,7 @@ func test_ally_gate_event_shows_and_expires_toast() -> void:
 	}]
 	hud.refresh(events)
 	var toast: Label = hud.find_child("GateToast", true, false) as Label
-	assert_eq(toast.text, "×2 → 96", "gate toast uses the op and resulting army size")
+	assert_eq(toast.text, "×2 = 96", "gate toast uses the op and resulting army size")
 	assert_true(toast.visible and hud.gate_toast_stack.visible, "ally gate toast is visible")
 	hud._process(1.21)
 	assert_true(not hud.gate_toast_stack.visible, "toast lasts about 1.2 seconds")
@@ -139,14 +176,14 @@ func test_gate_toasts_stack_to_three_and_ignore_enemy_events() -> void:
 		if label != null and label.visible:
 			visible_count += 1
 	assert_eq(visible_count, 3, "at most three gate toasts are visible")
-	assert_eq(hud.gate_toast.text, "×2 → 93", "newest gate toast is first")
-	assert_eq((hud.find_child("GateToast3", true, false) as Label).text, "×2 → 91",
+	assert_eq(hud.gate_toast.text, "×2 = 93", "newest gate toast is first")
+	assert_eq((hud.find_child("GateToast3", true, false) as Label).text, "×2 = 91",
 			"the oldest strip toast drops when a fourth arrives")
 	hud.refresh([{
 		"type": "gate", "strip": 99, "team": BattleRules.ENEMY, "panel": 0,
 		"op": "add", "n": 8, "after": 20,
 	}])
-	assert_eq(hud.gate_toast.text, "×2 → 93", "enemy gate events do not add ally toasts")
+	assert_eq(hud.gate_toast.text, "×2 = 93", "enemy gate events do not add ally toasts")
 	hud.free()
 
 
@@ -162,7 +199,7 @@ func test_gate_events_for_one_strip_update_one_toast() -> void:
 		}]
 		hud.refresh(events)
 	assert_eq(hud._toast_count, 1, "repeated events for a strip reuse its toast")
-	assert_eq(hud.gate_toast.text, "÷2 → 929", "the toast shows the final army size")
+	assert_eq(hud.gate_toast.text, "÷2 = 929", "the toast shows the final army size")
 	hud.free()
 
 
@@ -180,7 +217,7 @@ func test_gate_toasts_keep_each_panels_op_per_strip() -> void:
 			"op": "add", "n": 12, "after": 60,
 		},
 	])
-	assert_eq(hud.gate_toast.text, "×2 +12 → 60", "each touched panel appears once")
+	assert_eq(hud.gate_toast.text, "×2 +12 = 60", "each touched panel appears once")
 	var row: HBoxContainer = hud.gate_toast.get_node("OpRow") as HBoxContainer
 	assert_eq((row.get_child(0) as Label).get_theme_color("font_color"), Hud._op_color("mul"),
 			"the multiplier keeps its op colour")
@@ -191,8 +228,8 @@ func test_gate_toasts_keep_each_panels_op_per_strip() -> void:
 		"op": "div", "n": 2, "after": 30,
 	}])
 	assert_eq(hud._toast_count, 2, "two strips have two toasts")
-	assert_eq(hud.gate_toast.text, "÷2 → 30", "the new strip is newest")
-	assert_eq((hud.find_child("GateToast2", true, false) as Label).text, "×2 +12 → 60",
+	assert_eq(hud.gate_toast.text, "÷2 = 30", "the new strip is newest")
+	assert_eq((hud.find_child("GateToast2", true, false) as Label).text, "×2 +12 = 60",
 			"the older strip keeps its own panels")
 	hud.free()
 
@@ -255,7 +292,7 @@ func test_gate_toast_division_is_legible() -> void:
 	assert_eq(after.get_theme_font_size("font_size"), 32, "toast font is about 1.3x its former size")
 	assert_true(division.get_theme_constant("outline_size") >= 6, "toast has a strong dark outline")
 	assert_eq(division.get_theme_color("font_outline_color"), Color("#101522"), "toast outline is dark")
-	assert_eq(hud.gate_toast.text, "÷3 → 695", "division toast retains its readable text representation")
+	assert_eq(hud.gate_toast.text, "÷3 = 695", "division toast retains its readable text representation")
 	hud.free()
 
 
@@ -398,3 +435,34 @@ func test_screen_flash_is_subtle_for_ally_gates() -> void:
 		hud._process(0.31)
 		assert_eq(hud.screen_flash.color.a, 0.0, "screen flash fades out")
 	hud.free()
+
+
+func test_all_hud_glyphs_exist_in_embedded_font() -> void:
+	var font: FontFile = ThemeDB.fallback_font.duplicate() as FontFile
+	assert_true(font != null, "the embedded fallback font can be duplicated")
+	if font == null:
+		return
+	font.allow_system_fallback = false
+	AudioServer.set_bus_mute(0, false)
+	var hud: Hud = Hud.new()
+	var world: BattleWorld = BattleWorld.new()
+	world.reset(1, {"allies": 7})
+	hud.bind(world)
+	hud.show_screen("playing")
+	var group: EnemyGroup = EnemyGroup.new(1, 5000, 1000, 80, 0, BattleRules.BOSS)
+	group.soldiers.add(1, 5000, 1000, BattleRules.KIND_HP[BattleRules.BOSS], BattleRules.BOSS)
+	world.state.groups.append(group)
+	hud.refresh([{"type": "pickup", "weapon": BattleRules.RAPID, "taken": true}])
+	_assert_hud_embedded_glyphs(font, hud)
+	var ops: Array[String] = ["add", "sub", "mul", "div"]
+	for i: int in ops.size():
+		hud.refresh([{
+			"type": "gate", "strip": 100 + i, "team": BattleRules.ALLY, "panel": 0,
+			"op": ops[i], "n": 2, "after": 20 + i,
+		}])
+		_assert_hud_embedded_glyphs(font, hud)
+	hud.show_screen("result")
+	hud.refresh([])
+	_assert_hud_embedded_glyphs(font, hud)
+	hud.free()
+	AudioServer.set_bus_mute(0, false)
