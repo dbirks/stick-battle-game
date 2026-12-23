@@ -45,6 +45,18 @@ const ENEMY_BADGE_FAR_Z: int = 18000
 const ENEMY_BADGE_FAR_FULL_Z: int = 26000
 const ENEMY_BADGE_BOSS_LIFT: float = 1.5
 const ENEMY_BADGE_MAX_Z: int = 40000
+# A group walking within this many millimetres of a strip lifts its badge clear
+# of the panel top and its number. The lift eases over ENEMY_BADGE_LIFT_TICKS
+# (0.2 s at 60 ticks/s) and fades the backing so gate numbers stay readable.
+const ENEMY_BADGE_STRIP_Z: int = 6000
+const ENEMY_BADGE_LIFT_CLEARANCE: float = 1.4
+const ENEMY_BADGE_LIFT_TICKS: int = 12
+const ENEMY_BADGE_LIFTED_BACKING_ALPHA: float = 0.45
+# Multiply panels shimmer gold between the label colour and #fff3b0. ×2 pulses
+# over 1.2 s; each further multiplier step halves the period (×3 in 0.6 s).
+const MUL_SHIMMER_BASE_TICKS: float = 72.0
+const MUL_SHIMMER_COLOR: Color = Color("#fff3b0")
+const MUL_SHIMMER_SCALE: float = 1.08
 const GATE_FLOAT_POOL_SIZE: int = 3
 const GATE_FLOAT_LIFE_FRAMES: int = 48
 const GATE_FLOAT_FADE_FRAMES: int = 12
@@ -87,6 +99,8 @@ var _flash: Dictionary = {} # strip id -> remaining frames
 var _pop: Dictionary = {} # strip id -> remaining frames
 var _ally_badge: Label3D
 var _group_badges: Dictionary = {} # group id -> Label3D
+var _badge_lift: Dictionary = {} # group id -> eased 0..1 lift above gate panels
+var _anim_tick: int = 0 # last simulation tick consumed by the view
 var _pickups: Dictionary = {} # pickup id -> Node3D
 ## Floating labels are allocated once. Inactive labels stay detached from the
 ## tree, so only live effects are visible and the pool can never exceed three.
@@ -133,6 +147,8 @@ func bind(world: BattleWorld) -> void:
 	_world = world
 	_clear_node_dictionary(_strips)
 	_clear_node_dictionary(_group_badges)
+	_badge_lift.clear()
+	_anim_tick = 0
 	_clear_node_dictionary(_pickups)
 	_clear_sparkles()
 	if _ally_badge != null:
@@ -154,6 +170,8 @@ func bind(world: BattleWorld) -> void:
 func on_restart() -> void:
 	_flash.clear()
 	_pop.clear()
+	_badge_lift.clear()
+	_anim_tick = 0
 	_reset_sparkles()
 	for i: int in _float_life.size():
 		if _float_life[i] > 0:
@@ -169,13 +187,20 @@ func refresh(events: Array[Dictionary]) -> void:
 	_ensure_float_pool()
 	_ensure_sparkle_pool()
 	var s: BattleState = _world.state
+	# Cosmetic easing runs on simulation ticks (1 tick = 1/60 s) so the view
+	# stays reproducible and deterministic in headless tests. A restart that
+	# resets the tick re-anchors without easing a negative delta.
+	var tick_delta: int = 0
+	if s.tick >= _anim_tick:
+		tick_delta = s.tick - _anim_tick
+	_anim_tick = s.tick
 	_refresh_latest_from_state(s)
 	# Age old effects first, so a new event gets a full lifetime and starts at
 	# its panel rather than one frame late.
 	_age_effects()
 	_apply_events(events)
 	_sync_strips(s)
-	_sync_badges(s)
+	_sync_badges(s, tick_delta)
 	_sync_pickups(s)
 	_apply_effects()
 
@@ -412,7 +437,8 @@ func _apply_effects() -> void:
 		if strip != null:
 			label_scale = maxf(0.12, _panel_height_for_z(strip.z) / PANEL_HEIGHT)
 		for label: Label3D in labels:
-			label.scale = Vector3.ONE * pop_scale * label_scale
+			label.scale = Vector3.ONE * pop_scale * label_scale \
+					* float(label.get_meta("shimmer_scale", 1.0))
 	for i: int in _float_life.size():
 		if _float_life[i] > 0:
 			_update_float_visual(i)
@@ -484,9 +510,19 @@ func _update_strip_visual(strip: GateStrip) -> void:
 		if i < labels.size():
 			var label: Label3D = labels[i]
 			label.position = Vector3(_panel_center_x(p), height * 0.52, PANEL_DEPTH)
-			label.modulate = Color(Color.WHITE, label_alpha)
+			var shimmer: float = 0.0
+			if p.op == "mul":
+				shimmer = 0.5 + 0.5 * sin(TAU * float(_anim_tick) / _mul_shimmer_period_ticks(p))
+				label.modulate = Color(Color.WHITE.lerp(MUL_SHIMMER_COLOR, shimmer), label_alpha)
+			else:
+				label.modulate = Color(Color.WHITE, label_alpha)
+			label.set_meta("shimmer_scale", lerpf(1.0, MUL_SHIMMER_SCALE, shimmer))
 			label.outline_modulate = Color(Color("#101522"), label_alpha)
 			label.visible = label_alpha > 0.01
+
+
+static func _mul_shimmer_period_ticks(p: GatePanel) -> float:
+	return MUL_SHIMMER_BASE_TICKS / maxf(1.0, float(p.n - 1))
 
 
 func _update_float_visual(slot: int) -> void:
@@ -602,7 +638,7 @@ func _make_strip(strip: GateStrip) -> Node3D:
 	add_child(node)
 	return node
 
-func _sync_badges(s: BattleState) -> void:
+func _sync_badges(s: BattleState, tick_delta: int) -> void:
 	if s.allies.is_empty():
 		if _ally_badge != null:
 			_remove_node(_ally_badge)
@@ -629,7 +665,22 @@ func _sync_badges(s: BattleState) -> void:
 		if badge.text != group_text:
 			badge.text = group_text
 			_layout_badge(badge)
-		badge.position = _enemy_badge_position(g)
+		# Groups walking through a gate strip lift their badge above the panel
+		# numbers, easing over ENEMY_BADGE_LIFT_TICKS so it never pops.
+		var near_strip: bool = _group_near_strip(g, s.strips)
+		var target_lift: float = 1.0 if near_strip else 0.0
+		var lift: float = float(_badge_lift.get(g.id, 0.0))
+		var lift_step: float = float(tick_delta) / float(ENEMY_BADGE_LIFT_TICKS)
+		if lift < target_lift:
+			lift = minf(lift + lift_step, target_lift)
+		elif lift > target_lift:
+			lift = maxf(lift - lift_step, target_lift)
+		_badge_lift[g.id] = lift
+		badge.position = _enemy_badge_position(g, near_strip, lift)
+		# While lifted, fade the backing so the gate panel number wins the tie.
+		var backing: Sprite3D = badge.get_node_or_null("BadgeBacking") as Sprite3D
+		if backing != null:
+			backing.modulate.a = lerpf(BADGE_BACKING_ALPHA, ENEMY_BADGE_LIFTED_BACKING_ALPHA, lift)
 		_fit_badge_to_camera(badge)
 	_expired_ids.clear()
 	for id: int in _group_badges:
@@ -638,6 +689,7 @@ func _sync_badges(s: BattleState) -> void:
 	for id: int in _expired_ids:
 		_remove_node(_group_badges[id])
 		_group_badges.erase(id)
+		_badge_lift.erase(id)
 
 
 func _make_badge(badge_name: String, color: Color, pixel_size: float = BADGE_PIXEL_SIZE) -> Label3D:
@@ -808,12 +860,25 @@ func _clamp_badge_to_view(at: Vector3) -> Vector3:
 	return camera.project_position(clamped, maxf(BADGE_MIN_PROJECT_DEPTH, depth))
 
 
-static func _enemy_badge_position(g: EnemyGroup) -> Vector3:
+static func _group_near_strip(g: EnemyGroup, strips: Array) -> bool:
+	for strip: GateStrip in strips:
+		if absi(strip.z - g.z) <= ENEMY_BADGE_STRIP_Z:
+			return true
+	return false
+
+
+static func _enemy_badge_position(g: EnemyGroup, near_strip: bool = false,
+		lift: float = 0.0) -> Vector3:
 	var far_t: float = clampf((float(g.z) - float(ENEMY_BADGE_FAR_Z)) /
 			float(ENEMY_BADGE_FAR_FULL_Z - ENEMY_BADGE_FAR_Z), 0.0, 1.0)
 	var badge_y: float = lerpf(ENEMY_BADGE_Y, ENEMY_BADGE_FAR_Y, far_t)
 	if g.kind == BattleRules.BOSS:
 		badge_y += ENEMY_BADGE_BOSS_LIFT
+	if near_strip:
+		# Clear the gate panel top and its number; never lower a badge that
+		# already sits higher (far groups, boss crowns).
+		var lifted_y: float = maxf(badge_y, PANEL_HEIGHT + ENEMY_BADGE_LIFT_CLEARANCE)
+		badge_y = lerpf(badge_y, lifted_y, lift)
 	return Vector3((float(g.x) - 5000.0) / 1000.0, badge_y, -float(g.z) / 1000.0)
 
 

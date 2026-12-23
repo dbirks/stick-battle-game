@@ -768,3 +768,92 @@ func test_gate_sparkles_are_capped_and_restartable() -> void:
 		assert_eq(sparkles.multimesh.visible_instance_count, GateView.GATE_SPARKLE_ENEMY_COUNT,
 				"visible enemy gate gets a smaller warning burst")
 	view.free()
+
+
+func test_enemy_badge_lifts_above_gate_numbers_near_strips() -> void:
+	var world: BattleWorld = _make_world()
+	var view: GateView = _make_view(world)
+	var strip: GateStrip = world.state.strips[0]
+	var group: EnemyGroup = world.state.groups[0]
+	group.z = strip.z
+	view.refresh([])
+	var badge: Label3D = view.get_node_or_null("GroupBadge_%d" % group.id) as Label3D
+	assert_true(badge != null, "group on a strip has a badge")
+	if badge == null:
+		view.free()
+		return
+	assert_true(absf(badge.position.y - GateView.ENEMY_BADGE_Y) < 0.0001,
+			"lift starts eased from the base badge height instead of popping")
+	for _i: int in 6:
+		world.state.tick += 1
+		view.refresh([])
+	assert_true(badge.position.y > GateView.ENEMY_BADGE_Y
+			and badge.position.y < GateView.PANEL_HEIGHT + GateView.ENEMY_BADGE_LIFT_CLEARANCE,
+			"lift eases partway after 0.1 s")
+	for _i: int in GateView.ENEMY_BADGE_LIFT_TICKS:
+		world.state.tick += 1
+		view.refresh([])
+	assert_true(badge.position.y >= GateView.PANEL_HEIGHT + 1.0,
+			"badge clears the gate panel number zone near a strip")
+	var backing: Sprite3D = badge.get_node_or_null("BadgeBacking") as Sprite3D
+	assert_true(backing != null
+			and absf(backing.modulate.a - GateView.ENEMY_BADGE_LIFTED_BACKING_ALPHA) < 0.001,
+			"lifted badge backing fades so the gate number wins the tie")
+	# A group 20 m from any strip keeps its un-lifted height.
+	var far_group: EnemyGroup = EnemyGroup.new(world.state.new_id(), 5000, strip.z + 20000, 100, 0)
+	_add_soldier(far_group.soldiers, world.state.new_id(), 5000, strip.z + 20000,
+			BattleRules.ENEMY_HP, 0)
+	world.state.groups.append(far_group)
+	world.state.tick += 1
+	view.refresh([])
+	var far_badge: Label3D = view.get_node_or_null("GroupBadge_%d" % far_group.id) as Label3D
+	assert_true(far_badge != null, "group 20 m from a strip has a badge")
+	if far_badge != null:
+		assert_true(absf(far_badge.position.y - GateView.ENEMY_BADGE_FAR_Y) < 0.0001,
+				"group far from strips keeps its un-lifted badge height")
+		var far_backing: Sprite3D = far_badge.get_node_or_null("BadgeBacking") as Sprite3D
+		assert_true(far_backing != null
+				and absf(far_backing.modulate.a - GateView.BADGE_BACKING_ALPHA) < 0.001,
+				"un-lifted badge keeps its full backing")
+	view.free()
+
+
+func test_multiply_panel_labels_shimmer_and_add_labels_stay_still() -> void:
+	var mul2: GatePanel = GatePanel.new(0, 1000, "mul", 2)
+	var mul3: GatePanel = GatePanel.new(0, 1000, "mul", 3)
+	assert_true(absf(GateView._mul_shimmer_period_ticks(mul3) * 2.0
+			- GateView._mul_shimmer_period_ticks(mul2)) < 0.0001,
+			"x3 panels pulse twice as fast as x2")
+	var world: BattleWorld = _make_world()
+	var view: GateView = _make_view(world)
+	view.refresh([])
+	var strip: GateStrip = world.state.strips[0]
+	var node: Node3D = view.get_node_or_null("Strip_%d" % strip.id) as Node3D
+	assert_true(node != null, "strip node exists")
+	if node == null:
+		view.free()
+		return
+	var add_label: Label3D = node.get_node_or_null("GateLabel0") as Label3D
+	var mul_label: Label3D = node.get_node_or_null("GateLabel1") as Label3D
+	assert_true(add_label != null and add_label.text == "+12", "panel 0 is the add label")
+	assert_true(mul_label != null and mul_label.text == "×2", "panel 1 is the multiply label")
+	if add_label == null or mul_label == null:
+		view.free()
+		return
+	var add_before: Color = add_label.modulate
+	var add_scale_before: Vector3 = add_label.scale
+	var mul_before: Color = mul_label.modulate
+	var mul_scale_before: Vector3 = mul_label.scale
+	world.state.tick += 18 # 0.3 s between the two refreshes
+	view.refresh([])
+	assert_eq(add_label.modulate, add_before, "add panel label modulate stays still")
+	assert_eq(add_label.scale, add_scale_before, "add panel label scale stays still")
+	assert_true(mul_label.modulate != mul_before, "multiply panel label shimmers gold")
+	assert_true(mul_label.scale != mul_scale_before, "multiply panel number pulses in scale")
+	# After a full x2 period (72 ticks = 1.2 s) the shimmer returns to its start.
+	world.state.tick += 54
+	view.refresh([])
+	assert_true(absf(mul_label.modulate.g - mul_before.g) < 0.0001
+			and absf(mul_label.modulate.b - mul_before.b) < 0.0001,
+			"x2 shimmer repeats after its 1.2 s period")
+	view.free()
