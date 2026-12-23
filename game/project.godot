@@ -6,6 +6,10 @@ config_version=5
 config/name="Stick Battle"
 run/main_scene="res://scenes/battle.tscn"
 config/features=PackedStringArray("4.7", "GL Compatibility")
+config/icon="res://branding/icon.png"
+boot_splash/bg_color=Color(0.353, 0.722, 1, 1)
+boot_splash/image="res://branding/splash.png"
+boot_splash/stretch_mode=1
 
 [autoload]
 

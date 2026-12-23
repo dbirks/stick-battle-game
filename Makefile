@@ -3,7 +3,7 @@ UV ?= uv
 PY = $(UV) run --project harness python -m
 SEEDS ?= 1-20
 
-.PHONY: setup import test-gd test-py test scenarios replay-check export-web test-web perf-web policies battle-policies check
+.PHONY: branding setup import test-gd test-py test scenarios replay-check export-web test-web perf-web policies battle-policies check
 setup:                ## pinned Godot 4.7.2 + web templates (ADR-0004), harness venv
 	./tools/install-godot.sh
 	$(UV) sync --project harness
@@ -26,6 +26,7 @@ replay-check:         ## record a scripted run and replay it
 export-web: import    ## single-threaded release export (dev/ and tests/ excluded)
 	mkdir -p artifacts/web
 	$(GODOT) --headless --path game --export-release Web ../artifacts/web/index.html
+	cp art/social.png artifacts/web/index.social.png
 test-web: export-web  ## mobile Chromium touch smoke (WebKit when host libs exist)
 	$(UV) run --project harness pytest -q -rs harness/web/test_web_smoke.py
 perf-web: export-web  ## heavy scenario FPS in mobile Chromium on the host GPU (ADR-0011); not part of check
@@ -36,4 +37,11 @@ policies:             ## random vs scripted vs decision (needs LLMC_API_KEY for 
 	$(PY) harness.runner --policy random --seeds $(SEEDS) --out artifacts/runs/random
 	$(PY) harness.runner --policy scripted --seeds $(SEEDS) --out artifacts/runs/scripted
 	$(PY) harness.runner --policy decision --seeds $(SEEDS) --out artifacts/runs/decision
+branding:             ## re-render the icon, boot splash and link preview from art/gen_art.py (needs rsvg-convert)
+	python3 art/gen_art.py
+	rsvg-convert -w 512 -h 512 art/icon.svg -o game/branding/icon.png
+	rsvg-convert -w 144 -h 144 art/icon.svg -o game/branding/icon_144.png
+	rsvg-convert -w 180 -h 180 art/icon.svg -o game/branding/icon_180.png
+	rsvg-convert art/splash.svg -o game/branding/splash.png
+	rsvg-convert art/social.svg -o art/social.png
 check: test scenarios replay-check test-web
