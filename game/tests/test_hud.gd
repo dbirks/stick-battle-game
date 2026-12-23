@@ -13,6 +13,16 @@ func _assert_embedded_text(font: FontFile, text: String, node_name: String) -> v
 				"%s contains missing U+%04X in %s" % [node_name, codepoint, text])
 
 
+func _gate_event(strip_id: int, op: String, with_team: bool = true) -> Dictionary:
+	var event: Dictionary = {
+		"type": "gate", "strip": strip_id, "panel": 0,
+		"op": op, "n": 2, "after": 10,
+	}
+	if with_team:
+		event["team"] = BattleRules.ALLY
+	return event
+
+
 func _assert_hud_embedded_glyphs(font: FontFile, hud: Hud) -> void:
 	var controls: Array[Control] = [
 		hud.wave_label,
@@ -26,6 +36,10 @@ func _assert_hud_embedded_glyphs(font: FontFile, hud: Hud) -> void:
 		hud.result_label,
 		hud.boss_label,
 		hud.callout_banner,
+		hud.combo_label,
+		hud.milestone_label,
+		hud.best_label,
+		hud.new_best_label,
 	]
 	for control: Control in controls:
 		_assert_embedded_text(font, String(control.get("text")), String(control.name))
@@ -466,3 +480,133 @@ func test_all_hud_glyphs_exist_in_embedded_font() -> void:
 	_assert_hud_embedded_glyphs(font, hud)
 	hud.free()
 	AudioServer.set_bus_mute(0, false)
+
+
+func test_combo_counts_each_strip_once_and_resets() -> void:
+	var hud: Hud = Hud.new()
+	var world: BattleWorld = BattleWorld.new()
+	world.reset(1, {"allies": 5})
+	hud.bind(world)
+	world.state.tick = 0
+	hud.refresh([_gate_event(10, "mul"), _gate_event(10, "add"), _gate_event(10, "mul", false)])
+	assert_eq(hud.combo, 1, "many events from one strip start only one combo")
+	assert_true(not hud.combo_label.visible, "the first good strip does not show a combo banner")
+	world.state.tick = 60
+	hud.refresh([_gate_event(11, "add", false)])
+	assert_eq(hud.combo, 2, "a good strip one second later raises the combo")
+	assert_eq(hud.combo_label.text, "COMBO ×2", "combo banner names the streak")
+	assert_eq(hud.combo_label.get_theme_color("font_color"), Color("#4ade80"), "combo two is green")
+	hud.refresh([_gate_event(11, "mul")])
+	assert_eq(hud.combo, 2, "repeated events for the same strip do not raise it again")
+	world.state.tick = 120
+	hud.refresh([_gate_event(12, "sub")])
+	assert_eq(hud.combo, 0, "a bad strip resets the combo")
+	assert_true(not hud.combo_label.visible, "a bad strip hides the old combo banner")
+	world.state.tick = 180
+	hud.refresh([_gate_event(13, "mul")])
+	assert_eq(hud.combo, 1, "a good strip after a bad one starts a new streak")
+	world.state.tick = 480
+	hud.refresh([_gate_event(14, "add")])
+	assert_eq(hud.combo, 1, "a five second gap starts a new streak")
+	var enemy_event: Dictionary = _gate_event(15, "add")
+	enemy_event["team"] = BattleRules.ENEMY
+	world.state.tick = 481
+	hud.refresh([enemy_event])
+	assert_eq(hud.combo, 1, "enemy gates do not affect the ally combo")
+	world.state.tick = 540
+	hud.refresh([_gate_event(16, "mul"), _gate_event(16, "div")])
+	assert_eq(hud.combo, 0, "a bad panel makes a mixed strip bad without another increment")
+	hud.free()
+
+
+func test_combo_banner_tiers_and_punch() -> void:
+	var hud: Hud = Hud.new()
+	var world: BattleWorld = BattleWorld.new()
+	world.reset(1, {"allies": 5})
+	hud.bind(world)
+	for i: int in 5:
+		world.state.tick = i * 60
+		hud.refresh([_gate_event(20 + i, "mul")])
+	assert_eq(hud.combo, 5, "five quick good strips reach the legendary tier")
+	assert_eq(hud.combo_label.text, "COMBO ×5 - LEGENDARY!", "legendary combo text is ASCII-safe")
+	assert_eq(hud.combo_label.get_theme_color("font_color"), Color("#fbbf24"), "legendary combo is gold")
+	assert_eq(hud.combo_label.autowrap_mode, TextServer.AUTOWRAP_WORD_SMART,
+			"the longest combo banner wraps instead of clipping on portrait screens")
+	hud._process(0.125)
+	assert_true(absf(hud.combo_label.scale.x - 1.35) < 0.01, "combo punches to 1.35 at half the punch")
+	hud._process(0.125)
+	assert_true(absf(hud.combo_label.scale.x - 1.0) < 0.01, "combo punch returns to normal")
+	hud.free()
+
+
+func test_milestones_are_recorded_once_and_restart_clears() -> void:
+	var hud: Hud = Hud.new()
+	var world: BattleWorld = BattleWorld.new()
+	world.reset(1, {"allies": 7})
+	hud.bind(world)
+	for i: int in 43:
+		world.state.allies.add(1000 + i, 5000, 0, BattleRules.ALLY_HP)
+	hud.refresh([])
+	var expected_first: Array[int] = [50]
+	assert_eq(hud.milestones_hit, expected_first, "fifty allies records the first milestone")
+	assert_eq(hud.milestone_label.text, "50 STRONG!", "fifty milestone has its celebration text")
+	for i: int in 50:
+		world.state.allies.add(2000 + i, 5000, 0, BattleRules.ALLY_HP)
+	hud.refresh([])
+	var expected_second: Array[int] = [50, 100]
+	assert_eq(hud.milestones_hit, expected_second, "one hundred allies records the second milestone")
+	hud.refresh([])
+	assert_eq(hud.milestones_hit, expected_second, "staying above a milestone does not record it twice")
+	world.reset(1, {"allies": 7})
+	hud.on_restart()
+	var expected_empty: Array[int] = []
+	assert_eq(hud.milestones_hit, expected_empty, "restart clears milestone history")
+	hud.free()
+
+
+func test_best_score_saves_only_a_beaten_run() -> void:
+	var path: String = OS.get_temp_dir().path_join("stick-battle-hud-best-%d.cfg" % OS.get_process_id())
+	if FileAccess.file_exists(path):
+		DirAccess.remove_absolute(path)
+	var hud: Hud = Hud.new()
+	var world: BattleWorld = BattleWorld.new()
+	world.reset(1, {"allies": 1})
+	hud.best_path = path
+	hud.bind(world)
+	world.state.wave = 2
+	world.state.kills = 12
+	hud.show_screen("result")
+	assert_true(hud.new_best_label.visible, "the first result is a new best")
+	assert_eq(hud.best_label.text, "Best: Wave 3 - 12 kills", "best label shows wave and kills")
+	var saved: ConfigFile = ConfigFile.new()
+	assert_eq(saved.load(path), OK, "the best ConfigFile was saved")
+	assert_eq(int(saved.get_value("best", "wave", 0)), 3, "saved wave is one-based")
+	assert_eq(int(saved.get_value("best", "kills", 0)), 12, "saved kills match the run")
+	world.state.wave = 1
+	world.state.kills = 999
+	hud.show_screen("result")
+	assert_true(not hud.new_best_label.visible, "a lower wave is not a new best")
+	assert_eq(hud.best_label.text, "Best: Wave 3 - 12 kills", "a lower run does not overwrite the best")
+	assert_eq(int(saved.get_value("best", "wave", 0)), 3, "the saved wave remains unchanged")
+	hud.free()
+	if FileAccess.file_exists(path):
+		DirAccess.remove_absolute(path)
+
+
+func test_confetti_pool_is_bounded_and_expires() -> void:
+	var hud: Hud = Hud.new()
+	var world: BattleWorld = BattleWorld.new()
+	world.reset(1, {"allies": 5})
+	hud.bind(world)
+	assert_eq(hud.confetti.get_child_count(), 60, "confetti owns exactly sixty pieces")
+	assert_eq(hud.confetti_pieces.size(), 60, "the confetti pool has sixty entries")
+	hud.refresh([{"type": "wave_cleared", "wave": 0}])
+	var visible_count: int = 0
+	for piece: ColorRect in hud.confetti_pieces:
+		if piece.visible:
+			visible_count += 1
+	assert_eq(visible_count, 30, "wave clear launches thirty confetti pieces")
+	hud._process(1.61)
+	for piece: ColorRect in hud.confetti_pieces:
+		assert_true(not piece.visible, "confetti pieces are hidden after their lifetime")
+	hud.free()

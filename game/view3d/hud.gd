@@ -31,6 +31,18 @@ const BOSS_HIT_SECONDS: float = 0.24
 const CALLOUT_SECONDS: float = 1.1
 const SCREEN_FLASH_SECONDS: float = 0.3
 const SCREEN_FLASH_ALPHA: float = 0.12
+const COMBO_WINDOW_TICKS: int = 240
+const COMBO_SECONDS: float = 1.2
+const COMBO_PUNCH_SECONDS: float = 0.25
+const COMBO_FONT_SIZE: int = 44
+const COMBO_OUTLINE_SIZE: int = 8
+const MILESTONE_SECONDS: float = 1.6
+const MILESTONE_FONT_SIZE: int = 52
+const MILESTONE_VALUES: Array[int] = [50, 100, 250, 500, 1000]
+const CONFETTI_POOL_SIZE: int = 60
+const CONFETTI_LIFETIME: float = 1.6
+const CONFETTI_GRAVITY: float = 900.0
+const CONFETTI_PIECE_SIZE: Vector2 = Vector2(8, 14)
 
 var _world: BattleWorld
 var top_bar: VBoxContainer
@@ -55,6 +67,17 @@ var result_screen: Control
 var result_label: Label
 var retry_button: Button
 var muted: bool = false
+var combo_label: Label
+var milestone_label: Label
+var confetti: Control
+var confetti_pieces: Array[ColorRect] = []
+var best_label: Label
+var new_best_label: Label
+var combo: int = 0
+var milestones_hit: Array[int] = []
+var best_path: String = "user://best.cfg"
+var best_wave: int = 0
+var best_kills: int = 0
 
 var army_style: StyleBoxFlat
 var weapon_fill_style: StyleBoxFlat
@@ -71,6 +94,23 @@ var _screen_flash_color: Color = Color.WHITE
 var _idle_time: float = 0.0
 var _title_base_y: float = 0.0
 var _title_bob_ready: bool = false
+var _combo_remaining: float = 0.0
+var _combo_elapsed: float = 0.0
+var _last_good_strip_tick: int = -1
+var _combo_strips: Dictionary = {}
+var _milestone_remaining: float = 0.0
+var _confetti_x: PackedFloat32Array = PackedFloat32Array()
+var _confetti_y: PackedFloat32Array = PackedFloat32Array()
+var _confetti_vx: PackedFloat32Array = PackedFloat32Array()
+var _confetti_vy: PackedFloat32Array = PackedFloat32Array()
+var _confetti_rotation: PackedFloat32Array = PackedFloat32Array()
+var _confetti_spin: PackedFloat32Array = PackedFloat32Array()
+var _confetti_life: PackedFloat32Array = PackedFloat32Array()
+var _confetti_active: int = 0
+var _confetti_seed: int = 0
+var _confetti_bursts: int = 0
+var _result_signature: String = ""
+var _best_valid: bool = false
 
 ## Three reusable labels keep toast churn off the per-frame path. GateToast is
 ## always the newest toast; GateToast2 and GateToast3 are older entries.
@@ -118,8 +158,11 @@ func refresh(events: Array[Dictionary]) -> void:
 	if weapon_bar.visible:
 		weapon_bar.value = clampf(float(s.weapon_ticks) / float(BattleRules.WEAPON_TICKS), 0.0, 1.0)
 	_update_boss_bar(s)
+	_check_milestones(s.allies.size())
 	_apply_callout_events(events)
+	_apply_combo_events(events)
 	_apply_gate_events(events)
+	_apply_confetti_events(events)
 	_apply_screen_flash_events(events)
 	if result_screen.visible:
 		_update_result()
@@ -128,6 +171,7 @@ func refresh(events: Array[Dictionary]) -> void:
 func _process(delta: float) -> void:
 	_idle_time += delta
 	_animate_effects(delta)
+	_animate_celebrations(delta)
 	if _toast_count > 0:
 		for i: int in _toast_count:
 			_toast_remaining[i] = maxf(0.0, _toast_remaining[i] - delta)
@@ -152,8 +196,17 @@ func show_screen(screen: String) -> void:
 		_clear_toasts()
 		_clear_callout()
 		_clear_screen_flash()
+		_clear_combo_banner()
+		_clear_milestone_banner()
+	if screen == "start":
+		_clear_confetti()
 	if screen == "result":
+		_update_best_score()
 		_update_result()
+	if combo_label != null:
+		combo_label.visible = screen == "playing" and _combo_remaining > 0.0
+	if milestone_label != null:
+		milestone_label.visible = screen == "playing" and _milestone_remaining > 0.0
 
 
 func _build() -> void:
@@ -363,9 +416,63 @@ func _build() -> void:
 	result_label.add_theme_constant_override("outline_size", 5)
 	retry_button = _make_button("RetryButton", "Retry", Vector2(180, 64), 30)
 	result_panel.add_child(result_label)
+	new_best_label = _make_top_label("NewBestLabel", "NEW BEST!")
+	new_best_label.add_theme_font_size_override("font_size", 30)
+	new_best_label.add_theme_color_override("font_color", Color("#ffd166"))
+	new_best_label.add_theme_constant_override("outline_size", 5)
+	new_best_label.visible = false
+	best_label = _make_top_label("BestLabel", "Best: Wave 0 - 0 kills")
+	best_label.add_theme_font_size_override("font_size", 26)
+	best_label.add_theme_color_override("font_color", Color("#fff4d6"))
+	best_label.add_theme_constant_override("outline_size", 4)
 	result_panel.add_child(retry_button)
 	result_screen.add_child(result_panel)
+	# The best-score lines sit in their own box below the panel, so ResultLabel + RetryButton keep the
+	# layout (and Retry its touch position) they had before the best score existed.
+	var best_box := VBoxContainer.new()
+	best_box.name = "BestBox"
+	best_box.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	best_box.set_anchors_preset(Control.PRESET_CENTER_TOP)
+	best_box.anchor_top = 0.5
+	best_box.anchor_bottom = 0.5
+	best_box.offset_top = 140.0
+	best_box.grow_horizontal = Control.GROW_DIRECTION_BOTH
+	best_box.alignment = BoxContainer.ALIGNMENT_BEGIN
+	best_box.add_theme_constant_override("separation", 10)
+	best_box.add_child(new_best_label)
+	best_box.add_child(best_label)
+	result_screen.add_child(best_box)
 	add_child(result_screen)
+
+	confetti = Control.new()
+	confetti.name = "Confetti"
+	confetti.set_anchors_preset(Control.PRESET_FULL_RECT)
+	confetti.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	add_child(confetti)
+	_confetti_x.resize(CONFETTI_POOL_SIZE)
+	_confetti_y.resize(CONFETTI_POOL_SIZE)
+	_confetti_vx.resize(CONFETTI_POOL_SIZE)
+	_confetti_vy.resize(CONFETTI_POOL_SIZE)
+	_confetti_rotation.resize(CONFETTI_POOL_SIZE)
+	_confetti_spin.resize(CONFETTI_POOL_SIZE)
+	_confetti_life.resize(CONFETTI_POOL_SIZE)
+	for i: int in CONFETTI_POOL_SIZE:
+		var piece: ColorRect = ColorRect.new()
+		piece.name = "ConfettiPiece%d" % i
+		piece.size = CONFETTI_PIECE_SIZE
+		piece.pivot_offset = CONFETTI_PIECE_SIZE * 0.5
+		piece.color = _confetti_color(i)
+		piece.mouse_filter = Control.MOUSE_FILTER_IGNORE
+		piece.visible = false
+		confetti.add_child(piece)
+		confetti_pieces.append(piece)
+
+	combo_label = _make_celebration_label("ComboLabel", "COMBO ×2",
+			COMBO_FONT_SIZE, COMBO_OUTLINE_SIZE, Color("#4ade80"))
+	add_child(combo_label)
+	milestone_label = _make_celebration_label("MilestoneLabel", "50 STRONG!",
+			MILESTONE_FONT_SIZE, COMBO_OUTLINE_SIZE, Color("#ffd166"))
+	add_child(milestone_label)
 
 	show_screen("playing")
 
@@ -546,11 +653,92 @@ func _update_mute_visuals(button: Button) -> void:
 	button.modulate = Color(0.62, 0.65, 0.72, 1.0) if muted else Color.WHITE
 
 
+func _update_best_score() -> void:
+	if _world == null or best_label == null or new_best_label == null:
+		return
+	var wave: int = maxi(0, _world.state.wave + 1)
+	var kills: int = maxi(0, _world.state.kills)
+	var signature: String = "%d:%d" % [wave, kills]
+	if signature == _result_signature:
+		return
+	_result_signature = signature
+	_load_best()
+	var beaten: bool = not _best_valid or wave > best_wave \
+			or (wave == best_wave and kills > best_kills)
+	if beaten:
+		best_wave = wave
+		best_kills = kills
+		_best_valid = true
+		_save_best()
+		new_best_label.visible = true
+		_burst_confetti(40)
+	else:
+		new_best_label.visible = false
+	best_label.text = "Best: Wave %d - %d kills" % [best_wave, best_kills]
+
+
+func _load_best() -> void:
+	best_wave = 0
+	best_kills = 0
+	_best_valid = false
+	var config: ConfigFile = ConfigFile.new()
+	var load_error: int = config.load(best_path)
+	if load_error != OK:
+		return
+	var loaded_wave: int = _best_config_int(config, "wave")
+	var loaded_kills: int = _best_config_int(config, "kills")
+	if loaded_wave < 0 or loaded_kills < 0:
+		return
+	best_wave = loaded_wave
+	best_kills = loaded_kills
+	_best_valid = true
+
+
+func _best_config_int(config: ConfigFile, key: String) -> int:
+	var value: Variant = config.get_value("best", key, 0)
+	match typeof(value):
+		TYPE_INT, TYPE_FLOAT:
+			return int(value)
+		TYPE_STRING:
+			if value.is_valid_int():
+				return int(value)
+	return -1
+
+
+func _save_best() -> void:
+	var config: ConfigFile = ConfigFile.new()
+	config.set_value("best", "wave", best_wave)
+	config.set_value("best", "kills", best_kills)
+	config.save(best_path)
+
+
 func _update_result() -> void:
 	if _world == null:
 		return
 	var s: BattleState = _world.state
 	result_label.text = "Defeated on wave %d\nKills: %d" % [s.wave + 1, s.kills]
+
+
+func _make_celebration_label(label_name: String, text: String, font_size: int,
+		outline_size: int, color: Color) -> Label:
+	var label: Label = Label.new()
+	label.name = label_name
+	label.text = text
+	label.set_anchors_preset(Control.PRESET_TOP_WIDE)
+	label.offset_left = 12.0
+	label.offset_right = -12.0
+	label.offset_top = 0.0
+	label.offset_bottom = 64.0
+	label.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	label.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
+	label.add_theme_font_size_override("font_size", font_size)
+	label.add_theme_color_override("font_color", color)
+	label.add_theme_color_override("font_outline_color", Color("#101522"))
+	label.add_theme_constant_override("outline_size", outline_size)
+	label.visible = false
+	return label
 
 
 func _make_top_label(label_name: String, text: String) -> Label:
@@ -715,6 +903,264 @@ func _animate_effects(delta: float) -> void:
 			_clear_screen_flash()
 
 
+func _animate_celebrations(delta: float) -> void:
+	if _combo_remaining > 0.0 and combo_label != null:
+		_combo_remaining = maxf(0.0, _combo_remaining - delta)
+		_combo_elapsed += delta
+		var punch_progress: float = clampf(_combo_elapsed / COMBO_PUNCH_SECONDS, 0.0, 1.0)
+		var punch_scale: float = 1.0
+		if punch_progress < 0.5:
+			punch_scale = lerpf(1.0, 1.35, punch_progress * 2.0)
+		else:
+			punch_scale = lerpf(1.35, 1.0, (punch_progress - 0.5) * 2.0)
+		combo_label.pivot_offset = combo_label.size * 0.5
+		combo_label.scale = Vector2.ONE * punch_scale
+		var wiggle: float = sin(_combo_elapsed * 42.0) * deg_to_rad(4.0)
+		combo_label.rotation = wiggle * (1.0 - punch_progress)
+		var combo_tint: Color = combo_label.modulate
+		combo_tint.a = clampf(_combo_remaining / 0.25, 0.0, 1.0)
+		combo_label.modulate = combo_tint
+		if _combo_remaining <= 0.0:
+			_clear_combo_banner()
+	if _milestone_remaining > 0.0 and milestone_label != null:
+		_milestone_remaining = maxf(0.0, _milestone_remaining - delta)
+		var milestone_tint: Color = milestone_label.modulate
+		milestone_tint.a = clampf(_milestone_remaining / 0.25, 0.0, 1.0)
+		milestone_label.modulate = milestone_tint
+		if _milestone_remaining <= 0.0:
+			_clear_milestone_banner()
+	_animate_confetti(delta)
+
+
+func _show_combo(value: int) -> void:
+	if combo_label == null:
+		return
+	combo_label.text = _combo_text(value)
+	combo_label.add_theme_color_override("font_color", _combo_color(value))
+	combo_label.visible = true
+	combo_label.pivot_offset = combo_label.size * 0.5
+	combo_label.scale = Vector2.ONE
+	combo_label.rotation = 0.0
+	combo_label.modulate = Color.WHITE
+	_combo_remaining = COMBO_SECONDS
+	_combo_elapsed = 0.0
+
+
+func _clear_combo_banner() -> void:
+	_combo_remaining = 0.0
+	_combo_elapsed = 0.0
+	if combo_label == null:
+		return
+	combo_label.visible = false
+	combo_label.scale = Vector2.ONE
+	combo_label.rotation = 0.0
+	combo_label.modulate = Color.WHITE
+
+
+static func _combo_text(value: int) -> String:
+	if value == 2:
+		return "COMBO ×2"
+	if value == 3:
+		return "COMBO ×3"
+	if value == 4:
+		return "COMBO ×4 - UNSTOPPABLE!"
+	return "COMBO ×%d - LEGENDARY!" % value
+
+
+static func _combo_color(value: int) -> Color:
+	if value == 2:
+		return Color("#4ade80")
+	if value == 3:
+		return Color("#60a5fa")
+	if value == 4:
+		return Color("#c084fc")
+	return Color("#fbbf24")
+
+
+func _apply_combo_events(events: Array[Dictionary]) -> void:
+	if _world == null:
+		return
+	for event: Dictionary in events:
+		if String(event.get("type", "")) != "gate":
+			continue
+		if event.has("team") and int(event["team"]) != BattleRules.ALLY:
+			continue
+		var op: String = String(event.get("op", ""))
+		var good: bool = op == "add" or op == "mul"
+		var bad: bool = op == "sub" or op == "div"
+		if not good and not bad:
+			continue
+		var strip_id: int = int(event.get("strip", -1))
+		# Per-soldier and per-panel events are one strip for combo purposes.
+		# A bad panel can correct a provisional good classification, but a strip
+		# never raises the combo more than once.
+		if _combo_strips.has(strip_id):
+			if bad and bool(_combo_strips[strip_id]):
+				_combo_strips[strip_id] = false
+				combo = 0
+				_last_good_strip_tick = -1
+				_clear_combo_banner()
+			continue
+		_combo_strips[strip_id] = good
+		if bad:
+			combo = 0
+			_last_good_strip_tick = -1
+			_clear_combo_banner()
+			continue
+		var current_tick: int = _world.state.tick
+		if combo > 0 and _last_good_strip_tick >= 0 \
+				and current_tick >= _last_good_strip_tick \
+				and current_tick - _last_good_strip_tick <= COMBO_WINDOW_TICKS:
+			combo += 1
+		else:
+			combo = 1
+		_last_good_strip_tick = current_tick
+		if combo >= 2:
+			_show_combo(combo)
+		else:
+			_clear_combo_banner()
+
+
+func _check_milestones(count: int) -> void:
+	var reached: int = 0
+	for threshold: int in MILESTONE_VALUES:
+		if count >= threshold and not milestones_hit.has(threshold):
+			milestones_hit.append(threshold)
+			reached = threshold
+	if reached > 0:
+		_show_milestone(reached)
+
+
+func _show_milestone(threshold: int) -> void:
+	if milestone_label == null:
+		return
+	milestone_label.text = _milestone_text(threshold)
+	milestone_label.add_theme_color_override("font_color", Color("#ffd166"))
+	milestone_label.visible = true
+	milestone_label.pivot_offset = milestone_label.size * 0.5
+	milestone_label.scale = Vector2.ONE
+	milestone_label.rotation = 0.0
+	milestone_label.modulate = Color.WHITE
+	_milestone_remaining = MILESTONE_SECONDS
+	_burst_confetti(CONFETTI_POOL_SIZE)
+
+
+func _clear_milestone_banner() -> void:
+	_milestone_remaining = 0.0
+	if milestone_label == null:
+		return
+	milestone_label.visible = false
+	milestone_label.scale = Vector2.ONE
+	milestone_label.rotation = 0.0
+	milestone_label.modulate = Color.WHITE
+
+
+static func _milestone_text(threshold: int) -> String:
+	match threshold:
+		50:
+			return "50 STRONG!"
+		100:
+			return "100 STRONG!"
+		250:
+			return "250 - A REAL ARMY!"
+		500:
+			return "500 - UNSTOPPABLE HORDE!"
+		1000:
+			return "1000 - MAXIMUM ARMY!"
+	return "%d STRONG!" % threshold
+
+
+func _apply_confetti_events(events: Array[Dictionary]) -> void:
+	for event: Dictionary in events:
+		if String(event.get("type", "")) == "wave_cleared":
+			_burst_confetti(30)
+
+
+static func _confetti_color(index: int) -> Color:
+	match index % 5:
+		0:
+			return Color("#ff3b3b")
+		1:
+			return Color("#ffd166")
+		2:
+			return Color("#4ade80")
+		3:
+			return Color("#60a5fa")
+	return Color("#c084fc")
+
+
+func _burst_confetti(requested_count: int) -> void:
+	if confetti == null:
+		return
+	_clear_confetti()
+	var count: int = clampi(requested_count, 0, CONFETTI_POOL_SIZE)
+	if count == 0:
+		return
+	_confetti_seed = (0x9E3779B9 + _confetti_bursts * 1013904223) & 0xFFFFFFFF
+	_confetti_bursts += 1
+	var viewport_size: Vector2 = _confetti_viewport_size()
+	var center_x: float = viewport_size.x * 0.5
+	for i: int in count:
+		var piece: ColorRect = confetti_pieces[i]
+		_confetti_x[i] = center_x + float(_confetti_random() % 121) - 60.0
+		_confetti_y[i] = -CONFETTI_PIECE_SIZE.y
+		_confetti_vx[i] = float(_confetti_random() % 701 - 350)
+		_confetti_vy[i] = float(-520 + _confetti_random() % 281)
+		_confetti_rotation[i] = float(_confetti_random() % 360) * PI / 180.0
+		_confetti_spin[i] = float(_confetti_random() % 1081 - 540) * PI / 180.0
+		_confetti_life[i] = CONFETTI_LIFETIME
+		piece.position = Vector2(_confetti_x[i], _confetti_y[i])
+		piece.rotation = _confetti_rotation[i]
+		piece.modulate = Color.WHITE
+		piece.color = _confetti_color(i)
+		piece.visible = true
+	_confetti_active = count
+
+
+func _confetti_random() -> int:
+	_confetti_seed = (_confetti_seed * 1664525 + 1013904223) & 0xFFFFFFFF
+	return _confetti_seed
+
+
+func _confetti_viewport_size() -> Vector2:
+	var viewport: Viewport = get_viewport()
+	if viewport != null:
+		var visible_size: Vector2 = viewport.get_visible_rect().size
+		if visible_size.x > 0.0 and visible_size.y > 0.0:
+			return visible_size
+	return Vector2(540, 960)
+
+
+func _animate_confetti(delta: float) -> void:
+	if _confetti_active <= 0:
+		return
+	var any_active: bool = false
+	for i: int in _confetti_active:
+		var piece: ColorRect = confetti_pieces[i]
+		_confetti_life[i] = maxf(0.0, _confetti_life[i] - delta)
+		if _confetti_life[i] <= 0.0:
+			piece.visible = false
+			continue
+		any_active = true
+		_confetti_vy[i] += CONFETTI_GRAVITY * delta
+		_confetti_x[i] += _confetti_vx[i] * delta
+		_confetti_y[i] += _confetti_vy[i] * delta
+		_confetti_rotation[i] += _confetti_spin[i] * delta
+		piece.position = Vector2(_confetti_x[i], _confetti_y[i])
+		piece.rotation = _confetti_rotation[i]
+		var tint: Color = piece.modulate
+		tint.a = clampf(_confetti_life[i] / CONFETTI_LIFETIME, 0.0, 1.0)
+		piece.modulate = tint
+	if not any_active:
+		_confetti_active = 0
+
+
+func _clear_confetti() -> void:
+	_confetti_active = 0
+	for piece: ColorRect in confetti_pieces:
+		piece.visible = false
+
+
 func _reset_effects() -> void:
 	_army_pop_remaining = 0.0
 	_army_pop_peak = 1.0
@@ -728,6 +1174,22 @@ func _reset_effects() -> void:
 		boss_fill_style.bg_color = BOSS_FILL_COLOR
 	_clear_callout()
 	_clear_screen_flash()
+	combo = 0
+	_last_good_strip_tick = -1
+	_combo_strips.clear()
+	_clear_combo_banner()
+	milestones_hit.clear()
+	_clear_milestone_banner()
+	_clear_confetti()
+	_confetti_bursts = 0
+	_result_signature = ""
+	_best_valid = false
+	best_wave = 0
+	best_kills = 0
+	if new_best_label != null:
+		new_best_label.visible = false
+	if best_label != null:
+		best_label.text = "Best: Wave 0 - 0 kills"
 
 
 func _clear_callout() -> void:
@@ -838,7 +1300,7 @@ func _update_boss_bar(s: BattleState) -> void:
 			if hp <= 0:
 				continue
 			total_hp += hp
-			total_max_hp += BattleRules.KIND_HP[BattleRules.BOSS]
+			total_max_hp += BattleRules.kind_hp(BattleRules.BOSS, group.wave)
 	if _last_boss_hp >= 0 and total_hp < _last_boss_hp:
 		_boss_hit_remaining = BOSS_HIT_SECONDS
 	_apply_boss_flash()
@@ -1040,8 +1502,19 @@ func _layout_safe_area() -> void:
 	top_bar.offset_right = float(right - int(viewport_size.x))
 	top_bar.offset_top = float(top)
 	top_bar.offset_bottom = float(top) + TOP_BAR_HEIGHT
+	var message_top: float = float(top) + TOP_BAR_HEIGHT + 4.0
+	if combo_label != null:
+		combo_label.offset_left = float(left)
+		combo_label.offset_right = float(right - int(viewport_size.x))
+		combo_label.offset_top = message_top
+		combo_label.offset_bottom = message_top + 120.0
 	if callout_banner != null:
 		callout_banner.offset_left = float(left)
 		callout_banner.offset_right = float(right - int(viewport_size.x))
-		callout_banner.offset_top = float(top) + TOP_BAR_HEIGHT + 4.0
+		callout_banner.offset_top = message_top + 124.0
 		callout_banner.offset_bottom = callout_banner.offset_top + 64.0
+	if milestone_label != null:
+		milestone_label.offset_left = float(left)
+		milestone_label.offset_right = float(right - int(viewport_size.x))
+		milestone_label.offset_top = message_top + 192.0
+		milestone_label.offset_bottom = milestone_label.offset_top + 140.0
