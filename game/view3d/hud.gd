@@ -1019,16 +1019,16 @@ func _animate_effects(delta: float) -> void:
 
 func _animate_blitz(delta: float) -> void:
 	if streak_pips != null:
+		var pip_scale: float = 1.0
 		if _streak_pulse_remaining > 0.0:
 			_streak_pulse_remaining = maxf(0.0, _streak_pulse_remaining - delta)
 			_streak_pulse_elapsed += delta
 			var pulse_progress: float = clampf(_streak_pulse_elapsed / STREAK_PULSE_SECONDS, 0.0, 1.0)
 			streak_pips.pivot_offset = streak_pips.size * 0.5
-			streak_pips.scale = Vector2.ONE * (1.0 + sin(pulse_progress * PI) * 0.25)
-			if _streak_pulse_remaining <= 0.0:
-				streak_pips.scale = Vector2.ONE
-		else:
-			streak_pips.scale = Vector2.ONE
+			pip_scale = 1.0 + sin(pulse_progress * PI) * 0.25
+		if _world != null and _world.state.frenzy_ticks > 0:
+			pip_scale = 1.0 + sin(_idle_time * 8.0) * 0.08
+		streak_pips.scale = Vector2.ONE * pip_scale
 	if frenzy_banner != null and _frenzy_banner_remaining > 0.0:
 		_frenzy_banner_remaining = maxf(0.0, _frenzy_banner_remaining - delta)
 		_frenzy_banner_elapsed += delta
@@ -1091,9 +1091,6 @@ func _animate_celebrations(delta: float) -> void:
 
 
 func _show_frenzy() -> void:
-	_clear_callout()
-	_clear_speed_banner()
-	_clear_incoming_banner()
 	if frenzy_banner == null:
 		return
 	frenzy_banner.text = "FRENZY!"
@@ -1118,9 +1115,6 @@ func _clear_frenzy_banner() -> void:
 
 
 func _show_speed(speed: int) -> void:
-	_clear_callout()
-	_clear_frenzy_banner()
-	_clear_incoming_banner()
 	if speed_banner == null:
 		return
 	var percent: int = speed * 100 / BattleRules.MARCH_START
@@ -1140,16 +1134,10 @@ func _clear_speed_banner() -> void:
 
 
 func _show_baited(removed: int) -> void:
-	_clear_speed_banner()
-	_clear_incoming_banner()
-	_clear_frenzy_banner()
 	_show_callout("BAITED! -%d" % removed, Color("#ffd166"))
 
 
 func _show_incoming() -> void:
-	_clear_callout()
-	_clear_speed_banner()
-	_clear_frenzy_banner()
 	if incoming_banner == null:
 		return
 	incoming_banner.text = "INCOMING!"
@@ -1270,12 +1258,34 @@ func _apply_combo_events(events: Array[Dictionary]) -> void:
 			_clear_combo_banner()
 
 
-static func _pips_text(streak: int) -> String:
-	var filled: int = clampi(streak, 0, BattleRules.FRENZY_STREAK - 1)
+static func _pip_filled(streak: int, frenzy_ticks: int = 0) -> int:
+	if frenzy_ticks > 0:
+		return BattleRules.FRENZY_STREAK
+	return clampi(streak, 0, BattleRules.FRENZY_STREAK - 1)
+
+
+static func _pips_text(streak: int, frenzy_ticks: int = 0) -> String:
+	var filled: int = _pip_filled(streak, frenzy_ticks)
 	var text: String = ""
 	for i: int in BattleRules.FRENZY_STREAK:
 		text += "●" if i < filled else "○"
 	return text
+
+
+func _set_pip_row(streak: int, frenzy_ticks: int) -> void:
+	if streak_pips == null:
+		return
+	var filled: int = _pip_filled(streak, frenzy_ticks)
+	streak_pips.text = _pips_text(streak, frenzy_ticks)
+	var pip_row: HBoxContainer = streak_pips.get_node_or_null("PipRow") as HBoxContainer
+	if pip_row == null:
+		return
+	for i: int in mini(BattleRules.FRENZY_STREAK, pip_row.get_child_count()):
+		var pip: TextureRect = pip_row.get_child(i) as TextureRect
+		if pip != null:
+			var lit: bool = i < filled
+			pip.texture = _pip_texture(lit)
+			pip.modulate = Color("#ffd166") if lit else Color("#59617a")
 
 
 func _update_blitz_state(s: BattleState) -> void:
@@ -1284,15 +1294,7 @@ func _update_blitz_state(s: BattleState) -> void:
 		blitz_cluster.visible = show_blitz
 	if streak_pips != null:
 		streak_pips.visible = show_blitz
-		streak_pips.text = _pips_text(s.streak)
-		var pip_row: HBoxContainer = streak_pips.get_node_or_null("PipRow") as HBoxContainer
-		if pip_row != null:
-			var filled: int = clampi(s.streak, 0, BattleRules.FRENZY_STREAK - 1)
-			for i: int in mini(BattleRules.FRENZY_STREAK, pip_row.get_child_count()):
-				var pip: TextureRect = pip_row.get_child(i) as TextureRect
-				if pip != null:
-					pip.texture = _pip_texture(i < filled)
-					pip.modulate = Color("#ffd166") if i < filled else Color("#59617a")
+		_set_pip_row(s.streak, s.frenzy_ticks)
 	if frenzy_bar != null:
 		frenzy_bar.visible = show_blitz and s.frenzy_ticks > 0
 		if frenzy_bar.visible:
@@ -1306,11 +1308,12 @@ func _apply_blitz_events(events: Array[Dictionary]) -> void:
 	for event: Dictionary in events:
 		var event_type: String = String(event.get("type", ""))
 		if event_type == "streak" and streak_pips != null and s.blitz:
-			streak_pips.text = _pips_text(int(event.get("streak", s.streak)))
+			_set_pip_row(int(event.get("streak", s.streak)), s.frenzy_ticks)
 		elif event_type == "frenzy":
 			combo = 0
 			_clear_combo_banner()
 			_show_frenzy()
+			_set_pip_row(0, BattleRules.FRENZY_TICKS)
 			# The event is a useful fallback for a view refreshed before the
 			# simulation state is copied; subsequent refreshes use state.
 			if frenzy_bar != null and s.frenzy_ticks <= 0:
@@ -1319,6 +1322,7 @@ func _apply_blitz_events(events: Array[Dictionary]) -> void:
 						float(BattleRules.FRENZY_TICKS), 0.0, 1.0)
 		elif event_type == "frenzy_end":
 			_clear_frenzy_banner()
+			_set_pip_row(s.streak, 0)
 			if frenzy_bar != null:
 				frenzy_bar.visible = false
 		elif event_type == "wave_start":
@@ -1559,9 +1563,6 @@ static func _weapon_color(weapon_index: int) -> Color:
 
 
 func _show_callout(text: String, color: Color) -> void:
-	_clear_frenzy_banner()
-	_clear_speed_banner()
-	_clear_incoming_banner()
 	if callout_banner == null:
 		return
 	callout_banner.text = text
@@ -1843,16 +1844,24 @@ func _layout_safe_area() -> void:
 		callout_banner.offset_right = float(right - int(viewport_size.x))
 		callout_banner.offset_top = message_top + 124.0
 		callout_banner.offset_bottom = callout_banner.offset_top + 64.0
-	# FRENZY and the small event banners share the callout lane. Only one is
-	# visible at a time, and the lane stays above the thumb/bottom third.
+	# WAVE/callout, SPEED UP, FRENZY and INCOMING each own a row. In
+	# particular SPEED UP sits directly under WAVE N, and INCOMING never needs
+	# to hide FRENZY. The result screen and RetryButton are not involved here.
 	for banner: Label in [frenzy_banner, speed_banner, incoming_banner]:
 		if banner != null:
 			banner.offset_left = float(left)
 			banner.offset_right = float(right - int(viewport_size.x))
-			banner.offset_top = message_top + 124.0
-			banner.offset_bottom = banner.offset_top + 64.0
+	if speed_banner != null:
+		speed_banner.offset_top = message_top + 192.0
+		speed_banner.offset_bottom = speed_banner.offset_top + 32.0
+	if frenzy_banner != null:
+		frenzy_banner.offset_top = message_top + 228.0
+		frenzy_banner.offset_bottom = frenzy_banner.offset_top + 72.0
+	if incoming_banner != null:
+		incoming_banner.offset_top = message_top + 304.0
+		incoming_banner.offset_bottom = incoming_banner.offset_top + 32.0
 	if milestone_label != null:
 		milestone_label.offset_left = float(left)
 		milestone_label.offset_right = float(right - int(viewport_size.x))
-		milestone_label.offset_top = message_top + 192.0
-		milestone_label.offset_bottom = milestone_label.offset_top + 140.0
+		milestone_label.offset_top = message_top + 344.0
+		milestone_label.offset_bottom = milestone_label.offset_top + 100.0

@@ -6,7 +6,6 @@ extends RefCounted
 const NEAR_Z: float = 24.0
 const FAR_Z: float = -180.0
 const SPAN: float = NEAR_Z - FAR_Z
-const SCROLL_PER_TICK: float = 0.09
 const CLOUD_SPEED: float = 0.004
 const CLOUD_SPAN: float = 90.0
 const TRANSFORM_FLOATS: int = 12
@@ -140,14 +139,15 @@ func setup(parent: Node3D) -> void:
 	_make_layer(parent, "Fences", ArenaGeometry.fence_mesh(), prop_material, fence_positions, fence_bases, false)
 	_make_layer(parent, "Houses", ArenaGeometry.house_mesh(), prop_material, house_positions, house_bases, false)
 	_make_layer(parent, "Clouds", ArenaGeometry.cloud_mesh(), ArenaGeometry.cloud_material(), cloud_positions, cloud_bases, true)
-	refresh(0)
+	refresh(0, 0.0)
 
 
-func refresh(tick: int) -> void:
-	if tick == _last_tick:
+func refresh(tick: int, scroll: float) -> void:
+	var wrapped_scroll: float = fposmod(scroll, SPAN)
+	if tick == _last_tick and is_equal_approx(wrapped_scroll, _scroll):
 		return
 	_last_tick = tick
-	_scroll = fposmod(float(tick) * SCROLL_PER_TICK, SPAN)
+	_scroll = wrapped_scroll
 	_cloud_scroll = fposmod(float(tick) * CLOUD_SPEED, CLOUD_SPAN)
 	for layer: Layer in _layers:
 		for i: int in layer.base_z.size():

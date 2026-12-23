@@ -627,6 +627,7 @@ func test_blitz_streak_pips_fill_and_hide_outside_blitz() -> void:
 	var world: BattleWorld = BattleWorld.new()
 	world.state.blitz = true
 	hud.bind(world)
+	var pip_row: HBoxContainer = hud.streak_pips.get_node("PipRow") as HBoxContainer
 	var expected: Array[String] = ["○○○○", "●○○○", "●●○○", "●●●○"]
 	for streak: int in 4:
 		world.state.streak = streak
@@ -634,6 +635,22 @@ func test_blitz_streak_pips_fill_and_hide_outside_blitz() -> void:
 		assert_eq(hud.streak_pips.text, expected[streak], "streak pips show %d filled" % streak)
 		assert_true(hud.streak_pips.visible and hud.blitz_cluster.visible,
 				"pips are visible in blitz")
+		for i: int in pip_row.get_child_count():
+			var pip: TextureRect = pip_row.get_child(i) as TextureRect
+			assert_eq(pip.texture, Hud._pip_texture(i < streak),
+					"visible PipRow texture follows streak %d" % streak)
+	world.state.streak = 0
+	hud.refresh([{"type": "streak", "streak": 2}])
+	assert_eq(hud.streak_pips.text, "●●○○", "streak event updates accessible text")
+	assert_eq((pip_row.get_child(1) as TextureRect).texture, Hud._pip_texture(true),
+			"streak event updates the visible PipRow textures")
+	world.state.frenzy_ticks = BattleRules.FRENZY_TICKS
+	hud.refresh([])
+	assert_eq(hud.streak_pips.text, "●●●●", "all four pips are lit during frenzy")
+	for i: int in pip_row.get_child_count():
+		var frenzy_pip: TextureRect = pip_row.get_child(i) as TextureRect
+		assert_eq(frenzy_pip.texture, Hud._pip_texture(true), "frenzy fills every pip texture")
+		assert_eq(frenzy_pip.modulate, Color("#ffd166"), "frenzy pips are gold")
 	world.state.blitz = false
 	hud.refresh([])
 	assert_true(not hud.streak_pips.visible and not hud.blitz_cluster.visible,
@@ -673,6 +690,8 @@ func test_speed_up_only_on_rise_and_baited_shows_removed() -> void:
 	world.state.march_speed = 180
 	hud.refresh([{"type": "wave_start", "wave": 2}])
 	assert_true(hud.speed_banner.visible, "higher march speed shows SPEED UP")
+	assert_true(hud.callout_banner.visible, "SPEED UP does not erase the wave callout")
+	assert_eq(hud.callout_banner.text, "WAVE 3", "wave callout survives the same-frame speed event")
 	assert_true(hud.speed_banner.text.contains("SPEED 120%"), "speed is shown as percent of 150")
 	hud._process(1.2)
 	hud.refresh([{"type": "wave_start", "wave": 3}])
@@ -696,6 +715,22 @@ func test_incoming_warning_is_rate_limited_by_simulation_ticks() -> void:
 	assert_true(not hud.incoming_banner.visible, "warnings inside 1.5 seconds are suppressed")
 	hud.refresh([{"type": "shell_aim", "tick": 190}])
 	assert_true(hud.incoming_banner.visible, "warning returns after 90 ticks")
+	hud.free()
+
+
+func test_incoming_warning_keeps_frenzy_banner_visible() -> void:
+	var hud: Hud = Hud.new()
+	var world: BattleWorld = BattleWorld.new()
+	world.state.blitz = true
+	world.state.frenzy_ticks = BattleRules.FRENZY_TICKS
+	hud.bind(world)
+	hud.refresh([{"type": "frenzy", "ticks": BattleRules.FRENZY_TICKS}])
+	hud.refresh([{"type": "shell_aim", "tick": 100}])
+	assert_true(hud.frenzy_banner.visible, "INCOMING does not erase FRENZY")
+	assert_true(hud.incoming_banner.visible, "shell warning remains visible")
+	hud._layout_safe_area()
+	assert_true(hud.incoming_banner.offset_top >= hud.frenzy_banner.offset_bottom,
+			"INCOMING has its own row below FRENZY")
 	hud.free()
 
 

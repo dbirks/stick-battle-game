@@ -63,7 +63,7 @@ func bind(world: BattleWorld) -> void:
 		_camera.rotation.z = 0.0
 		_update_camera()
 		_update_ground()
-		_scenery.refresh(_world.state.tick)
+		_scenery.refresh(_world.state.tick, _scroll)
 		_update_speed_lines()
 		_update_frenzy_mood()
 		_update_mood()
@@ -91,7 +91,7 @@ func on_restart() -> void:
 	_camera_x = _desired_camera_x()
 	_fov_bonus = _target_fov_bonus()
 	if _world != null:
-		_scenery.refresh(_world.state.tick)
+		_scenery.refresh(_world.state.tick, _scroll)
 	_update_speed_lines()
 	_update_frenzy_mood()
 	_update_mood()
@@ -105,7 +105,7 @@ func refresh(events: Array[Dictionary]) -> void:
 	_advance_scroll()
 	_update_speed_lines()
 	_update_ground()
-	_scenery.refresh(_world.state.tick)
+	_scenery.refresh(_world.state.tick, _scroll)
 	var new_x: float = lerpf(_camera_x, _desired_camera_x(), 0.12)
 	_cam_vx = new_x - _camera_x
 	_camera_x = new_x
@@ -249,25 +249,20 @@ func _update_speed_lines() -> void:
 		var z: float = fposmod(base_z + _scroll - SPEED_LINE_FAR_Z, SPEED_LINE_SPAN) + SPEED_LINE_FAR_Z
 		var length: float = 1.2 + float((i * 17) % 5) * 0.55
 		var offset: int = i * SPEED_LINE_TRANSFORM_FLOATS
-		# Edge streaks lie on the road; air streaks face the camera. Both stay off the middle lane.
+		# QuadMesh's long axis is local Y. Map it to world Z for every band;
+		# air streaks stay horizontal instead of becoming vertical poles.
 		_speed_line_buffer[offset + 0] = 1.0
 		_speed_line_buffer[offset + 1] = 0.0
 		_speed_line_buffer[offset + 2] = 0.0
 		_speed_line_buffer[offset + 3] = x
 		_speed_line_buffer[offset + 4] = 0.0
+		_speed_line_buffer[offset + 5] = 0.0
+		_speed_line_buffer[offset + 6] = -1.0
 		_speed_line_buffer[offset + 7] = y
 		_speed_line_buffer[offset + 8] = 0.0
+		_speed_line_buffer[offset + 9] = length
+		_speed_line_buffer[offset + 10] = 0.0
 		_speed_line_buffer[offset + 11] = z
-		if band == 0:
-			_speed_line_buffer[offset + 5] = 0.0
-			_speed_line_buffer[offset + 6] = -1.0
-			_speed_line_buffer[offset + 9] = length
-			_speed_line_buffer[offset + 10] = 0.0
-		else:
-			_speed_line_buffer[offset + 5] = length
-			_speed_line_buffer[offset + 6] = 0.0
-			_speed_line_buffer[offset + 9] = 0.0
-			_speed_line_buffer[offset + 10] = 1.0
 	_speed_lines.multimesh.buffer = _speed_line_buffer
 
 

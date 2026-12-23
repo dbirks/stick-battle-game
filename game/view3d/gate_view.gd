@@ -93,6 +93,8 @@ const GOLD_COLOR: Color = Color("#ffd166")
 const SHATTER_COLOR: Color = Color("#55596a")
 const FLIP_SNAP_FRAMES: int = 9
 const FLIP_SNAP_SCALE: float = 0.18
+const FLIP_TIMER_THICKNESS: float = 0.18
+const FLIP_NEXT_FONT_SCALE: float = 0.42
 const MIN_LABEL_FONT_SCALE: float = 0.70
 
 var _world: BattleWorld
@@ -102,6 +104,7 @@ var _panel_nodes: Dictionary = {} # strip id -> Array[MeshInstance3D]
 var _strip_labels: Dictionary = {} # strip id -> Array[Label3D]
 var _strip_glyphs: Dictionary = {} # strip id -> Array[Sprite3D] (procedural star/cross)
 var _strip_op_labels: Dictionary = {} # golden panel key -> visible operation label
+var _strip_flip_labels: Dictionary = {} # flip panel key -> incoming-op sub-label
 var _flash: Dictionary = {} # strip id -> remaining frames
 var _pop: Dictionary = {} # strip id -> remaining frames
 var _flip_signatures: Dictionary = {} # panel key -> active op and n
@@ -178,6 +181,7 @@ func bind(world: BattleWorld) -> void:
 	_strip_labels.clear()
 	_strip_glyphs.clear()
 	_strip_op_labels.clear()
+	_strip_flip_labels.clear()
 	_next_float = 0
 	_latest_ally_strip = -1
 	_latest_enemy_strip = -1
@@ -541,6 +545,13 @@ func _apply_effects() -> void:
 			var snap_scale: float = _flip_snap_scale(id, panel_index)
 			op_label.scale = Vector3.ONE * pop_scale * label_scale \
 					* float(op_label.get_meta("shimmer_scale", 1.0)) * snap_scale
+		for key: Variant in _strip_flip_labels.keys():
+			if not String(key).begins_with(op_prefix):
+				continue
+			var next_label: Label3D = _strip_flip_labels[key] as Label3D
+			var panel_index: int = int(String(key).get_slice(":", 1))
+			var snap_scale: float = _flip_snap_scale(id, panel_index)
+			next_label.scale = Vector3.ONE * pop_scale * label_scale * snap_scale
 	for i: int in _float_life.size():
 		if _float_life[i] > 0:
 			_update_float_visual(i)
@@ -603,6 +614,9 @@ func _erase_strip_panel_state(strip_id: int) -> void:
 	for key: Variant in _strip_op_labels.keys():
 		if String(key).begins_with(prefix):
 			_strip_op_labels.erase(key)
+	for key: Variant in _strip_flip_labels.keys():
+		if String(key).begins_with(prefix):
+			_strip_flip_labels.erase(key)
 
 
 func _update_strip_visual(strip: GateStrip) -> void:
@@ -621,6 +635,15 @@ func _update_strip_visual(strip: GateStrip) -> void:
 		var active_op: String = String(active[0])
 		var active_n: int = int(active[1])
 		var key: String = _panel_key(strip.id, i)
+		var flip_tick: int = tick
+		if strip.ally_cross_tick >= 0:
+			flip_tick = strip.ally_cross_tick
+		var flip_age: int = maxi(0, flip_tick - strip.spawn_tick)
+		var next_op: String = p.alt_op
+		var next_n: int = p.alt_n
+		if p.flip_period > 0 and ((flip_age + p.flip_offset) / p.flip_period) % 2 == 1:
+			next_op = p.op
+			next_n = p.n
 		var signature: String = "%s:%d" % [active_op, active_n]
 		if p.flip_period > 0 and _flip_signatures.has(key) \
 				and String(_flip_signatures[key]) != signature:
@@ -707,18 +730,29 @@ func _update_strip_visual(strip: GateStrip) -> void:
 			var label_x: float = center_x + ((glyph_width + glyph_gap) * 0.5 if show_star else 0.0)
 			label.position = Vector3(label_x, height * 0.52, PANEL_DEPTH)
 			var shimmer: float = 0.0
-			if active_op == "mul" and not shattered:
+			if active_op == "mul" and not shattered and p.flip_period <= 0:
 				shimmer = 0.5 + 0.5 * sin(TAU * float(_anim_tick) / _mul_shimmer_period_ticks(p))
 				label.modulate = Color(Color.WHITE.lerp(MUL_SHIMMER_COLOR, shimmer), label_alpha)
 			elif shattered:
 				label.modulate = Color(Color("#e5e7eb"), label_alpha)
-			elif p.flip_period > 0 or p.golden:
+			elif p.flip_period > 0:
+				label.modulate = Color(Color.WHITE, label_alpha)
+			elif p.golden:
 				label.modulate = Color(base_color.lightened(0.25), label_alpha)
 			else:
 				label.modulate = Color(Color.WHITE, label_alpha)
 			label.set_meta("shimmer_scale", lerpf(1.0, MUL_SHIMMER_SCALE, shimmer))
 			label.outline_modulate = Color(Color("#101522"), label_alpha)
 			label.visible = label_alpha > 0.01
+			var next_label: Label3D = _strip_flip_labels.get(key) as Label3D
+			if next_label != null:
+				next_label.visible = label.visible and not shattered
+				if next_label.visible:
+					next_label.text = "next " + op_text(next_op, next_n)
+					next_label.font_size = maxi(1, int(float(font_size) * FLIP_NEXT_FONT_SCALE))
+					next_label.position = Vector3(center_x, height * 0.24, PANEL_DEPTH * 1.1)
+					next_label.modulate = Color(Color.WHITE, label_alpha)
+					next_label.outline_modulate = Color(Color("#101522"), label_alpha)
 			var op_label: Label3D = _strip_op_labels.get(key) as Label3D
 			if op_label != null:
 				op_label.visible = label_alpha > 0.01 and show_star
@@ -752,16 +786,25 @@ func _update_strip_visual(strip: GateStrip) -> void:
 		if timer != null:
 			timer.visible = p.flip_period > 0 and strip.z >= 0 and not shattered
 			if timer.visible:
-				var flip_tick: int = tick
-				if strip.ally_cross_tick >= 0:
-					flip_tick = strip.ally_cross_tick
-				var age: int = maxi(0, flip_tick - strip.spawn_tick)
-				var phase_age: int = age + p.flip_offset
+				var phase_age: int = flip_age + p.flip_offset
 				var remaining: int = p.flip_period - phase_age % p.flip_period
 				var fraction: float = clampf(float(remaining) / float(p.flip_period), 0.0, 1.0)
 				timer.scale = Vector3(base_width * fraction, 1.0 / height_scale, 1.0)
 				timer.position = Vector3(-base_width * (1.0 - fraction) * 0.5,
 						(height * 0.5 - 0.14) / height_scale, PANEL_DEPTH * 0.65)
+				var timer_material: StandardMaterial3D = timer.material_override as StandardMaterial3D
+				if timer_material != null:
+					var timer_color: Color = _flip_timer_color(next_op)
+					timer_material.albedo_color = Color(timer_color, 1.0)
+					timer_material.emission = timer_color
+
+
+static func _flip_timer_color(op: String) -> Color:
+	if op == "sub" or op == "div":
+		return Color("#ff3b3b")
+	if op == "mul":
+		return Color("#3b82f6")
+	return GOLD_COLOR
 
 
 static func _mul_shimmer_period_ticks(p: GatePanel) -> float:
@@ -869,12 +912,12 @@ func _make_strip(strip: GateStrip) -> Node3D:
 		mats.append(frame_mat)
 		if p.flip_period > 0:
 			var timer_mesh: BoxMesh = BoxMesh.new()
-			timer_mesh.size = Vector3(1.0, 0.07, PANEL_DEPTH * 0.45)
+			timer_mesh.size = Vector3(1.0, FLIP_TIMER_THICKNESS, PANEL_DEPTH * 0.45)
 			var timer_mat: StandardMaterial3D = StandardMaterial3D.new()
 			timer_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-			timer_mat.albedo_color = Color("#fff3b0")
+			timer_mat.albedo_color = _flip_timer_color(p.alt_op)
 			timer_mat.emission_enabled = true
-			timer_mat.emission = Color("#ffd166")
+			timer_mat.emission = _flip_timer_color(p.alt_op)
 			timer_mat.emission_energy_multiplier = 1.5
 			timer_mat.render_priority = 7
 			var timer: MeshInstance3D = MeshInstance3D.new()
@@ -901,6 +944,24 @@ func _make_strip(strip: GateStrip) -> Node3D:
 		label.position = Vector3(_panel_center_x(p), PANEL_HEIGHT * 0.52, PANEL_DEPTH)
 		node.add_child(label)
 		strip_labels.append(label)
+		if p.flip_period > 0:
+			var next_label: Label3D = Label3D.new()
+			next_label.name = "FlipNext%d" % i
+			next_label.text = "next " + op_text(p.alt_op, p.alt_n)
+			next_label.font_size = int(float(GATE_FONT_SIZE) * FLIP_NEXT_FONT_SCALE)
+			next_label.pixel_size = GATE_PIXEL_SIZE
+			next_label.outline_size = 12
+			next_label.modulate = Color.WHITE
+			next_label.outline_modulate = Color("#101522")
+			next_label.billboard = BaseMaterial3D.BILLBOARD_DISABLED
+			next_label.rotation_degrees = Vector3(-17.0, 0.0, 0.0)
+			next_label.no_depth_test = false
+			next_label.render_priority = 6
+			next_label.outline_render_priority = 5
+			next_label.position = Vector3(_panel_center_x(p), PANEL_HEIGHT * 0.24, PANEL_DEPTH * 1.1)
+			next_label.visible = false
+			node.add_child(next_label)
+			_strip_flip_labels[_panel_key(strip.id, i)] = next_label
 		if p.golden:
 			# The semantic label keeps the Unicode star/cross for tests and
 			# accessibility; this sibling draws the operation without a missing

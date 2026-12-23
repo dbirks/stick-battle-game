@@ -27,6 +27,8 @@ func test_scroll_is_continuous_across_march_speed_change() -> void:
 	world.state.tick = 60
 	arena.refresh([])
 	assert_eq(arena._scroll_units, 9000, "60 ticks at 150 accumulate 9000 scroll units")
+	assert_true(is_equal_approx(arena._scenery._scroll, arena._scroll),
+			"roadside scenery uses the road's cumulative scroll")
 	var before: float = arena._scroll
 	world.state.march_speed = 250
 	arena.refresh([])
@@ -64,6 +66,10 @@ func test_speed_line_intensity_and_visibility() -> void:
 	if lines != null:
 		assert_true(lines.visible, "positive intensity shows speed lines")
 		assert_eq(lines.multimesh.visible_instance_count, 48, "full intensity uses the capped pool")
+		for i: int in lines.multimesh.instance_count:
+			var streak_basis: Basis = _buffer_transform(lines.multimesh, i).basis
+			assert_true(absf(streak_basis.y.y) < 0.0001 and absf(streak_basis.y.z) > 0.0,
+					"every speed-line long axis follows track Z, including air bands")
 	world.state.frenzy_ticks = 120
 	arena.refresh([])
 	assert_true(is_equal_approx(arena.speed_line_intensity, 1.0), "250 with frenzy clamps to full intensity")
@@ -302,11 +308,13 @@ func test_wildflower_and_pine_layers_scroll_and_stay_grounded() -> void:
 	var pine_material: ShaderMaterial = pines.material_override as ShaderMaterial
 	assert_true(pine_material != null and pine_material.shader.resource_path == "res://view3d/prop_sway.gdshader",
 			"pines use the shared sway shader")
-	scenery.refresh(10)
+	scenery.refresh(10, 2.5)
 	var flower_after: Transform3D = _buffer_transform(flowers.multimesh, 0)
 	var pine_after: Transform3D = _buffer_transform(pines.multimesh, 0)
-	assert_true(absf(flower_after.origin.z - flower_before.origin.z) > 0.01, "wildflowers scroll with the arena")
-	assert_true(absf(pine_after.origin.z - pine_before.origin.z) > 0.01, "pines scroll with the arena")
+	assert_true(is_equal_approx(flower_after.origin.z - flower_before.origin.z, 2.5),
+			"wildflowers use the supplied cumulative road scroll")
+	assert_true(is_equal_approx(pine_after.origin.z - pine_before.origin.z, 2.5),
+			"pines use the supplied cumulative road scroll")
 	root.queue_free()
 
 

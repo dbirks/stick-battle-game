@@ -931,8 +931,19 @@ func test_flip_label_timer_and_snap_follow_active_op() -> void:
 		view.free()
 		return
 	assert_eq(label.text, "+12", "initial flip phase shows the base op")
+	assert_eq(label.modulate, Color.WHITE, "flip label stays crisp white instead of panel-tinted")
+	var next_label: Label3D = node.get_node_or_null("FlipNext0") as Label3D if node != null else null
+	assert_true(next_label != null and next_label.visible, "flip panel has a visible incoming-op sub-label")
+	if next_label != null:
+		assert_eq(next_label.text, "next ÷2", "sub-label names the alternate operation")
 	var timer: MeshInstance3D = panel.get_node_or_null("FlipTimer") as MeshInstance3D
 	assert_true(timer != null and timer.visible, "flip panel has a visible draining timer")
+	if timer != null:
+		assert_true(absf((timer.mesh as BoxMesh).size.y - GateView.FLIP_TIMER_THICKNESS) < 0.0001,
+				"flip timer is a readable 0.18 m thick")
+		var timer_material: StandardMaterial3D = timer.material_override as StandardMaterial3D
+		assert_eq(timer_material.albedo_color, Color("#ff3b3b"),
+				"timer starts red because the incoming op is bad")
 	var full_timer_width: float = timer.scale.x if timer != null else 0.0
 	world.state.tick = 5
 	view.refresh([])
@@ -940,6 +951,13 @@ func test_flip_label_timer_and_snap_follow_active_op() -> void:
 	world.state.tick = 10
 	view.refresh([])
 	assert_eq(label.text, "÷2", "flip period switches to the alternate op")
+	assert_eq(label.modulate, Color.WHITE, "alternate flip label also stays white")
+	if next_label != null:
+		assert_eq(next_label.text, "next +12", "sub-label follows the upcoming base op")
+	if timer != null:
+		var timer_material: StandardMaterial3D = timer.material_override as StandardMaterial3D
+		assert_eq(timer_material.albedo_color, GateView.GOLD_COLOR,
+				"timer turns gold when the incoming op is good")
 	var material: ShaderMaterial = panel.material_override as ShaderMaterial
 	assert_eq(float(material.get_shader_parameter("direction")), -1.0,
 			"alternate bad op swaps the panel colour direction")
