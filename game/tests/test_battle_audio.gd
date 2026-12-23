@@ -4,7 +4,12 @@ extends GdTest
 ## never mutates the simulation state.
 
 const CLIPS := ["rifle", "rapid", "spread", "heavy", "hit", "gate_add", "gate_mul",
-	"gate_bad", "pickup", "engage", "boss_horn", "wave_clear", "defeat"]
+	"gate_bad", "pickup", "engage", "boss_horn", "wave_clear", "defeat",
+	"shell_aim", "shell_whistle", "shell_boom", "streak_up", "frenzy_horn",
+	"frenzy_down", "sabotage", "golden", "shatter"]
+## ADR-0021 blitz clips: additionally bounded to <= 0.6 s each.
+const NEW_CLIPS := ["shell_aim", "shell_whistle", "shell_boom", "streak_up",
+	"frenzy_horn", "frenzy_down", "sabotage", "golden", "shatter"]
 const MUSIC_CLIPS := ["music_drums", "music_drive", "music_brass"]
 
 ## Decodes the peak absolute amplitude of a 16-bit mono stream, in [0, 1].
@@ -53,7 +58,7 @@ func test_all_clips_exist_and_are_valid_pcm() -> void:
 		assert_true(peak <= 1.0, "%s does not clip (peak %.3f)" % [name, peak])
 	audio.finish_music_now()
 	assert_eq(audio.available_sounds().size(), CLIPS.size() + MUSIC_CLIPS.size(),
-			"16 clips once the music job completes (13 SFX + 3 music loops)")
+			"%d clips once the music job completes (%d SFX + 3 music loops)" % [CLIPS.size() + MUSIC_CLIPS.size(), CLIPS.size()])
 	audio.free()
 
 func test_shot_plays_current_weapon_sound_once_per_refresh() -> void:
@@ -325,11 +330,122 @@ func test_music_job_builds_incrementally() -> void:
 	assert_true(audio.music_ready, "music becomes ready after enough frames (%d)" % frames)
 	assert_eq(audio.music_playing, true, "the pending wave_start starts the music once ready")
 	assert_eq(audio.available_sounds().size(), CLIPS.size() + MUSIC_CLIPS.size(),
-			"16 clips once the job finishes")
+			"%d clips once the job finishes" % (CLIPS.size() + MUSIC_CLIPS.size()))
 	var stream: AudioStreamWAV = audio.stream_for("music_drive")
 	assert_true(stream != null, "music_drive exists after the job")
 	if stream != null:
 		assert_eq(stream.loop_mode, AudioStreamWAV.LOOP_FORWARD, "incremental music loops forward")
 		assert_eq(stream.data.size() / 2, roundi(3.75 * float(BattleAudio.SAMPLE_RATE)),
 				"incremental music keeps the full 3.75 s length")
+	audio.free()
+
+func test_new_blitz_clips_are_bounded_and_loud() -> void:
+	var audio := _audio_with_world()
+	var max_samples: int = int(0.6 * float(BattleAudio.SAMPLE_RATE))
+	for name: String in NEW_CLIPS:
+		var stream: AudioStreamWAV = audio.stream_for(name)
+		assert_true(stream != null, "%s exists" % name)
+		if stream == null:
+			continue
+		var samples: int = stream.data.size() / 2
+		assert_true(samples <= max_samples,
+				"%s is at most 0.6 s (%d samples)" % [name, samples])
+		var peak: float = _peak_of(stream)
+		assert_true(peak >= 0.85 and peak <= 0.95,
+				"%s peak in [0.85, 0.95]: %.3f" % [name, peak])
+		assert_true(audio.available_sounds().has(name), "%s is advertised" % name)
+	audio.free()
+
+func test_shell_events_route_to_their_clips() -> void:
+	var audio := _audio_with_world()
+	audio.refresh([{"type": "shell_aim", "tick": 1, "id": 3, "x": 1200, "z": 22000, "owner": 5}])
+	assert_eq(int(audio.play_counts.get("shell_aim", 0)), 1, "aim beeps")
+	assert_eq(audio.last_sound, "shell_aim", "last sound is the aim beep")
+	# Cooldown: a second aim within 120 ms stays silent.
+	audio.refresh([{"type": "shell_aim", "tick": 2, "id": 4, "x": 900, "z": 22000, "owner": 6}])
+	assert_eq(int(audio.play_counts.get("shell_aim", 0)), 1, "aim cooldown blocks the second beep")
+	audio.refresh([{"type": "shell_launch", "tick": 3, "id": 3}])
+	assert_eq(int(audio.play_counts.get("shell_whistle", 0)), 1, "launch whistles")
+	assert_eq(audio.last_sound, "shell_whistle", "last sound is the whistle")
+	audio.refresh([{"type": "shell_burst", "tick": 4, "id": 3, "x": 1200, "hits": 0}])
+	assert_eq(int(audio.play_counts.get("shell_boom", 0)), 1, "burst booms")
+	assert_eq(int(audio.play_counts.get("hit", 0)), 0, "an empty burst plays no hit")
+	var c := _audio_with_world()
+	c.refresh([{"type": "shell_burst", "tick": 4, "id": 3, "x": 1200, "hits": 2}])
+	assert_eq(int(c.play_counts.get("shell_boom", 0)), 1, "a hit burst still booms")
+	assert_eq(int(c.play_counts.get("hit", 0)), 1, "a hit burst also plays the hit tick")
+	audio.free()
+	c.free()
+
+func test_streak_events_pitch_and_silence() -> void:
+	var audio := _audio_with_world()
+	audio.refresh([{"type": "streak", "tick": 1, "streak": 0}])
+	assert_eq(int(audio.play_counts.get("streak_up", 0)), 0, "streak 0 is silent")
+	var total: int = 0
+	for key: Variant in audio.play_counts.keys():
+		total += int(audio.play_counts[key])
+	assert_eq(total, 0, "nothing at all plays for streak 0")
+	audio.refresh([{"type": "streak", "tick": 2, "streak": 2}])
+	assert_eq(int(audio.play_counts.get("streak_up", 0)), 1, "streak blips")
+	assert_eq(audio.last_sound, "streak_up", "last sound is the streak blip")
+	# The player that just took the blip carries the +2-semitones-per-step pitch.
+	var player: AudioStreamPlayer = audio._players[(audio._next_player - 1) % audio._players.size()]
+	assert_true(is_equal_approx(player.pitch_scale, pow(2.0, 4.0 / 12.0)),
+			"streak 2 pitches +4 semitones: %.3f" % player.pitch_scale)
+	audio.free()
+
+func test_frenzy_sabotage_and_claim_routing() -> void:
+	var audio := _audio_with_world()
+	audio.refresh([{"type": "frenzy", "tick": 1, "ticks": 240}])
+	assert_eq(int(audio.play_counts.get("frenzy_horn", 0)), 1, "frenzy horns")
+	assert_eq(audio.last_sound, "frenzy_horn", "last sound is the horn")
+	audio.refresh([{"type": "frenzy_end", "tick": 2}])
+	assert_eq(int(audio.play_counts.get("frenzy_down", 0)), 1, "frenzy end sweeps down")
+	assert_eq(audio.last_sound, "frenzy_down", "last sound is the down sweep")
+	audio.refresh([{"type": "gate_sabotage", "tick": 3, "strip": 1, "group": 4, "removed": 3}])
+	assert_eq(int(audio.play_counts.get("sabotage", 0)), 1, "sabotage thuds")
+	assert_eq(audio.last_sound, "sabotage", "last sound is the sabotage thud")
+	audio.refresh([{"type": "gate_claim", "tick": 4, "strip": 2, "panel": 1, "team": BattleRules.ALLY}])
+	assert_eq(int(audio.play_counts.get("golden", 0)), 1, "an ally claim rings the golden bell")
+	assert_eq(int(audio.play_counts.get("shatter", 0)), 0, "an ally claim does not shatter")
+	audio.refresh([{"type": "gate_claim", "tick": 5, "strip": 2, "panel": 1, "team": BattleRules.ENEMY}])
+	assert_eq(int(audio.play_counts.get("shatter", 0)), 1, "an enemy claim shatters the golden")
+	assert_eq(int(audio.play_counts.get("golden", 0)), 1, "the shatter does not bell")
+	audio.free()
+
+func test_music_pitch_follows_speed_and_frenzy() -> void:
+	var world := BattleWorld.new()
+	world.reset(7, {"allies": 5})
+	var audio := _audio_with_world(world)
+	world.state.march_speed = 150
+	assert_true(is_equal_approx(audio.music_pitch_target(), 1.0), "pitch 1.0 at march 150")
+	world.state.march_speed = 250
+	assert_true(is_equal_approx(audio.music_pitch_target(), 1.12), "pitch 1.12 at march 250")
+	world.state.march_speed = 120
+	assert_true(is_equal_approx(audio.music_pitch_target(), 1.0), "pitch floors at 1.0 below 150")
+	world.state.march_speed = 250
+	world.state.frenzy_ticks = 240
+	assert_true(is_equal_approx(audio.music_pitch_target(), 1.16), "frenzy adds +0.04")
+	var targets: Dictionary = audio.music_layer_targets()
+	assert_eq(float(targets["MusicBrass"]), BattleAudio.MUSIC_BRASS_ON,
+			"brass is on during frenzy even with no fight")
+	assert_eq(float(targets["MusicDrive"]), BattleAudio.MUSIC_DRIVE_ON,
+			"drive is on during frenzy")
+	world.state.frenzy_ticks = 0
+	targets = audio.music_layer_targets()
+	assert_eq(float(targets["MusicBrass"]), BattleAudio.MUSIC_OFF,
+			"brass is out again without frenzy or fight")
+	assert_eq(float(targets["MusicDrive"]), BattleAudio.MUSIC_OFF,
+			"drive is out again with 5 allies")
+	# The players glide toward the pitch target like the volume targets.
+	audio.finish_music_now()
+	world.state.march_speed = 150
+	audio.refresh([{"type": "wave_start", "tick": 6, "wave": 0}])
+	assert_eq(audio.music_playing, true, "music playing for the glide check")
+	world.state.march_speed = 250
+	for i: int in 120:
+		audio._process(1.0 / 60.0)
+	var drums: AudioStreamPlayer = audio.get_node("MusicDrums")
+	assert_true(absf(drums.pitch_scale - 1.12) < 0.01,
+			"player pitch glides toward the target: %.3f" % drums.pitch_scale)
 	audio.free()

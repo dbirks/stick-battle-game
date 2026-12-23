@@ -1,7 +1,7 @@
 class_name BattleAudio extends Node
-## Procedural Web-safe SFX and war-drum music (ADR-0018): synthesizes the 13
-## SFX clips once at boot as 16-bit mono PCM AudioStreamWAV (zero external
-## files, no AudioStreamGenerator threads), plays them through a bounded
+## Procedural Web-safe SFX and war-drum music (ADR-0018, ADR-0021): synthesizes
+## the 22 SFX clips once at boot as 16-bit mono PCM AudioStreamWAV (zero
+## external files, no AudioStreamGenerator threads), plays them through a bounded
 ## polyphonic pool with per-clip cooldowns and deterministic pitch jitter.
 ## The three music layers (drums/drive/brass) are built by an incremental
 ## job that fills, normalises and encodes them in 4096-sample slices per
@@ -17,6 +17,7 @@ const POOL_SIZE := 10
 const COOLDOWNS_MS := {
 	"rifle": 65, "rapid": 42, "spread": 80, "heavy": 95, "hit": 55,
 	"gate_add": 110, "gate_mul": 110, "gate_bad": 110, "engage": 220,
+	"shell_aim": 120, "shell_whistle": 150, "shell_boom": 90,
 }
 
 ## Gunfire and hits get pitch jitter so automatic fire sounds organic.
@@ -165,6 +166,32 @@ func refresh(events: Array[Dictionary]) -> void:
 			"defeat":
 				_stop_music()
 				_play("defeat")
+			# ADR-0021 blitz: gunner shells, streak blips, FRENZY, sabotage
+			# and golden-gate claims/shatters.
+			"shell_aim":
+				_play("shell_aim")
+			"shell_launch":
+				_play("shell_whistle")
+			"shell_burst":
+				_play("shell_boom")
+				if int(ev.get("hits", 0)) > 0:
+					_play("hit")
+			"streak":
+				var streak_n: int = int(ev.get("streak", 0))
+				if streak_n > 0:
+					# +2 semitones per streak step, capped at streak 3.
+					_play_if_ready("streak_up", pow(2.0, float(clampi(streak_n, 1, 3)) * 2.0 / 12.0))
+			"frenzy":
+				_play("frenzy_horn")
+			"frenzy_end":
+				_play("frenzy_down")
+			"gate_sabotage":
+				_play("sabotage")
+			"gate_claim":
+				if int(ev.get("team", BattleRules.ALLY)) == BattleRules.ALLY:
+					_play("golden")
+				else:
+					_play("shatter")
 	# At most one gate sound per refresh, highest priority whose cooldown
 	# allows. A routed good gate builds the combo (the reward sound plays one
 	# semitone higher per consecutive gate within the window); a routed bad
@@ -212,6 +239,15 @@ func _ensure_built() -> void:
 		"boss_horn": _loud(_synth_boss_horn()),
 		"wave_clear": _loud(_synth_wave_clear()),
 		"defeat": _loud(_synth_defeat()),
+		"shell_aim": _loud(_synth_shell_aim()),
+		"shell_whistle": _loud(_synth_shell_whistle()),
+		"shell_boom": _loud(_synth_shell_boom()),
+		"streak_up": _loud(_synth_streak_up()),
+		"frenzy_horn": _loud(_synth_frenzy_horn()),
+		"frenzy_down": _loud(_synth_frenzy_down()),
+		"sabotage": _loud(_synth_sabotage()),
+		"golden": _loud(_synth_golden()),
+		"shatter": _loud(_synth_shatter()),
 	}
 	_ensure_players()
 	_ensure_master_limiter()
@@ -255,11 +291,13 @@ func _start_music() -> void:
 	if music_playing or not music_ready:
 		return
 	var targets: Dictionary = music_layer_targets()
+	var pitch: float = music_pitch_target()
 	for layer: String in MUSIC_LAYERS:
 		var player: AudioStreamPlayer = _music_players.get(layer)
 		if player == null:
 			continue
 		player.volume_db = float(targets[layer])
+		player.pitch_scale = pitch
 		if is_inside_tree():
 			player.play()
 	music_playing = true
@@ -275,7 +313,8 @@ func _stop_music() -> void:
 ## Target volume_db per layer from the current battle state: drums always sit
 ## at -6 dB while the music plays; drive joins once the squad reaches 40
 ## allies; brass joins while any enemy group is engaged (any soldier with
-## foe >= 0) or a boss group is on the field.
+## foe >= 0) or a boss group is on the field. FRENZY (ADR-0021) overrides
+## both: drive and brass are on for the whole window, fights or not.
 func music_layer_targets() -> Dictionary:
 	var targets: Dictionary = {
 		"MusicDrums": MUSIC_DRUMS_ON,
@@ -285,6 +324,10 @@ func music_layer_targets() -> Dictionary:
 	if _world == null:
 		return targets
 	var st: BattleState = _world.state
+	if st.frenzy_ticks > 0:
+		targets["MusicDrive"] = MUSIC_DRIVE_ON
+		targets["MusicBrass"] = MUSIC_BRASS_ON
+		return targets
 	if st.allies.size() >= 40:
 		targets["MusicDrive"] = MUSIC_DRIVE_ON
 	var engaged: bool = false
@@ -303,18 +346,35 @@ func music_layer_targets() -> Dictionary:
 		targets["MusicBrass"] = MUSIC_BRASS_ON
 	return targets
 
+## Tempo feel (ADR-0021): the music pitch target follows march speed —
+## 1.0 at 150, gliding up to 1.12 at 250 — plus 0.04 while FRENZY runs
+## (1.16 at full speed). _process glides the players toward it like the
+## volume targets, so the loop feels like the tempo rising.
+func music_pitch_target() -> float:
+	var speed: int = 150
+	var frenzy: bool = false
+	if _world != null:
+		speed = _world.state.march_speed
+		frenzy = _world.state.frenzy_ticks > 0
+	var base: float = 1.0 + 0.12 * clampf((float(speed) - 150.0) / 100.0, 0.0, 1.0)
+	if frenzy:
+		base += 0.04
+	return base
+
 func _process(delta: float) -> void:
 	if _music_job_active:
 		_music_step()
 	if not music_playing:
 		return
 	var targets: Dictionary = music_layer_targets()
+	var pitch: float = music_pitch_target()
 	var t: float = clampf(delta / MUSIC_GLIDE_S, 0.0, 1.0)
 	for layer: String in MUSIC_LAYERS:
 		var player: AudioStreamPlayer = _music_players.get(layer)
 		if player == null:
 			continue
 		player.volume_db = lerpf(player.volume_db, float(targets[layer]), t)
+		player.pitch_scale = lerpf(player.pitch_scale, pitch, t)
 
 ## Registers a good gate: consecutive gates within COMBO_WINDOW_MS lift the
 ## reward pitch one semitone each, capped at +COMBO_MAX_SEMITONES.
@@ -385,32 +445,20 @@ static func _to_stream(samples: PackedFloat32Array, gain: float = 1.0) -> AudioS
 	return wav
 
 ## Scales buf so its peak is exactly target_peak.
-static func _normalize(buf: PackedFloat32Array, target_peak: float) -> void:
-	var peak: float = 0.0
-	for i: int in buf.size():
-		peak = maxf(peak, absf(buf[i]))
-	if peak <= 0.0:
-		return
-	var scale: float = target_peak / peak
-	for i: int in buf.size():
-		buf[i] *= scale
-
-## Loudness chain for every clip: normalise the peak to 0.89, tanh soft-clip
-## for punch (tanh(x * 1.6) / tanh(1.6)), then re-check the peak; if it passed
-## 0.949 the cap gain is folded into the PCM encode, so 16-bit rounding can
-## never push a sample past the 0.95 bound. loop = true marks the stream as
-## an exact full-buffer FORWARD loop (music).
 static func _loud(samples: PackedFloat32Array, loop: bool = false) -> AudioStreamWAV:
-	_normalize(samples, 0.89)
-	var k: float = 1.0 / tanh(1.6)
 	var peak: float = 0.0
 	for i: int in samples.size():
-		var v: float = tanh(samples[i] * 1.6) * k
+		peak = maxf(peak, absf(samples[i]))
+	var scale: float = 0.89 / peak if peak > 0.0 else 0.0
+	var k: float = 1.0 / tanh(1.6)
+	var cpeak: float = 0.0
+	for i: int in samples.size():
+		var v: float = tanh(samples[i] * scale * 1.6) * k
 		samples[i] = v
-		peak = maxf(peak, absf(v))
+		cpeak = maxf(cpeak, absf(v))
 	var gain: float = 1.0
-	if peak > 0.949:
-		gain = 0.949 / peak
+	if cpeak > 0.949:
+		gain = 0.949 / cpeak
 	var wav := _to_stream(samples, gain)
 	if loop:
 		wav.loop_mode = AudioStreamWAV.LOOP_FORWARD
@@ -646,6 +694,138 @@ static func _synth_defeat() -> PackedFloat32Array:
 	var freqs: Array[float] = [440.0, 329.63, 261.63]
 	for k: int in 3:
 		_place(out, _note(freqs[k], 420 - 140 * k, 0.14, 0.24, 0.15), _ms(140 * k), 1.0)
+	return out
+
+## Pure sine beep, fast attack and short decay (one sin per sample; the decay
+## envelope uses a recurrence instead of exp() per sample: boot-synth budget).
+static func _beep(freq: float, duration_ms: int, decay_s: float, amp: float) -> PackedFloat32Array:
+	var n: int = _ms(duration_ms)
+	var out := PackedFloat32Array()
+	out.resize(n)
+	var att: int = maxi(1, _ms(2))
+	var w: float = TAU * freq / float(SAMPLE_RATE)
+	var decay_step: float = exp(-1.0 / (float(SAMPLE_RATE) * decay_s))
+	var env: float = 1.0
+	for i: int in n:
+		var e: float = env
+		env *= decay_step
+		if i < att:
+			e *= float(i) / float(att)
+		out[i] = sin(w * float(i)) * e * amp
+	return out
+
+## --- ADR-0021 blitz clip synthesizers (all <= 0.6 s, simple loops) ---
+
+## Sharp two-tone lock-on warning beep G6 -> C7 (~100 ms).
+static func _synth_shell_aim() -> PackedFloat32Array:
+	var out: PackedFloat32Array = _empty(100)
+	_place(out, _beep(1567.98, 45, 0.012, 0.42), 0, 1.0)
+	_place(out, _beep(2093.00, 55, 0.02, 0.46), _ms(50), 1.0)
+	return out
+
+## Falling whistle (~0.5 s): sine glide 1800 -> 500 Hz with slight vibrato.
+static func _synth_shell_whistle() -> PackedFloat32Array:
+	var n: int = _ms(500)
+	var out := PackedFloat32Array()
+	out.resize(n)
+	var att: int = maxi(1, _ms(6))
+	var rel: int = maxi(1, _ms(40))
+	var span: float = float(maxi(n - 1, 1))
+	var vib_w: float = TAU * 7.0 / float(SAMPLE_RATE)
+	var phase: float = 0.0
+	for i: int in n:
+		var f: float = 1800.0 - 1300.0 * (float(i) / span)
+		var vib: float = 1.0 + 0.012 * sin(vib_w * float(i))
+		phase += TAU * f * vib / float(SAMPLE_RATE)
+		var env: float = minf(1.0, float(i) / float(att)) * minf(1.0, float(n - 1 - i) / float(rel))
+		out[i] = sin(phase) * env * 0.55
+	return out
+
+## Deep boom with a noise crack for a shell burst (~260 ms).
+static func _synth_shell_boom() -> PackedFloat32Array:
+	var boom: PackedFloat32Array = _sweep(120.0, 32.0, _ms(260), 0.09, 1, 0.62)
+	var crack: PackedFloat32Array = _lowpass(_decay_noise(_ms(20), 8801, 0.004, 0.5), 2600.0)
+	var out: PackedFloat32Array = _empty(260)
+	_place(out, boom, 0, 1.0)
+	_place(out, crack, 0, 0.55)
+	_place(out, _gun_thump(), 0, 1.0)
+	return out
+
+## Rising blip for a streak reward (~80 ms); the event scales its pitch.
+static func _synth_streak_up() -> PackedFloat32Array:
+	var out: PackedFloat32Array = _empty(80)
+	_place(out, _sweep(620.0, 1240.0, _ms(80), 0.035, 1, 0.44), 0, 1.0)
+	_place(out, _beep(1244.5, 45, 0.018, 0.2), _ms(30), 0.7)
+	return out
+
+## Heroic FRENZY horn stab (~560 ms): three stacked saws A3, E4, A4 with a
+## fast swell and a linear release, lowpassed for brass body.
+static func _synth_frenzy_horn() -> PackedFloat32Array:
+	var n: int = _ms(560)
+	var out := PackedFloat32Array()
+	out.resize(n)
+	var att: int = maxi(1, _ms(70))
+	var rel: int = maxi(1, _ms(160))
+	var sr: float = float(SAMPLE_RATE)
+	var phase_a: float = 0.0
+	var phase_b: float = 0.0
+	var phase_c: float = 0.0
+	for i: int in n:
+		phase_a += 220.0 / sr
+		phase_b += 329.63 / sr
+		phase_c += 440.0 / sr
+		var env: float = minf(1.0, float(i) / float(att)) * minf(1.0, float(n - 1 - i) / float(rel))
+		out[i] = ((2.0 * (phase_a - floorf(phase_a)) - 1.0) * 0.5
+				+ (2.0 * (phase_b - floorf(phase_b)) - 1.0) * 0.35
+				+ (2.0 * (phase_c - floorf(phase_c)) - 1.0) * 0.3) * env * 0.5
+	_lowpass_inplace(out, 1900.0)
+	return out
+
+## Short descending sweep when FRENZY ends (~220 ms).
+static func _synth_frenzy_down() -> PackedFloat32Array:
+	return _sweep(880.0, 165.0, _ms(220), 0.11, 1, 0.5)
+
+## Crunchy low thud plus crackle for a sabotaged (baited) gate (~260 ms).
+static func _synth_sabotage() -> PackedFloat32Array:
+	var out: PackedFloat32Array = _empty(260)
+	_place(out, _sweep(95.0, 38.0, _ms(170), 0.055, 1, 0.6), 0, 1.0)
+	var crackle: PackedFloat32Array = _decay_noise(_ms(120), 9901, 0.025, 0.35)
+	_lowpass_inplace(crackle, 3200.0)
+	_place(out, crackle, _ms(20), 1.0)
+	_place(out, _sweep(140.0, 60.0, _ms(60), 0.03, 1, 0.35), _ms(140), 1.0)
+	return out
+
+## Bright bell chord C6 -> E6 -> G6 for a claimed golden gate (~320 ms).
+## One shared envelope and two sines per note (fundamental + octave shimmer)
+## instead of three _note() calls: the boot-synth budget thanks us.
+static func _synth_golden() -> PackedFloat32Array:
+	var n: int = _ms(320)
+	var out := PackedFloat32Array()
+	out.resize(n)
+	var att: int = maxi(1, _ms(4))
+	var decay_step: float = exp(-1.0 / (float(SAMPLE_RATE) * 0.13))
+	var env: float = 1.0
+	var w1: float = TAU * 1046.5 / float(SAMPLE_RATE)
+	var w2: float = TAU * 1318.51 / float(SAMPLE_RATE)
+	var w3: float = TAU * 1567.98 / float(SAMPLE_RATE)
+	for i: int in n:
+		var e: float = env
+		env *= decay_step
+		if i < att:
+			e *= float(i) / float(att)
+		var t: float = float(i)
+		out[i] = (sin(w1 * t) + 0.5 * sin(2.0 * w1 * t)
+				+ sin(w2 * t) + 0.5 * sin(2.0 * w2 * t)
+				+ sin(w3 * t) + 0.5 * sin(2.0 * w3 * t)) * e * 0.22
+	return out
+
+## Glass-like high noise burst with fast decay for a shattered golden gate (~180 ms).
+static func _synth_shatter() -> PackedFloat32Array:
+	var glass: PackedFloat32Array = _decay_noise(_ms(180), 12347, 0.04, 0.55)
+	_lowpass_inplace(glass, 9500.0)
+	var out: PackedFloat32Array = _empty(180)
+	_place(out, glass, 0, 1.0)
+	_place(out, _sweep(2600.0, 1900.0, _ms(80), 0.015, 1, 0.25), 0, 1.0)
 	return out
 
 ## --- Incremental music job ---
