@@ -142,3 +142,27 @@ What the orchestrator caught while integrating:
 A wrong diagnosis, recorded honestly: in-page `AnalyserNode` taps read 0 for Godot's audio nodes, and c45c912 switched web
 audio to stream playback, claiming the default "sample" playback was silent. A real recording of Chromium's output through
 a private PulseAudio null sink showed both modes audible, so 39fdcec reverted it. Evidence: [battle-v4-report.md](battle-v4-report.md).
+
+## Battle v5: Blitz (2026-12-23)
+
+**Who did what**
+- Orchestrator: Claude Code (Opus 5.5), two `pi-orch` workers at a time. Workers never touched git.
+- The orchestrator wrote the plan, ADR-0021 and all simulation rules, plus every implementation-review fix in the simulation. It also ran the balance ladder and added "closing".
+- agy (Gemini 4 Neon High, herdr terminal `stick-neon`) reviewed the plan and the implementation.
+
+| Wave | Tasks | Models | Commit |
+|---|---|---|---|
+| v5-a | v5-arena-speed; v5-audio | mistral; qwen | 6cc8d0b (with sim), 8ce3aaa |
+| v5-b | v5-gates-hud; v5-crowd-blitz | mistral; qwen | 1cf265a, d274b72 |
+| v5-c | v5-harness-oracle (2 qwen runs truncated at the output limit, then mistral); v5-policy | qwen → mistral; mistral | 11eca98, c87ff0c |
+| v5-d | v5-crowd-fix; v5-ui-fix | qwen; mistral | 439e00a, cf1da7b |
+
+**What the orchestrator caught while integrating**
+- The ladder showed enemy pursuit made doing nothing a winning strategy, so pursuit was replaced with evasion.
+- The dodge-and-hunt policy exposed 30–70 s side-melee stalls, so "closing" was added.
+- The FRENZY shader washed the army out to white, so the tint was retuned.
+- An audio boot test failed while a worker was mid-edit under load; it passed 3/3 later.
+- A full `make check` hit web screenshot timeouts at load 50 from another project's browsers; the rerun passed.
+
+Evidence: [battle-v5-report.md](battle-v5-report.md).
+

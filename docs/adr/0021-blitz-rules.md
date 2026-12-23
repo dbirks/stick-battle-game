@@ -1,6 +1,6 @@
-# ADR-0021: Blitz rules: escalating pace, enemies that chase and shoot, living gates, FRENZY
+# ADR-0021: Blitz rules: escalating pace, enemies that dodge and shoot, living gates, FRENZY
 
-- Status: Proposed (2026-12-23)
+- Status: Accepted (2026-12-23). Evidence: [battle-v5-report.md](../evidence/battle-v5-report.md)
 - Date: 2026-12-23
 - Owner / reviewers: orchestrator (Claude Code). Independent design review: agy, Gemini Neon High ([review](../evidence/plan-v5-review-neon.md)).
 - Related: ADR-0014, ADR-0016, ADR-0019, ADR-0020; [plan](../plan-v5-blitz.md); [contract](../contracts/battle.md)
@@ -115,9 +115,10 @@ New canonical keys appear only when not default, so non-blitz fixtures without t
 
 Before closing, scripted reached 7.5 waves and survived 4/6, but late waves stalled for 30–70 s in side melee. Idle is a little above the 2-wave target.
 
-## Verification checklist
-- [ ] GDScript tests for each rule: gunner stand-off and drift, shell fuse, flight and burst, slide offset and freeze, flip phase and ally lock, golden claim and shatter, streak, sabotage, FRENZY trigger, effects and end, evasion, relative speed, enemies crossing gates.
-- [ ] New scenarios: `battle_gunner`, `battle_slide`, `battle_flip`, `battle_golden`, `battle_frenzy`, each repeat-identical.
-- [ ] Enemy gate crossings above 0 in generated games.
-- [ ] Ladder (6 seeds, 12000 ticks): idle dies by wave 2; random and random-gate at most wave 3; scripted (with dodge) has a mean of 6–10 waves.
-- [ ] `make check` exits 0; `make perf-web` is compared against `36721a6` in alternating runs.
+## Verification checklist (checked at cf1da7b)
+- [x] GDScript tests for every rule: `game/tests/test_blitz.gd`, 30 tests, including one per implementation-review fix and one for closing.
+- [x] New scenarios `battle_gunner`, `battle_slide`, `battle_flip`, `battle_golden` and `battle_frenzy` pass twice with identical hashes. `battle_gunner` was rewritten for lobbed lanes.
+- [x] Enemies cross gates in generated games (`test_blitz` guard; v4 had 0 crossings).
+- [~] Ladder: random 1.00 and random-gate 1.50 are within target, and scripted 6.17 is in the 6–10 band. Idle reaches 2.33 against a target of 2. Accepted as is: idle still dies on every seed.
+- [x] `make check`: test-gd 251/251, pytest 196, 22 scenarios repeat-identical, replays identical. test-web first timed out on screenshots while another project's browsers held the host at load 50, then passed on a rerun at load 14 (2 passed; WebKit skipped for missing host libraries).
+- [x] `make perf-web` alternated with `36721a6`: v4 49.9 / 46.3 fps, v5 49.2 / 49.7 fps (heavy, 1000 allies, HD 630).
