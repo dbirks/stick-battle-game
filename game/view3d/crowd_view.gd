@@ -63,6 +63,33 @@ const PHASE_UNIT: float = TAU / 256.0
 const SOLDIER_FLOATS: int = 20
 ## Quad instances: 12 transform + 4 color.
 const QUAD_FLOATS: int = 16
+## ADR-0021 Blitz: gunners, shells and FRENZY.
+const GUNNER_COLOR: Color = Color("#665a7a")  # dark purple-grey: reads as artillery, not red grunts
+const GUNNER_CROUCH_SCALE: float = 0.72  # gunners stand crouched: lower height scale
+const GUNNER_TUBE_LENGTH: float = 0.55
+const GUNNER_TUBE_THICKNESS: float = 0.13
+const GUNNER_TUBE_HEIGHT: float = 0.42
+const GUNNER_TUBE_FORWARD: float = 0.28
+const GUNNER_TUBE_COLOR: Color = Color("#332c40")
+const MAX_SHELL_LANES: int = BattleRules.MAX_SHELLS
+const LANE_WIDTH: float = 0.96  # BLAST_R * 2 in view metres
+const LANE_Y: float = 0.03
+const IMPACT_DEPTH: float = 0.9  # BLAST_DEPTH in view metres (z 0 .. -900)
+const WARN_BAR_Z: float = -3.0  # bright bar at sim z +3000, visible above the player's thumb
+const WARN_BAR_DEPTH: float = 0.3
+const HAZARD_SCROLL_SPEED: float = 0.55
+const HAZARD_YELLOW: Color = Color("#ffd600")
+const HAZARD_BLACK: Color = Color("#151515")
+const SHELL_ORB_COLOR: Color = Color("#fffde7")
+const SHELL_ORB_RADIUS: float = 0.3
+const SHELL_ARC_HEIGHT: float = 4.0
+const SHELL_TRAIL_COLOR: Color = Color("#fff59d")
+const SHELL_CHARGE_COLOR: Color = Color("#fff9c4")
+const BURST_COLOR_START: Color = Color("#fff9c4")
+const BURST_COLOR_END: Color = Color("#ff8f00")
+const MAX_BURSTS: int = 8
+const BURST_LIFETIME: float = 0.35
+const FRENZY_EASE_TIME: float = 0.2
 
 var ally_mm: MultiMesh
 var enemy_mm: MultiMesh
@@ -86,6 +113,28 @@ var death_effects: Array[Dictionary] = []
 var spark_effects: Array[Dictionary] = []
 var muzzle_effects: Array[Dictionary] = []
 var dust_effects: Array[Dictionary] = []
+## ADR-0021: gunner tubes, shell lanes/orbs/markers and burst rings (fixed pools).
+## frenzy_glow eases 0..1 while state.frenzy_ticks > 0 (tests read it).
+var frenzy_glow: float = 0.0
+var burst_effects: Array[Dictionary] = []
+var tube_instance: MultiMeshInstance3D
+var lane_instance: MultiMeshInstance3D
+var marker_instance: MultiMeshInstance3D
+var warn_instance: MultiMeshInstance3D
+var orb_instance: MultiMeshInstance3D
+var trail_instance: MultiMeshInstance3D
+var charge_instance: MultiMeshInstance3D
+var ring_instance: MultiMeshInstance3D
+var flash_instance: MultiMeshInstance3D
+var tube_mm: MultiMesh
+var lane_mm: MultiMesh
+var marker_mm: MultiMesh
+var warn_mm: MultiMesh
+var orb_mm: MultiMesh
+var trail_mm: MultiMesh
+var charge_mm: MultiMesh
+var ring_mm: MultiMesh
+var flash_mm: MultiMesh
 
 var _world: BattleWorld
 var _ally_material: ShaderMaterial
@@ -131,6 +180,20 @@ var _scratch_deaths: PackedFloat32Array = PackedFloat32Array()
 var _scratch_shadows: PackedFloat32Array = PackedFloat32Array()
 var _scratch_muzzles: PackedFloat32Array = PackedFloat32Array()
 var _scratch_dust: PackedFloat32Array = PackedFloat32Array()
+var _scratch_tubes: PackedFloat32Array = PackedFloat32Array()
+var _scratch_lanes: PackedFloat32Array = PackedFloat32Array()
+var _scratch_markers: PackedFloat32Array = PackedFloat32Array()
+var _scratch_warns: PackedFloat32Array = PackedFloat32Array()
+var _scratch_orbs: PackedFloat32Array = PackedFloat32Array()
+var _scratch_trails: PackedFloat32Array = PackedFloat32Array()
+var _scratch_charges: PackedFloat32Array = PackedFloat32Array()
+var _scratch_rings: PackedFloat32Array = PackedFloat32Array()
+var _scratch_flashes: PackedFloat32Array = PackedFloat32Array()
+## Shell id -> lane far end (the gunner's z at aim time) and pulse phase.
+var _shell_lane_z: Dictionary = {}
+var _shell_pulse: Dictionary = {}
+var _lane_material: StandardMaterial3D
+var _lane_scroll: float = 0.0
 ## Reused x/z visual offsets, shared by soldiers and their shadows. The
 ## jostle oscillators and static per-id variety are derived straight from the
 ## id hash every frame: a position-keyed parameter cache thrashes whenever a
@@ -150,6 +213,8 @@ var _prev_ally_count: int = 0
 var _prev_enemy_count: int = 0
 
 static var _radial_texture_cache: ImageTexture
+static var _hazard_texture_cache: ImageTexture
+static var _ring_texture_cache: ImageTexture
 
 
 func bind(world: BattleWorld) -> void:
@@ -169,6 +234,10 @@ func bind(world: BattleWorld) -> void:
 	_time = 0.0
 	_reset_lean_history()
 	_dust_frame = 0
+	_shell_lane_z.clear()
+	_shell_pulse.clear()
+	_lane_scroll = 0.0
+	frenzy_glow = 0.0
 	_clear_previous()
 	_init_constants()
 	_clear_instances()
@@ -191,11 +260,49 @@ func bind(world: BattleWorld) -> void:
 	shadow_instance = _make_instance("Shadows", quad, _quad_material(true, false, true), true, false)
 	muzzle_instance = _make_instance("Muzzles", quad, _quad_material(true, true, true), true, false)
 	dust_instance = _make_instance("Dust", quad, _quad_material(true, false, true), true, false)
+	var tube_mesh: BoxMesh = BoxMesh.new()
+	tube_mesh.size = Vector3(GUNNER_TUBE_THICKNESS, GUNNER_TUBE_THICKNESS, GUNNER_TUBE_LENGTH)
+	tube_instance = _make_instance("GunnerTubes", tube_mesh, _quad_material(false, false, false), true, false)
+	# Ground hazard quads disable the depth draw like shadows and dust do: at
+	# llvmpipe's depth precision a 3 cm ground offset z-fights away past ~25 m.
+	_lane_material = _quad_material(false, false, true)
+	_lane_material.albedo_texture = _hazard_texture()
+	# Tile the hazard texture along the lane depth instead of stretching it once.
+	_lane_material.uv1_scale = Vector3(1.0, 20.0, 1.0)
+	lane_instance = _make_instance("ShellLanes", quad, _lane_material, true, false)
+	var glow_material: StandardMaterial3D = _quad_material(true, true, true)
+	marker_instance = _make_instance("ImpactMarkers", quad, glow_material, true, false)
+	warn_instance = _make_instance("ShellWarnBars", quad, _quad_material(false, false, true), true, false)
+	trail_instance = _make_instance("ShellTrails", quad, _quad_material(true, true, false), true, false)
+	charge_instance = _make_instance("ShellCharges", quad, _quad_material(true, true, false), true, false)
+	var ring_material: StandardMaterial3D = _quad_material(false, true, true)
+	ring_material.albedo_texture = _ring_texture()
+	ring_instance = _make_instance("BurstRings", quad, ring_material, true, false)
+	flash_instance = _make_instance("BurstFlashes", quad, _quad_material(true, true, true), true, false)
+	var orb_mesh: SphereMesh = SphereMesh.new()
+	orb_mesh.radius = SHELL_ORB_RADIUS
+	orb_mesh.height = SHELL_ORB_RADIUS * 2.0
+	orb_mesh.radial_segments = 8
+	orb_mesh.rings = 4
+	var orb_material: StandardMaterial3D = StandardMaterial3D.new()
+	orb_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	orb_material.albedo_color = Color.WHITE
+	orb_material.vertex_color_use_as_albedo = true
+	orb_instance = _make_instance("ShellOrbs", orb_mesh, orb_material, true, false)
 	health_mm = health_instance.multimesh
 	spark_mm = spark_instance.multimesh
 	shadow_mm = shadow_instance.multimesh
 	muzzle_mm = muzzle_instance.multimesh
 	dust_mm = dust_instance.multimesh
+	tube_mm = tube_instance.multimesh
+	lane_mm = lane_instance.multimesh
+	marker_mm = marker_instance.multimesh
+	warn_mm = warn_instance.multimesh
+	orb_mm = orb_instance.multimesh
+	trail_mm = trail_instance.multimesh
+	charge_mm = charge_instance.multimesh
+	ring_mm = ring_instance.multimesh
+	flash_mm = flash_instance.multimesh
 	var bullet_mesh: CapsuleMesh = CapsuleMesh.new()
 	bullet_mesh.radius = 0.05
 	bullet_mesh.height = 0.7
@@ -220,7 +327,13 @@ func _init_constants() -> void:
 		var basis: Basis = Basis(Vector3.UP, PI).scaled(
 			Vector3.ONE * (FIGURE_SCALE * float(BattleRules.KIND_SIZE[kind])))
 		_enemy_bases.append(_basis_to_floats(basis))
-		var color: Color = ENEMY_COLOR if kind < BattleRules.BRUTE else ENEMY_ARMOR_COLOR
+		var color: Color
+		if kind == BattleRules.GUNNER:
+			color = GUNNER_COLOR
+		elif kind < BattleRules.BRUTE:
+			color = ENEMY_COLOR
+		else:
+			color = ENEMY_ARMOR_COLOR
 		_enemy_colors.append(PackedFloat32Array([color.r, color.g, color.b, color.a]))
 	_shadow_bases.clear()
 	_shadow_bases.append(_flat_basis_floats(SHADOW_WIDTH, SHADOW_DEPTH))
@@ -315,6 +428,24 @@ func _clear_instances() -> void:
 		muzzle_instance.free()
 	if dust_instance != null:
 		dust_instance.free()
+	if tube_instance != null:
+		tube_instance.free()
+	if lane_instance != null:
+		lane_instance.free()
+	if marker_instance != null:
+		marker_instance.free()
+	if warn_instance != null:
+		warn_instance.free()
+	if orb_instance != null:
+		orb_instance.free()
+	if trail_instance != null:
+		trail_instance.free()
+	if charge_instance != null:
+		charge_instance.free()
+	if ring_instance != null:
+		ring_instance.free()
+	if flash_instance != null:
+		flash_instance.free()
 	ally_instance = null
 	enemy_instance = null
 	bullet_instance = null
@@ -324,6 +455,15 @@ func _clear_instances() -> void:
 	shadow_instance = null
 	muzzle_instance = null
 	dust_instance = null
+	tube_instance = null
+	lane_instance = null
+	marker_instance = null
+	warn_instance = null
+	orb_instance = null
+	trail_instance = null
+	charge_instance = null
+	ring_instance = null
+	flash_instance = null
 	ally_mm = null
 	enemy_mm = null
 	bullet_mm = null
@@ -333,6 +473,15 @@ func _clear_instances() -> void:
 	shadow_mm = null
 	muzzle_mm = null
 	dust_mm = null
+	tube_mm = null
+	lane_mm = null
+	marker_mm = null
+	warn_mm = null
+	orb_mm = null
+	trail_mm = null
+	charge_mm = null
+	ring_mm = null
+	flash_mm = null
 
 
 func refresh(events: Array[Dictionary]) -> void:
@@ -347,11 +496,15 @@ func refresh(events: Array[Dictionary]) -> void:
 	_advance_sparks()
 	_advance_muzzles()
 	_advance_dust()
+	_advance_bursts(delta)
 	_update_squad_lean()
+	_update_frenzy(delta)
 	_process_events(events)
 	_emit_marching_dust()
 	_write_allies(ally_mm)
 	_write_enemies(enemy_mm)
+	_write_gunner_tubes(tube_mm)
+	_write_shells(delta)
 	_write_shadows(shadow_mm)
 	_write_health_bars(health_mm)
 	_write_bullets(_world.state.bullets)
@@ -359,6 +512,7 @@ func refresh(events: Array[Dictionary]) -> void:
 	_write_sparks()
 	_write_muzzles()
 	_write_dust()
+	_write_bursts()
 	_cache_previous()
 
 
@@ -377,10 +531,15 @@ func on_restart() -> void:
 	_time = 0.0
 	_reset_lean_history()
 	_dust_frame = 0
+	_shell_lane_z.clear()
+	_shell_pulse.clear()
+	frenzy_glow = 0.0
+	burst_effects.clear()
 	if _world != null:
 		_prev_squad_x = _world.state.squad_x
 	if _ally_material != null:
 		_ally_material.set_shader_parameter("squad_lean", 0.0)
+		_ally_material.set_shader_parameter("frenzy_glow", 0.0)
 	_clear_previous()
 
 
@@ -561,6 +720,8 @@ func _process_events(events: Array[Dictionary]) -> void:
 			if owner >= 0:
 				_hit_fx[owner] = (int(_hit_fx.get(owner, 0)) & 0xFF) | (RECOIL_FRAMES << 8)
 				_evt_shot_owners[owner] = true
+		elif event_type == "shell_burst":
+			_spawn_burst_effect(int(event.get("x", BattleRules.START_X)), int(event.get("hits", 0)))
 	if not _evt_killed.is_empty():
 		_spawn_deaths(_evt_killed, false)
 	if not _evt_gate_losses.is_empty():
@@ -884,6 +1045,9 @@ func _write_enemies(mm: MultiMesh) -> void:
 					y_scale = 1.0 - flash * 0.06
 				elif kind == BattleRules.GRUNT:
 					y_scale = 0.94 + float((h1 >> 21) & 255) * (0.12 / 255.0)
+				if kind == BattleRules.GUNNER:
+					# ADR-0021: gunners crouch, reading as heavy artillery at a glance.
+					y_scale *= GUNNER_CROUCH_SCALE
 				var x_scale: float = base_scale * xz_scale
 				var y_scale_final: float = base_scale * y_scale
 				scratch[offset + 0] = cy * x_scale
@@ -1121,7 +1285,7 @@ func _write_deaths() -> void:
 		var size: float = FIGURE_SCALE * float(BattleRules.KIND_SIZE[kind]) * shrink
 		var basis: Basis = tumble.scaled(Vector3.ONE * size)
 		_write_basis_transform(scratch, offset, basis, origin)
-		var color: Color = ALLY_COLOR if team == BattleRules.ALLY else ENEMY_COLOR
+		var color: Color = ALLY_COLOR if team == BattleRules.ALLY else _death_color(kind)
 		color.a = 1.0 - progress
 		scratch[offset + 12] = color.r
 		scratch[offset + 13] = color.g
@@ -1209,6 +1373,8 @@ func _write_muzzles() -> void:
 		var size: float = MUZZLE_SIZE * (1.0 + progress * 0.25)
 		if weapon == BattleRules.HEAVY:
 			size *= 1.5
+		# FRENZY (ADR-0021): muzzle flashes read bigger while the army glows.
+		size *= 1.0 + 0.5 * frenzy_glow
 		var origin: Vector3 = effect["position"]
 		scratch[offset + 0] = size
 		scratch[offset + 1] = 0.0
@@ -1314,6 +1480,312 @@ func _write_dust() -> void:
 		offset += QUAD_FLOATS
 	dust_mm.buffer = scratch
 	_scratch_dust = scratch
+
+
+## FRENZY (ADR-0021): allies glow hot orange-gold; the glow eases over ~0.2 s.
+func _update_frenzy(delta: float) -> void:
+	var target: float = 1.0 if _world.state.frenzy_ticks > 0 else 0.0
+	var step: float = delta / FRENZY_EASE_TIME
+	if frenzy_glow < target:
+		frenzy_glow = minf(frenzy_glow + step, target)
+	elif frenzy_glow > target:
+		frenzy_glow = maxf(frenzy_glow - step, target)
+	if _ally_material != null:
+		_ally_material.set_shader_parameter("frenzy_glow", frenzy_glow)
+
+
+func _advance_bursts(delta: float) -> void:
+	var index: int = burst_effects.size() - 1
+	while index >= 0:
+		var age: float = float(burst_effects[index]["age"]) + delta
+		if age < BURST_LIFETIME:
+			burst_effects[index]["age"] = age
+		else:
+			burst_effects.remove_at(index)
+		index -= 1
+
+
+func _spawn_burst_effect(x: int, hits: int) -> void:
+	while burst_effects.size() >= MAX_BURSTS:
+		burst_effects.pop_front()
+	burst_effects.append({"x": x, "hits": hits, "age": 0.0})
+
+
+func _prune_shell_maps(shells: ShellList) -> void:
+	var ids: PackedInt32Array = shells.id
+	for key: Variant in _shell_lane_z.keys():
+		var alive: bool = false
+		for i: int in ids.size():
+			if ids[i] == int(key):
+				alive = true
+				break
+		if not alive:
+			_shell_lane_z.erase(int(key))
+			_shell_pulse.erase(int(key))
+
+
+## Flat ground quad: width along X, depth along Z, constant basis columns.
+func _write_flat_quad(buffer: PackedFloat32Array, offset: int, width: float, depth: float,
+		origin: Vector3) -> void:
+	buffer[offset + 0] = width
+	buffer[offset + 1] = 0.0
+	buffer[offset + 2] = 0.0
+	buffer[offset + 3] = origin.x
+	# Row-major basis rows matching _flat_basis_floats: local X -> +X*width,
+	# local Y -> -Z*depth, local Z (normal) -> +Y.
+	buffer[offset + 4] = 0.0
+	buffer[offset + 5] = 0.0
+	buffer[offset + 6] = 1.0
+	buffer[offset + 7] = origin.y
+	buffer[offset + 8] = 0.0
+	buffer[offset + 9] = -depth
+	buffer[offset + 10] = 0.0
+	buffer[offset + 11] = origin.z
+
+
+func _death_color(kind: int) -> Color:
+	var packed: PackedFloat32Array = _enemy_colors[kind]
+	return Color(packed[0], packed[1], packed[2], packed[3])
+
+
+## ADR-0021: one stubby tube per gunner soldier on its shoulder, aimed at the
+## squad. Only gunner groups are iterated; shells and other soldiers are untouched.
+func _write_gunner_tubes(mm: MultiMesh) -> void:
+	var count: int = 0
+	for group: EnemyGroup in _world.state.groups:
+		if group.kind == BattleRules.GUNNER:
+			count += group.soldiers.size()
+	var scratch: PackedFloat32Array = _grow_plain(_scratch_tubes, count * QUAD_FLOATS)
+	mm.instance_count = count
+	mm.visible_instance_count = count
+	if count > 0:
+		var squad_x: int = _world.state.squad_x
+		var offset: int = 0
+		for group: EnemyGroup in _world.state.groups:
+			if group.kind != BattleRules.GUNNER:
+				continue
+			var soldiers: Troops = group.soldiers
+			var xs: PackedInt32Array = soldiers.x
+			var zs: PackedInt32Array = soldiers.z
+			for i: int in soldiers.size():
+				var yaw: float = atan2(float(squad_x - xs[i]), float(zs[i]))
+				var sin_yaw: float = sin(yaw)
+				var cos_yaw: float = cos(yaw)
+				var origin: Vector3 = Vector3(
+						float(xs[i] - BattleRules.START_X) / 1000.0 + sin_yaw * GUNNER_TUBE_FORWARD,
+						GUNNER_TUBE_HEIGHT,
+						-float(zs[i]) / 1000.0 + cos_yaw * GUNNER_TUBE_FORWARD)
+				var basis: Basis = Basis(Vector3.UP, yaw) * Basis.from_scale(Vector3(
+						GUNNER_TUBE_THICKNESS, GUNNER_TUBE_THICKNESS, GUNNER_TUBE_LENGTH))
+				_write_basis_transform(scratch, offset, basis, origin)
+				scratch[offset + 12] = GUNNER_TUBE_COLOR.r
+				scratch[offset + 13] = GUNNER_TUBE_COLOR.g
+				scratch[offset + 14] = GUNNER_TUBE_COLOR.b
+				scratch[offset + 15] = GUNNER_TUBE_COLOR.a
+				offset += QUAD_FLOATS
+	mm.buffer = scratch
+	_scratch_tubes = scratch
+
+
+## ADR-0021: fixed pools of MAX_SHELLS lanes, orbs, rings and markers, written
+## straight from the shell SoA list. No per-soldier work, no per-frame allocation.
+func _write_shells(delta: float) -> void:
+	var shells: ShellList = _world.state.shells
+	var count: int = shells.size()
+	if _shell_lane_z.size() != count:
+		_prune_shell_maps(shells)
+	var ids: PackedInt32Array = shells.id
+	var xs: PackedInt32Array = shells.x
+	var zs: PackedInt32Array = shells.z
+	var fuses: PackedInt32Array = shells.fuse
+	var lane_scratch: PackedFloat32Array = _grow_plain(_scratch_lanes, MAX_SHELL_LANES * QUAD_FLOATS)
+	var marker_scratch: PackedFloat32Array = _grow_plain(_scratch_markers, MAX_SHELL_LANES * QUAD_FLOATS)
+	var warn_scratch: PackedFloat32Array = _grow_plain(_scratch_warns, MAX_SHELL_LANES * QUAD_FLOATS)
+	var orb_scratch: PackedFloat32Array = _grow_plain(_scratch_orbs, MAX_SHELL_LANES * QUAD_FLOATS)
+	var trail_scratch: PackedFloat32Array = _grow_plain(_scratch_trails, MAX_SHELL_LANES * QUAD_FLOATS)
+	var charge_scratch: PackedFloat32Array = _grow_plain(_scratch_charges, MAX_SHELL_LANES * QUAD_FLOATS)
+	var lane_offset: int = 0
+	var marker_offset: int = 0
+	var warn_offset: int = 0
+	var orb_offset: int = 0
+	var trail_offset: int = 0
+	var charge_offset: int = 0
+	var flying: int = 0
+	var aiming: int = 0
+	var stand_z: float = float(BattleRules.GUNNER_STAND_Z)
+	var fuse_total: float = float(BattleRules.SHELL_FUSE)
+	for i: int in count:
+		var id: int = ids[i]
+		var z: int = zs[i]
+		var x_view: float = float(xs[i] - BattleRules.START_X) / 1000.0
+		if not _shell_lane_z.has(id):
+			# First sight of this shell: the lane is fixed at the gunner's z.
+			_shell_lane_z[id] = z
+		var aim_z: int = int(_shell_lane_z[id])
+		var proximity: float = clampf(1.0 - float(aim_z) / stand_z, 0.0, 1.0)
+		# Alpha pulses faster as the shell gets closer to the army.
+		var phase: float = fposmod(float(_shell_pulse.get(id, 0.0))
+				+ (1.2 + 3.8 * proximity) * delta, 1.0)
+		_shell_pulse[id] = phase
+		var pulse: float = 0.5 + 0.5 * sin(TAU * phase)
+		# Hazard lane: gunner z down to the front line, stripes scroll toward it.
+		var lane_depth: float = maxf(float(aim_z) / 1000.0, 0.5)
+		_write_flat_quad(lane_scratch, lane_offset, LANE_WIDTH, lane_depth,
+				Vector3(x_view, LANE_Y, -float(aim_z) / 2000.0))
+		lane_scratch[lane_offset + 12] = 1.0
+		lane_scratch[lane_offset + 13] = 1.0
+		lane_scratch[lane_offset + 14] = 1.0
+		lane_scratch[lane_offset + 15] = 0.45 + 0.5 * pulse
+		lane_offset += QUAD_FLOATS
+		# Impact-zone marker (z 0 .. -900): bright and pulsing, visible above the thumb.
+		_write_flat_quad(marker_scratch, marker_offset, LANE_WIDTH * 1.15, IMPACT_DEPTH * 1.2,
+				Vector3(x_view, 0.035, IMPACT_DEPTH * 0.5))
+		marker_scratch[marker_offset + 12] = 1.0
+		marker_scratch[marker_offset + 13] = 0.85
+		marker_scratch[marker_offset + 14] = 0.15
+		marker_scratch[marker_offset + 15] = 0.55 + 0.45 * pulse
+		marker_offset += QUAD_FLOATS
+		# Bright yellow warning bar across the lane at sim z +3000.
+		_write_flat_quad(warn_scratch, warn_offset, LANE_WIDTH * 1.1, WARN_BAR_DEPTH,
+				Vector3(x_view, 0.045, WARN_BAR_Z))
+		warn_scratch[warn_offset + 12] = HAZARD_YELLOW.r
+		warn_scratch[warn_offset + 13] = HAZARD_YELLOW.g
+		warn_scratch[warn_offset + 14] = HAZARD_YELLOW.b
+		warn_scratch[warn_offset + 15] = 0.5 + 0.5 * pulse
+		warn_offset += QUAD_FLOATS
+		if fuses[i] > 0:
+			# Charging glow at the gunner's muzzle while the fuse burns down.
+			var charge_progress: float = 1.0 - float(fuses[i]) / fuse_total
+			var charge_size: float = 0.3 + 0.3 * charge_progress
+			_write_flat_quad(charge_scratch, charge_offset, charge_size, charge_size,
+					Vector3(x_view, GUNNER_TUBE_HEIGHT, -float(z) / 1000.0 + 0.35))
+			charge_scratch[charge_offset + 12] = SHELL_CHARGE_COLOR.r
+			charge_scratch[charge_offset + 13] = SHELL_CHARGE_COLOR.g
+			charge_scratch[charge_offset + 14] = SHELL_CHARGE_COLOR.b
+			charge_scratch[charge_offset + 15] = (0.35 + 0.65 * charge_progress) * (0.6 + 0.4 * pulse)
+			charge_offset += QUAD_FLOATS
+			aiming += 1
+		else:
+			# Flying orb on its 0..4 m arc, with a short additive trail behind it.
+			var progress: float = clampf(1.0 - float(z) / stand_z, 0.0, 1.0)
+			var y: float = SHELL_ARC_HEIGHT * sin(PI * progress)
+			var z_view: float = -float(z) / 1000.0
+			orb_scratch[orb_offset + 0] = 1.0
+			orb_scratch[orb_offset + 5] = 1.0
+			orb_scratch[orb_offset + 10] = 1.0
+			orb_scratch[orb_offset + 3] = x_view
+			orb_scratch[orb_offset + 7] = y
+			orb_scratch[orb_offset + 11] = z_view
+			orb_scratch[orb_offset + 12] = SHELL_ORB_COLOR.r
+			orb_scratch[orb_offset + 13] = SHELL_ORB_COLOR.g
+			orb_scratch[orb_offset + 14] = SHELL_ORB_COLOR.b
+			orb_scratch[orb_offset + 15] = 1.0
+			orb_offset += QUAD_FLOATS
+			_write_flat_quad(trail_scratch, trail_offset, 0.3, 1.2, Vector3(x_view, y, z_view - 0.5))
+			trail_scratch[trail_offset + 12] = SHELL_TRAIL_COLOR.r
+			trail_scratch[trail_offset + 13] = SHELL_TRAIL_COLOR.g
+			trail_scratch[trail_offset + 14] = SHELL_TRAIL_COLOR.b
+			trail_scratch[trail_offset + 15] = 0.45
+			trail_offset += QUAD_FLOATS
+			flying += 1
+	# The stripe texture scrolls toward the army.
+	_lane_scroll = fposmod(_lane_scroll + delta * HAZARD_SCROLL_SPEED, 1.0)
+	_lane_material.uv1_offset = Vector3(0.0, _lane_scroll, 0.0)
+	# Fixed pools: instance_count stays at MAX_SHELLS; only the visible span moves.
+	lane_mm.instance_count = MAX_SHELL_LANES
+	lane_mm.visible_instance_count = count
+	lane_mm.buffer = lane_scratch
+	_scratch_lanes = lane_scratch
+	marker_mm.instance_count = MAX_SHELL_LANES
+	marker_mm.visible_instance_count = count
+	marker_mm.buffer = marker_scratch
+	_scratch_markers = marker_scratch
+	warn_mm.instance_count = MAX_SHELL_LANES
+	warn_mm.visible_instance_count = count
+	warn_mm.buffer = warn_scratch
+	_scratch_warns = warn_scratch
+	orb_mm.instance_count = MAX_SHELL_LANES
+	orb_mm.visible_instance_count = flying
+	orb_mm.buffer = orb_scratch
+	_scratch_orbs = orb_scratch
+	trail_mm.instance_count = MAX_SHELL_LANES
+	trail_mm.visible_instance_count = flying
+	trail_mm.buffer = trail_scratch
+	_scratch_trails = trail_scratch
+	charge_mm.instance_count = MAX_SHELL_LANES
+	charge_mm.visible_instance_count = aiming
+	charge_mm.buffer = charge_scratch
+	_scratch_charges = charge_scratch
+
+
+## shell_burst: an expanding shockwave ring (radius to BLAST_R) and a flash;
+## a burst that hit allies flashes bigger.
+func _write_bursts() -> void:
+	var count: int = burst_effects.size()
+	var ring_scratch: PackedFloat32Array = _grow_plain(_scratch_rings, MAX_BURSTS * QUAD_FLOATS)
+	var flash_scratch: PackedFloat32Array = _grow_plain(_scratch_flashes, MAX_BURSTS * QUAD_FLOATS)
+	var ring_offset: int = 0
+	var flash_offset: int = 0
+	for effect: Dictionary in burst_effects:
+		var progress: float = clampf(float(effect["age"]) / BURST_LIFETIME, 0.0, 1.0)
+		var origin: Vector3 = Vector3(
+				float(int(effect["x"]) - BattleRules.START_X) / 1000.0, 0.05, IMPACT_DEPTH * 0.5)
+		var ring_size: float = 0.4 + 1.1 * progress
+		_write_flat_quad(ring_scratch, ring_offset, ring_size, ring_size, origin)
+		var color: Color = BURST_COLOR_START.lerp(BURST_COLOR_END, progress)
+		color.a = (1.0 - progress) * 0.9
+		ring_scratch[ring_offset + 12] = color.r
+		ring_scratch[ring_offset + 13] = color.g
+		ring_scratch[ring_offset + 14] = color.b
+		ring_scratch[ring_offset + 15] = color.a
+		ring_offset += QUAD_FLOATS
+		var hits: int = int(effect["hits"])
+		var flash_size: float = 0.6 + (1.8 if hits > 0 else 1.0) * progress
+		_write_flat_quad(flash_scratch, flash_offset, flash_size, flash_size, origin)
+		var flash_color: Color = Color(1.0, 0.98, 0.85).lerp(Color("#ff7043"), progress)
+		flash_color.a = (1.0 - progress) * (1.0 - progress) * (0.95 if hits > 0 else 0.7)
+		flash_scratch[flash_offset + 12] = flash_color.r
+		flash_scratch[flash_offset + 13] = flash_color.g
+		flash_scratch[flash_offset + 14] = flash_color.b
+		flash_scratch[flash_offset + 15] = flash_color.a
+		flash_offset += QUAD_FLOATS
+	ring_mm.instance_count = MAX_BURSTS
+	ring_mm.visible_instance_count = count
+	ring_mm.buffer = ring_scratch
+	_scratch_rings = ring_scratch
+	flash_mm.instance_count = MAX_BURSTS
+	flash_mm.visible_instance_count = count
+	flash_mm.buffer = flash_scratch
+	_scratch_flashes = flash_scratch
+
+
+## Diagonal yellow/black hazard stripes for shell lanes (static cache).
+static func _hazard_texture() -> ImageTexture:
+	if _hazard_texture_cache != null:
+		return _hazard_texture_cache
+	var image: Image = Image.create(64, 64, false, Image.FORMAT_RGBA8)
+	for y: int in 64:
+		for x: int in 64:
+			image.set_pixel(x, y, HAZARD_YELLOW if (((x + y) >> 4) & 1) == 0 else HAZARD_BLACK)
+	_hazard_texture_cache = ImageTexture.create_from_image(image)
+	return _hazard_texture_cache
+
+
+## Soft annulus for burst shockwave rings (static cache).
+static func _ring_texture() -> ImageTexture:
+	if _ring_texture_cache != null:
+		return _ring_texture_cache
+	var image: Image = Image.create(64, 64, false, Image.FORMAT_RGBA8)
+	image.fill(Color(1.0, 1.0, 1.0, 0.0))
+	for y: int in 64:
+		for x: int in 64:
+			var nx: float = (float(x) + 0.5) / 32.0 - 1.0
+			var ny: float = (float(y) + 0.5) / 32.0 - 1.0
+			var r: float = sqrt(nx * nx + ny * ny)
+			var alpha: float = smoothstep(0.58, 0.74, r) * (1.0 - smoothstep(0.84, 1.0, r))
+			image.set_pixel(x, y, Color(1.0, 1.0, 1.0, alpha))
+	_ring_texture_cache = ImageTexture.create_from_image(image)
+	return _ring_texture_cache
 
 
 func _map_position(x: int, z: int) -> Vector3:

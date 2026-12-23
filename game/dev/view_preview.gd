@@ -1,7 +1,7 @@
 extends Node3D
 ## Dev-only preview for view workers (contract "View"). Builds a sample battle state by hand,
 ## or runs the real sim with --live, mounts whichever view3d parts exist, and can save a screenshot.
-## Args after `--`: --shot=<abs png path> --ticks=<n> --live --seed=<n>
+## Args after `--`: --shot=<abs png path> --ticks=<n> --live --seed=<n> --frenzy
 
 const PARTS: Array[String] = ["res://view3d/arena_view.gd", "res://view3d/crowd_view.gd", "res://view3d/gate_view.gd", "res://view3d/hud.gd"]
 
@@ -10,6 +10,7 @@ var views: Array[Node] = []
 var shot_path: String = ""
 var frames: int = 0
 var live: bool = false
+var frenzy: bool = false  # --frenzy: hold state.frenzy_ticks up (ADR-0021 look review)
 
 func _ready() -> void:
 	var ticks: int = 0
@@ -23,6 +24,8 @@ func _ready() -> void:
 			seed = int(a.get_slice("=", 1))
 		elif a == "--live":
 			live = true
+		elif a == "--frenzy":
+			frenzy = true
 	if live:
 		world.reset(seed, {"allies": 40})
 		for i: int in ticks:
@@ -48,6 +51,8 @@ func _ready() -> void:
 
 func _process(_delta: float) -> void:
 	var events: Array[Dictionary] = []
+	if frenzy:
+		world.state.frenzy_ticks = BattleRules.FRENZY_TICKS
 	if live and world.state.phase == "running":
 		events = world.step()
 	for v: Node in views:

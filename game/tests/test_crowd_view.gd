@@ -389,8 +389,11 @@ func _reference_soldier_buffer(view: CrowdView, armies: Array, team: int, flashe
 					y_scale *= 1.0 - flash * 0.06
 				elif kind == BattleRules.GRUNT:
 					y_scale *= view._height_scale(id)
-				color = (CrowdView.ENEMY_COLOR if kind < BattleRules.BRUTE
-						else CrowdView.ENEMY_ARMOR_COLOR)
+				if kind == BattleRules.GUNNER:
+					y_scale *= CrowdView.GUNNER_CROUCH_SCALE
+				color = (CrowdView.GUNNER_COLOR if kind == BattleRules.GUNNER
+						else (CrowdView.ENEMY_COLOR if kind < BattleRules.BRUTE
+								else CrowdView.ENEMY_ARMOR_COLOR))
 			var rotation: Basis = Basis(Vector3.UP, yaw)
 			var basis: Basis = rotation * Basis.from_scale(Vector3(x_scale, y_scale, z_scale))
 			var origin: Vector3 = Vector3(
@@ -819,10 +822,154 @@ func test_big_enemy_basis_preserves_kind_size() -> void:
 	for kind: int in range(BattleRules.BRUTE, BattleRules.KIND_SIZE.size()):
 		var offset: int = (kind - BattleRules.BRUTE) * CrowdView.SOLDIER_FLOATS
 		var scale: float = CrowdView.FIGURE_SCALE * float(BattleRules.KIND_SIZE[kind])
+		var expected_y: float = scale
+		if kind == BattleRules.GUNNER:
+			# ADR-0021: gunners crouch, so their height scale is reduced.
+			expected_y *= CrowdView.GUNNER_CROUCH_SCALE
 		var x_length: float = Vector3(buffer[offset], buffer[offset + 4], buffer[offset + 8]).length()
 		var y_length: float = Vector3(buffer[offset + 1], buffer[offset + 5], buffer[offset + 9]).length()
 		var z_length: float = Vector3(buffer[offset + 2], buffer[offset + 6], buffer[offset + 10]).length()
 		assert_true(absf(x_length - scale) < 0.0001, "big enemy x scale is KIND_SIZE")
-		assert_true(absf(y_length - scale) < 0.0001, "big enemy y scale is KIND_SIZE")
+		assert_true(absf(y_length - expected_y) < 0.0001, "big enemy y scale is KIND_SIZE (gunner crouches)")
 		assert_true(absf(z_length - scale) < 0.0001, "big enemy z scale is KIND_SIZE")
+	view.free()
+
+
+## ADR-0021 gunner: dark purple-grey tint (never red), crouched height, one
+## shoulder tube per soldier aimed at the squad, health bar like other big kinds.
+func test_gunner_tint_crouch_and_tube() -> void:
+	var world: BattleWorld = BattleWorld.new()
+	world.reset(97, {"allies": 5})
+	var group: EnemyGroup = EnemyGroup.new(world.state.new_id(), 4600,
+			BattleRules.GUNNER_STAND_Z, 0, 0, BattleRules.GUNNER)
+	for i: int in 3:
+		group.soldiers.add(world.state.new_id(), 4200 + i * BattleRules.SPACING * 2,
+				BattleRules.GUNNER_STAND_Z, BattleRules.KIND_HP[BattleRules.GUNNER], BattleRules.GUNNER)
+	world.state.groups.append(group)
+	var view: CrowdView = CrowdView.new()
+	view.bind(world)
+	view.refresh([])
+	assert_eq(view.enemy_mm.visible_instance_count, 3, "one instance per gunner")
+	var buffer: PackedFloat32Array = view.enemy_mm.buffer
+	var scale: float = CrowdView.FIGURE_SCALE * float(BattleRules.KIND_SIZE[BattleRules.GUNNER])
+	assert_true(CrowdView.GUNNER_COLOR.r < CrowdView.ENEMY_COLOR.r, "gunner tint is not red")
+	for i: int in 3:
+		var offset: int = i * CrowdView.SOLDIER_FLOATS
+		assert_true(absf(buffer[offset + 12] - CrowdView.GUNNER_COLOR.r) < 0.0001, "gunner tint r")
+		assert_true(absf(buffer[offset + 13] - CrowdView.GUNNER_COLOR.g) < 0.0001, "gunner tint g")
+		assert_true(absf(buffer[offset + 14] - CrowdView.GUNNER_COLOR.b) < 0.0001, "gunner tint b")
+		var x_length: float = Vector3(buffer[offset], buffer[offset + 4], buffer[offset + 8]).length()
+		var y_length: float = Vector3(buffer[offset + 1], buffer[offset + 5], buffer[offset + 9]).length()
+		assert_true(absf(x_length - scale) < 0.0001, "gunner keeps KIND_SIZE x scale")
+		assert_true(absf(y_length - scale * CrowdView.GUNNER_CROUCH_SCALE) < 0.0001, "gunner crouches")
+	assert_eq(view.tube_mm.visible_instance_count, 3, "one tube per gunner")
+	assert_eq(view.tube_mm.instance_count, 3, "tube pool holds the gunners")
+	var tube_buffer: PackedFloat32Array = view.tube_mm.buffer
+	assert_true(absf(tube_buffer[7] - CrowdView.GUNNER_TUBE_HEIGHT) < 0.0001, "tube sits at shoulder height")
+	# The squad (squad_x 5000) is in front: the tube leans toward the player (+z view).
+	assert_true(tube_buffer[11] > -float(BattleRules.GUNNER_STAND_Z) / 1000.0 + 0.2,
+			"tube points at the player")
+	assert_eq(view.health_mm.visible_instance_count, 3, "gunner health bars like other big kinds")
+	view.free()
+
+
+## One aiming shell draws exactly one hazard lane at its x (plus impact marker,
+## warning bar and muzzle charge); after its burst the lane is gone and a ring shows.
+func test_shell_lane_aims_and_bursts() -> void:
+	var world: BattleWorld = BattleWorld.new()
+	world.reset(101, {"allies": 30})
+	var view: CrowdView = CrowdView.new()
+	view.bind(world)
+	var owner: int = world.state.new_id()
+	world.state.shells.add(900, 4000, BattleRules.GUNNER_STAND_Z, BattleRules.SHELL_FUSE, owner)
+	view.refresh([])
+	assert_eq(view.lane_mm.visible_instance_count, 1, "one lane per aiming shell")
+	assert_eq(view.marker_mm.visible_instance_count, 1, "one impact marker")
+	assert_eq(view.warn_mm.visible_instance_count, 1, "one warning bar")
+	assert_eq(view.charge_mm.visible_instance_count, 1, "aiming shell charges at the muzzle")
+	assert_eq(view.orb_mm.visible_instance_count, 0, "aiming shell has no orb")
+	var lane: PackedFloat32Array = view.lane_mm.buffer
+	assert_true(absf(lane[3] - float(4000 - BattleRules.START_X) / 1000.0) < 0.0001, "lane at shell x")
+	assert_true(absf(lane[11] + float(BattleRules.GUNNER_STAND_Z) / 2000.0) < 0.0001,
+			"lane spans gunner z to the front line")
+	assert_true(absf(lane[0] - CrowdView.LANE_WIDTH) < 0.0001, "lane is BLAST_R*2 wide")
+	var warn: PackedFloat32Array = view.warn_mm.buffer
+	assert_true(absf(warn[11] - CrowdView.WARN_BAR_Z) < 0.0001, "warning bar sits at z +3000")
+	# Burst: the shell leaves the list; its lane disappears and a ring appears.
+	var keep: PackedByteArray = PackedByteArray()
+	keep.resize(world.state.shells.size())
+	world.state.shells.compact(keep)
+	view.refresh([{"type": "shell_burst", "id": 900, "x": 4000, "hits": 4}])
+	assert_eq(view.lane_mm.visible_instance_count, 0, "lane gone after burst")
+	assert_eq(view.marker_mm.visible_instance_count, 0, "marker gone after burst")
+	assert_eq(view.warn_mm.visible_instance_count, 0, "warning bar gone after burst")
+	assert_eq(view.ring_mm.visible_instance_count, 1, "burst ring appears")
+	assert_eq(view.flash_mm.visible_instance_count, 1, "burst flash appears")
+	for i: int in 25:
+		view.refresh([])
+	assert_eq(view.ring_mm.visible_instance_count, 0, "ring fades out")
+	# A flying shell (fuse 0) shows an orb and trail instead of a charge.
+	world.state.shells.add(901, 5000, 9000, 0, owner)
+	view.refresh([])
+	assert_eq(view.orb_mm.visible_instance_count, 1, "flying shell orb")
+	assert_eq(view.trail_mm.visible_instance_count, 1, "flying shell trail")
+	assert_eq(view.charge_mm.visible_instance_count, 0, "flying shell has no charge")
+	assert_eq(view.lane_mm.visible_instance_count, 1, "flying shell keeps its lane")
+	var orb: PackedFloat32Array = view.orb_mm.buffer
+	assert_true(orb[7] > 2.5, "orb rides its height arc")
+	assert_true(absf(orb[3] - float(5000 - BattleRules.START_X) / 1000.0) < 0.0001, "orb at shell x")
+	view.free()
+
+
+## Eight shells fill the fixed pools; the pools never grow beyond MAX_SHELLS.
+func test_shell_pools_capped_at_max_shells() -> void:
+	var world: BattleWorld = BattleWorld.new()
+	world.reset(103, {"allies": 10})
+	var view: CrowdView = CrowdView.new()
+	view.bind(world)
+	for i: int in BattleRules.MAX_SHELLS:
+		world.state.shells.add(1000 + i, 1500 + i * 800, BattleRules.GUNNER_STAND_Z,
+				(BattleRules.SHELL_FUSE - i) if i < 5 else 0, 500 + i)
+	view.refresh([])
+	assert_eq(view.lane_mm.instance_count, BattleRules.MAX_SHELLS, "lane pool is fixed at 8")
+	assert_eq(view.lane_mm.visible_instance_count, BattleRules.MAX_SHELLS, "eight lanes")
+	assert_eq(view.lane_mm.buffer.size(), BattleRules.MAX_SHELLS * CrowdView.QUAD_FLOATS,
+			"16 floats per lane")
+	assert_eq(view.orb_mm.visible_instance_count, 3, "three flying orbs")
+	assert_eq(view.charge_mm.visible_instance_count, 5, "five charging shells")
+	assert_eq(view.marker_mm.instance_count, BattleRules.MAX_SHELLS, "marker pool is fixed at 8")
+	assert_eq(view.warn_mm.instance_count, BattleRules.MAX_SHELLS, "warn pool is fixed at 8")
+	assert_eq(view.trail_mm.instance_count, BattleRules.MAX_SHELLS, "trail pool is fixed at 8")
+	var keep: PackedByteArray = PackedByteArray()
+	keep.resize(world.state.shells.size())
+	world.state.shells.compact(keep)
+	view.refresh([])
+	assert_eq(view.lane_mm.instance_count, BattleRules.MAX_SHELLS, "pools never grow or shrink")
+	assert_eq(view.lane_mm.visible_instance_count, 0, "lanes clear with the shells")
+	view.free()
+
+
+## FRENZY: frenzy_glow eases in while state.frenzy_ticks > 0 and back to exactly
+## 0 afterwards; the ally shader uniform mirrors it.
+func test_frenzy_glow_eases_in_and_out() -> void:
+	var world: BattleWorld = BattleWorld.new()
+	world.reset(107, {"allies": 10})
+	var view: CrowdView = CrowdView.new()
+	view.bind(world)
+	view.refresh([])
+	assert_eq(view.frenzy_glow, 0.0, "no glow outside FRENZY")
+	world.state.frenzy_ticks = BattleRules.FRENZY_TICKS
+	view.refresh([])
+	assert_true(view.frenzy_glow > 0.0, "glow eases in")
+	for i: int in 20:
+		view.refresh([])
+	assert_true(view.frenzy_glow > 0.99, "glow saturates during FRENZY")
+	var material: ShaderMaterial = view.ally_instance.material_override as ShaderMaterial
+	assert_true(absf(float(material.get_shader_parameter("frenzy_glow")) - view.frenzy_glow) < 0.0001,
+			"shader uniform mirrors frenzy_glow")
+	world.state.frenzy_ticks = 0
+	for i: int in 20:
+		view.refresh([])
+	assert_eq(view.frenzy_glow, 0.0, "glow returns to exactly 0 after FRENZY")
+	assert_eq(float(material.get_shader_parameter("frenzy_glow")), 0.0, "shader uniform cleared")
 	view.free()

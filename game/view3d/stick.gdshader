@@ -3,6 +3,7 @@ render_mode cull_back, diffuse_lambert, specular_disabled;
 
 uniform float squad_lean = 0.0;
 uniform float is_enemy = 0.0;
+uniform float frenzy_glow = 0.0;
 uniform int ally_cols = 1;
 uniform int lean_cursor = 0;
 uniform float lean_history[32];
@@ -196,6 +197,14 @@ void fragment() {
 	}
 	color = mix(color, vec3(1.0), clamp(v_flash, 0.0, 1.0) * 0.45);
 	vec3 emission = rim_color * fresnel * 0.25;
+	if (enemy < 0.5 && frenzy_glow > 0.001) {
+		// FRENZY (ADR-0021): allies glow hot orange-gold, pulsing at ~4 Hz.
+		// Saturated base colour with modest emission: strong emission on top of the warm FRENZY
+		// sky light blew the army out to near-white in review renders.
+		float frenzy_pulse = 0.7 + 0.3 * sin(TIME * 25.1327);
+		color = mix(color, vec3(1.0, 0.42, 0.02), frenzy_glow * 0.85);
+		emission += vec3(0.9, 0.3, 0.0) * frenzy_glow * frenzy_pulse * 0.3;
+	}
 	if (part > 4.5 && part < 5.5) {
 		emission += base * mix(0.18, 0.42, enemy);
 	}
