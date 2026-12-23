@@ -7,12 +7,6 @@ config/name="Stick Battle"
 run/main_scene="res://scenes/battle.tscn"
 config/features=PackedStringArray("4.7", "GL Compatibility")
 
-[audio]
-
-; Web builds mix in Godot's own audio worklet. The default "sample" playback outputs silence here
-; (probed 2026-12-23: AudioBufferSources started, output peak 0; with stream playback the peak is 1.0).
-general/default_playback_type.web=0
-
 [autoload]
 
 DevLoader="*res://boot/dev_loader.gd"
