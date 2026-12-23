@@ -121,3 +121,24 @@ Orchestrator: Antigravity (`Gemini Helium`) with a one-shot creative brainstorm 
 Findings caught by visual inspection & Glimmer: CCW inside-out winding in `stick_mesh.gd` (fixed via `_tri()`), terrain mint gap & hard road end (`v3-arena-polish`), `BILLBOARD_PARTICLES` blowing `GateSparkles` up to 1 m squares (`v31-gates-fx`), distant `fixed_size` pickup ballooning over closer strips/boss (`v31-gates-fx`), and pure-white hit flash washing out armored giants (`v31-chars-flash`). Evidence: [battle-v3-report.md](battle-v3-report.md).
 
 | v3.2 glyphs/life/perf | v32-hud-icons, v32-gate-icons, v32-arena-life; v32-crowd-perf | mistral ×3; qwen | (v3.2 commit) |
+
+## Battle v4: faster, louder, organic, fairer (2026-12-23)
+
+Orchestrator: Claude Code (Opus 5.5), two `pi-orch` workers at a time (owner's request). Workers never touched git.
+The orchestrator did the simulation work itself (ADR-0019 pacing, ADR-0020 balance, `idle` policy), the branding art,
+and the web audio investigation.
+
+| Wave | Tasks | Models | Commit |
+|---|---|---|---|
+| v4-a | v4-organic-crowd; v4-loud-audio (+ resume: incremental music build) | mistral; qwen | febb973, 58b32a7 |
+| v4-b | v4-hud-fun; v4-gate-badges | mistral; qwen | 8eee73c, 4c7dfbe |
+| v4-c | v4-perf | qwen | 980ccd8 |
+
+What the orchestrator caught while integrating:
+- A flaky 200 ms boot-synth test. The worker was resumed to build the music in chunks over frames, not to loosen the bound.
+- The best-score labels pushed Retry off its touch position. The web smoke caught it; the labels moved into their own box.
+- The boss bar max and the truth JSON needed per-wave boss hp after ADR-0020.
+
+A wrong diagnosis, recorded honestly: in-page `AnalyserNode` taps read 0 for Godot's audio nodes, and c45c912 switched web
+audio to stream playback, claiming the default "sample" playback was silent. A real recording of Chromium's output through
+a private PulseAudio null sink showed both modes audible, so 39fdcec reverted it. Evidence: [battle-v4-report.md](battle-v4-report.md).
