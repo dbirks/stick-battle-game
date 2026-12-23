@@ -68,18 +68,27 @@ const GUNNER_COLOR: Color = Color("#665a7a")  # dark purple-grey: reads as artil
 const GUNNER_CROUCH_SCALE: float = 0.72  # gunners stand crouched: lower height scale
 const GUNNER_TUBE_LENGTH: float = 0.55
 const GUNNER_TUBE_THICKNESS: float = 0.13
-const GUNNER_TUBE_HEIGHT: float = 0.42
+## Shoulder height of the crouched size-2 gunner (~1.30 m tall): 0.42 was knee height.
+const GUNNER_TUBE_HEIGHT: float = 0.95
 const GUNNER_TUBE_FORWARD: float = 0.28
 const GUNNER_TUBE_COLOR: Color = Color("#332c40")
+## Shader armor tier for gunners. The stick shader hides pauldrons/horns/crown
+## below the 0.3/0.6/0.9 thresholds, so 0.25 wears no decorations (kind/3 gave
+## gunners 1.33 and a full Boss crown); the stride mix still eases the crouched
+## walk a little: mix(1.0, 0.58, 0.25) ~= 0.9.
+const GUNNER_TIER: float = 0.25
 const MAX_SHELL_LANES: int = BattleRules.MAX_SHELLS
 const LANE_WIDTH: float = 0.96  # BLAST_R * 2 in view metres
 const LANE_Y: float = 0.03
 const IMPACT_DEPTH: float = 0.9  # BLAST_DEPTH in view metres (z 0 .. -900)
 const WARN_BAR_Z: float = -3.0  # bright bar at sim z +3000, visible above the player's thumb
-const WARN_BAR_DEPTH: float = 0.3
+const WARN_BAR_DEPTH: float = 0.45
 const HAZARD_SCROLL_SPEED: float = 0.55
 const HAZARD_YELLOW: Color = Color("#ffd600")
 const HAZARD_BLACK: Color = Color("#151515")
+## Red-orange chevrons on the white warning bar: plain yellow vanished onto the
+## yellow/black hazard stripes it sits on.
+const WARN_CHEVRON_COLOR: Color = Color("#ff4a1c")
 const SHELL_ORB_COLOR: Color = Color("#fffde7")
 const SHELL_ORB_RADIUS: float = 0.3
 const SHELL_ARC_HEIGHT: float = 4.0
@@ -89,6 +98,24 @@ const BURST_COLOR_START: Color = Color("#fff9c4")
 const BURST_COLOR_END: Color = Color("#ff8f00")
 const MAX_BURSTS: int = 8
 const BURST_LIFETIME: float = 0.35
+## Torso-height billboarded flash plus a wide bright ring: a burst buried under
+## the crowd at ground level was nearly invisible in review screenshots.
+const BURST_FLASH_HEIGHT: float = 0.9
+const BURST_FLASH_START: float = 0.7
+const BURST_FLASH_GROWTH: float = 1.2
+const BURST_FLASH_HIT_GROWTH: float = 2.2
+const BURST_RING_START: float = 0.6
+const BURST_RING_GROWTH: float = 1.9
+## Ground reticle under a flying shell: shrinks and darkens as it lands.
+const RETICLE_Y: float = 0.05
+const RETICLE_SIZE_START: float = 0.8
+const RETICLE_SIZE_END: float = 0.35
+const RETICLE_ALPHA_START: float = 0.2
+const RETICLE_ALPHA_END: float = 0.6
+const RETICLE_COLOR: Color = Color(0.05, 0.04, 0.07)
+## A shell whose gunner died while aiming is removed with shell_cancel; its
+## lane fades out over this short window instead of vanishing instantly.
+const CANCEL_FADE_TIME: float = 0.25
 const FRENZY_EASE_TIME: float = 0.2
 
 var ally_mm: MultiMesh
@@ -124,6 +151,7 @@ var warn_instance: MultiMeshInstance3D
 var orb_instance: MultiMeshInstance3D
 var trail_instance: MultiMeshInstance3D
 var charge_instance: MultiMeshInstance3D
+var reticle_instance: MultiMeshInstance3D
 var ring_instance: MultiMeshInstance3D
 var flash_instance: MultiMeshInstance3D
 var tube_mm: MultiMesh
@@ -133,6 +161,7 @@ var warn_mm: MultiMesh
 var orb_mm: MultiMesh
 var trail_mm: MultiMesh
 var charge_mm: MultiMesh
+var reticle_mm: MultiMesh
 var ring_mm: MultiMesh
 var flash_mm: MultiMesh
 
@@ -187,11 +216,17 @@ var _scratch_warns: PackedFloat32Array = PackedFloat32Array()
 var _scratch_orbs: PackedFloat32Array = PackedFloat32Array()
 var _scratch_trails: PackedFloat32Array = PackedFloat32Array()
 var _scratch_charges: PackedFloat32Array = PackedFloat32Array()
+var _scratch_reticles: PackedFloat32Array = PackedFloat32Array()
 var _scratch_rings: PackedFloat32Array = PackedFloat32Array()
 var _scratch_flashes: PackedFloat32Array = PackedFloat32Array()
-## Shell id -> lane far end (the gunner's z at aim time) and pulse phase.
+## Shell id -> lane far end (the gunner's z at aim time) and pulse phase, the
+## lane x (squad_x at aim time) and the gunner's x (shell_aim from_x). Lanes of
+## cancelled aiming shells fade out here for CANCEL_FADE_TIME seconds.
 var _shell_lane_z: Dictionary = {}
+var _shell_lane_x: Dictionary = {}
+var _shell_gunner_x: Dictionary = {}
 var _shell_pulse: Dictionary = {}
+var _cancelling_lanes: Array[Dictionary] = []
 var _lane_material: StandardMaterial3D
 var _lane_scroll: float = 0.0
 ## Reused x/z visual offsets, shared by soldiers and their shadows. The
@@ -214,6 +249,7 @@ var _prev_enemy_count: int = 0
 
 static var _radial_texture_cache: ImageTexture
 static var _hazard_texture_cache: ImageTexture
+static var _warn_texture_cache: ImageTexture
 static var _ring_texture_cache: ImageTexture
 
 
@@ -235,7 +271,10 @@ func bind(world: BattleWorld) -> void:
 	_reset_lean_history()
 	_dust_frame = 0
 	_shell_lane_z.clear()
+	_shell_lane_x.clear()
+	_shell_gunner_x.clear()
 	_shell_pulse.clear()
+	_cancelling_lanes.clear()
 	_lane_scroll = 0.0
 	frenzy_glow = 0.0
 	_clear_previous()
@@ -272,9 +311,12 @@ func bind(world: BattleWorld) -> void:
 	lane_instance = _make_instance("ShellLanes", quad, _lane_material, true, false)
 	var glow_material: StandardMaterial3D = _quad_material(true, true, true)
 	marker_instance = _make_instance("ImpactMarkers", quad, glow_material, true, false)
-	warn_instance = _make_instance("ShellWarnBars", quad, _quad_material(false, false, true), true, false)
+	var warn_material: StandardMaterial3D = _quad_material(false, false, true)
+	warn_material.albedo_texture = _warn_texture()
+	warn_instance = _make_instance("ShellWarnBars", quad, warn_material, true, false)
 	trail_instance = _make_instance("ShellTrails", quad, _quad_material(true, true, false), true, false)
 	charge_instance = _make_instance("ShellCharges", quad, _quad_material(true, true, false), true, false)
+	reticle_instance = _make_instance("ShellReticles", quad, _quad_material(true, false, true), true, false)
 	var ring_material: StandardMaterial3D = _quad_material(false, true, true)
 	ring_material.albedo_texture = _ring_texture()
 	ring_instance = _make_instance("BurstRings", quad, ring_material, true, false)
@@ -301,6 +343,7 @@ func bind(world: BattleWorld) -> void:
 	orb_mm = orb_instance.multimesh
 	trail_mm = trail_instance.multimesh
 	charge_mm = charge_instance.multimesh
+	reticle_mm = reticle_instance.multimesh
 	ring_mm = ring_instance.multimesh
 	flash_mm = flash_instance.multimesh
 	var bullet_mesh: CapsuleMesh = CapsuleMesh.new()
@@ -442,6 +485,8 @@ func _clear_instances() -> void:
 		trail_instance.free()
 	if charge_instance != null:
 		charge_instance.free()
+	if reticle_instance != null:
+		reticle_instance.free()
 	if ring_instance != null:
 		ring_instance.free()
 	if flash_instance != null:
@@ -462,6 +507,7 @@ func _clear_instances() -> void:
 	orb_instance = null
 	trail_instance = null
 	charge_instance = null
+	reticle_instance = null
 	ring_instance = null
 	flash_instance = null
 	ally_mm = null
@@ -480,6 +526,7 @@ func _clear_instances() -> void:
 	orb_mm = null
 	trail_mm = null
 	charge_mm = null
+	reticle_mm = null
 	ring_mm = null
 	flash_mm = null
 
@@ -497,6 +544,7 @@ func refresh(events: Array[Dictionary]) -> void:
 	_advance_muzzles()
 	_advance_dust()
 	_advance_bursts(delta)
+	_advance_cancelling(delta)
 	_update_squad_lean()
 	_update_frenzy(delta)
 	_process_events(events)
@@ -532,7 +580,10 @@ func on_restart() -> void:
 	_reset_lean_history()
 	_dust_frame = 0
 	_shell_lane_z.clear()
+	_shell_lane_x.clear()
+	_shell_gunner_x.clear()
 	_shell_pulse.clear()
+	_cancelling_lanes.clear()
 	frenzy_glow = 0.0
 	burst_effects.clear()
 	if _world != null:
@@ -722,6 +773,25 @@ func _process_events(events: Array[Dictionary]) -> void:
 				_evt_shot_owners[owner] = true
 		elif event_type == "shell_burst":
 			_spawn_burst_effect(int(event.get("x", BattleRules.START_X)), int(event.get("hits", 0)))
+		elif event_type == "shell_aim":
+			var aim_id: int = int(event.get("id", -1))
+			if aim_id >= 0:
+				# Seed the lane's far end at the gunner's z (not the first rendered
+				# z, which a frame skip could have moved mid-track) and remember the
+				# gunner's x for the charge glow; the lane itself sits at the shell's x.
+				_shell_lane_z[aim_id] = int(event.get("z", BattleRules.GUNNER_STAND_Z))
+				_shell_gunner_x[aim_id] = int(event.get("from_x", event.get("x", BattleRules.START_X)))
+		elif event_type == "shell_cancel":
+			var cancel_id: int = int(event.get("id", -1))
+			if cancel_id >= 0 and _shell_lane_z.has(cancel_id):
+				# The gunner died while aiming: fade the lane out quickly.
+				_cancelling_lanes.append({
+						"x": int(_shell_lane_x.get(cancel_id, _world.state.squad_x)),
+						"far_z": int(_shell_lane_z[cancel_id]),
+						"age": 0.0})
+				_shell_lane_z.erase(cancel_id)
+				_shell_lane_x.erase(cancel_id)
+				_shell_gunner_x.erase(cancel_id)
 	if not _evt_killed.is_empty():
 		_spawn_deaths(_evt_killed, false)
 	if not _evt_gate_losses.is_empty():
@@ -1066,7 +1136,7 @@ func _write_enemies(mm: MultiMesh) -> void:
 				scratch[offset + 14] = color[2]
 				scratch[offset + 15] = color[3]
 				scratch[offset + 16] = float((id * 37) % 100) / 100.0 + float((h1 >> 10) & 7)
-				scratch[offset + 19] = float(kind) / 3.0
+				scratch[offset + 19] = _enemy_tier(kind)
 			scratch[offset + 3] = float(xs[i] - BattleRules.START_X) * 0.001 + jx
 			scratch[offset + 11] = -float(zs[i]) * 0.001 + jz
 			scratch[offset + 17] = 1.0 if foes[i] >= 0 else 0.0
@@ -1294,7 +1364,7 @@ func _write_deaths() -> void:
 		scratch[offset + 16] = float(effect["phase"])
 		scratch[offset + 17] = 0.0
 		scratch[offset + 18] = 0.0
-		scratch[offset + 19] = float(kind) / 3.0 if team == BattleRules.ENEMY else 0.0
+		scratch[offset + 19] = _enemy_tier(kind) if team == BattleRules.ENEMY else 0.0
 		offset += SOLDIER_FLOATS
 	death_mm.buffer = scratch
 	_scratch_deaths = scratch
@@ -1482,7 +1552,7 @@ func _write_dust() -> void:
 	_scratch_dust = scratch
 
 
-## FRENZY (ADR-0021): allies glow hot orange-gold; the glow eases over ~0.2 s.
+## FRENZY (ADR-0021): allies glow bright gold-yellow (#ffbe0b); eases over ~0.2 s.
 func _update_frenzy(delta: float) -> void:
 	var target: float = 1.0 if _world.state.frenzy_ticks > 0 else 0.0
 	var step: float = delta / FRENZY_EASE_TIME
@@ -1521,6 +1591,8 @@ func _prune_shell_maps(shells: ShellList) -> void:
 				break
 		if not alive:
 			_shell_lane_z.erase(int(key))
+			_shell_lane_x.erase(int(key))
+			_shell_gunner_x.erase(int(key))
 			_shell_pulse.erase(int(key))
 
 
@@ -1543,9 +1615,42 @@ func _write_flat_quad(buffer: PackedFloat32Array, offset: int, width: float, dep
 	buffer[offset + 11] = origin.z
 
 
+## Camera-facing vertical quad (normal +Z, no roll): burst flashes stand at
+## torso height above the crowd instead of lying buried under it.
+func _write_billboard_quad(buffer: PackedFloat32Array, offset: int, size: float,
+		origin: Vector3) -> void:
+	buffer[offset + 0] = size
+	buffer[offset + 1] = 0.0
+	buffer[offset + 2] = 0.0
+	buffer[offset + 3] = origin.x
+	buffer[offset + 4] = 0.0
+	buffer[offset + 5] = size
+	buffer[offset + 6] = 0.0
+	buffer[offset + 7] = origin.y
+	buffer[offset + 8] = 0.0
+	buffer[offset + 9] = 0.0
+	buffer[offset + 10] = size
+	buffer[offset + 11] = origin.z
+
+
 func _death_color(kind: int) -> Color:
 	var packed: PackedFloat32Array = _enemy_colors[kind]
 	return Color(packed[0], packed[1], packed[2], packed[3])
+
+
+## Armor tier per enemy kind for the stick shader. Brute/giant/boss sit at
+## 1/3, 2/3 and 1.0, tripping the pauldron/horn/crown thresholds; gunners get a
+## low tier that trips none of them but still eases the stride.
+static func _enemy_tier(kind: int) -> float:
+	if kind == BattleRules.GUNNER:
+		return GUNNER_TIER
+	return float(kind) / 3.0
+
+
+## Lane pulse proximity: 0 while the shell still sits at the gunner line, 1 at
+## the army. Drives how fast the hazard lane pulses.
+static func lane_proximity(z: int, far_z: int) -> float:
+	return clampf(1.0 - float(z) / maxf(float(far_z), 1.0), 0.0, 1.0)
 
 
 ## ADR-0021: one stubby tube per gunner soldier on its shoulder, aimed at the
@@ -1575,8 +1680,9 @@ func _write_gunner_tubes(mm: MultiMesh) -> void:
 						float(xs[i] - BattleRules.START_X) / 1000.0 + sin_yaw * GUNNER_TUBE_FORWARD,
 						GUNNER_TUBE_HEIGHT,
 						-float(zs[i]) / 1000.0 + cos_yaw * GUNNER_TUBE_FORWARD)
-				var basis: Basis = Basis(Vector3.UP, yaw) * Basis.from_scale(Vector3(
-						GUNNER_TUBE_THICKNESS, GUNNER_TUBE_THICKNESS, GUNNER_TUBE_LENGTH))
+				var basis: Basis = Basis(Vector3.UP, yaw)
+				# The BoxMesh already carries the tube size: scale it once, not twice
+				# (the duplicate Basis.from_scale shrank tubes to sub-pixel).
 				_write_basis_transform(scratch, offset, basis, origin)
 				scratch[offset + 12] = GUNNER_TUBE_COLOR.r
 				scratch[offset + 13] = GUNNER_TUBE_COLOR.g
@@ -1587,8 +1693,10 @@ func _write_gunner_tubes(mm: MultiMesh) -> void:
 	_scratch_tubes = scratch
 
 
-## ADR-0021: fixed pools of MAX_SHELLS lanes, orbs, rings and markers, written
-## straight from the shell SoA list. No per-soldier work, no per-frame allocation.
+## ADR-0021: fixed pools of MAX_SHELLS lanes, orbs, rings, markers and reticles,
+## written straight from the shell SoA list. No per-soldier work, no per-frame
+## allocation. A lane sits at the shell's x (squad_x at aim time) and runs from
+## the gunner's z (seeded by shell_aim, or GUNNER_STAND_Z) down to the army.
 func _write_shells(delta: float) -> void:
 	var shells: ShellList = _world.state.shells
 	var count: int = shells.size()
@@ -1604,12 +1712,14 @@ func _write_shells(delta: float) -> void:
 	var orb_scratch: PackedFloat32Array = _grow_plain(_scratch_orbs, MAX_SHELL_LANES * QUAD_FLOATS)
 	var trail_scratch: PackedFloat32Array = _grow_plain(_scratch_trails, MAX_SHELL_LANES * QUAD_FLOATS)
 	var charge_scratch: PackedFloat32Array = _grow_plain(_scratch_charges, MAX_SHELL_LANES * QUAD_FLOATS)
+	var reticle_scratch: PackedFloat32Array = _grow_plain(_scratch_reticles, MAX_SHELL_LANES * QUAD_FLOATS)
 	var lane_offset: int = 0
 	var marker_offset: int = 0
 	var warn_offset: int = 0
 	var orb_offset: int = 0
 	var trail_offset: int = 0
 	var charge_offset: int = 0
+	var reticle_offset: int = 0
 	var flying: int = 0
 	var aiming: int = 0
 	var stand_z: float = float(BattleRules.GUNNER_STAND_Z)
@@ -1619,10 +1729,14 @@ func _write_shells(delta: float) -> void:
 		var z: int = zs[i]
 		var x_view: float = float(xs[i] - BattleRules.START_X) / 1000.0
 		if not _shell_lane_z.has(id):
-			# First sight of this shell: the lane is fixed at the gunner's z.
-			_shell_lane_z[id] = z
+			# First sight without a shell_aim event (frame skip or preview jump):
+			# the lane still reaches back to the gunner line, never to the shell's
+			# current z, so it cannot start halfway down the track.
+			_shell_lane_z[id] = BattleRules.GUNNER_STAND_Z
+		_shell_lane_x[id] = xs[i]
 		var aim_z: int = int(_shell_lane_z[id])
-		var proximity: float = clampf(1.0 - float(aim_z) / stand_z, 0.0, 1.0)
+		# The pulse accelerates with the shell's CURRENT z closing on the army.
+		var proximity: float = lane_proximity(z, aim_z)
 		# Alpha pulses faster as the shell gets closer to the army.
 		var phase: float = fposmod(float(_shell_pulse.get(id, 0.0))
 				+ (1.2 + 3.8 * proximity) * delta, 1.0)
@@ -1645,20 +1759,25 @@ func _write_shells(delta: float) -> void:
 		marker_scratch[marker_offset + 14] = 0.15
 		marker_scratch[marker_offset + 15] = 0.55 + 0.45 * pulse
 		marker_offset += QUAD_FLOATS
-		# Bright yellow warning bar across the lane at sim z +3000.
+		# White warning bar with red-orange chevrons across the lane at sim z +3000.
+		# Full constant alpha: a pulsing alpha blended the white back into the
+		# yellow/black stripes; the pulse lives on the lane and marker instead.
 		_write_flat_quad(warn_scratch, warn_offset, LANE_WIDTH * 1.1, WARN_BAR_DEPTH,
 				Vector3(x_view, 0.045, WARN_BAR_Z))
-		warn_scratch[warn_offset + 12] = HAZARD_YELLOW.r
-		warn_scratch[warn_offset + 13] = HAZARD_YELLOW.g
-		warn_scratch[warn_offset + 14] = HAZARD_YELLOW.b
-		warn_scratch[warn_offset + 15] = 0.5 + 0.5 * pulse
+		warn_scratch[warn_offset + 12] = 1.0
+		warn_scratch[warn_offset + 13] = 1.0
+		warn_scratch[warn_offset + 14] = 1.0
+		warn_scratch[warn_offset + 15] = 1.0
 		warn_offset += QUAD_FLOATS
 		if fuses[i] > 0:
-			# Charging glow at the gunner's muzzle while the fuse burns down.
+			# Charging glow at the GUNNER (shell_aim from_x) while the fuse burns
+			# down; the lane x is squad_x at aim time, so the glow cannot use it.
 			var charge_progress: float = 1.0 - float(fuses[i]) / fuse_total
 			var charge_size: float = 0.3 + 0.3 * charge_progress
+			var gunner_x: int = int(_shell_gunner_x.get(id, xs[i]))
 			_write_flat_quad(charge_scratch, charge_offset, charge_size, charge_size,
-					Vector3(x_view, GUNNER_TUBE_HEIGHT, -float(z) / 1000.0 + 0.35))
+					Vector3(float(gunner_x - BattleRules.START_X) / 1000.0,
+							GUNNER_TUBE_HEIGHT, -float(z) / 1000.0 + 0.35))
 			charge_scratch[charge_offset + 12] = SHELL_CHARGE_COLOR.r
 			charge_scratch[charge_offset + 13] = SHELL_CHARGE_COLOR.g
 			charge_scratch[charge_offset + 14] = SHELL_CHARGE_COLOR.b
@@ -1666,7 +1785,8 @@ func _write_shells(delta: float) -> void:
 			charge_offset += QUAD_FLOATS
 			aiming += 1
 		else:
-			# Flying orb on its 0..4 m arc, with a short additive trail behind it.
+			# Flying orb on its 0..4 m arc, with a short additive trail behind it
+			# and a ground reticle that shrinks and darkens as the shell lands.
 			var progress: float = clampf(1.0 - float(z) / stand_z, 0.0, 1.0)
 			var y: float = SHELL_ARC_HEIGHT * sin(PI * progress)
 			var z_view: float = -float(z) / 1000.0
@@ -1687,13 +1807,37 @@ func _write_shells(delta: float) -> void:
 			trail_scratch[trail_offset + 14] = SHELL_TRAIL_COLOR.b
 			trail_scratch[trail_offset + 15] = 0.45
 			trail_offset += QUAD_FLOATS
+			var reticle_size: float = lerpf(RETICLE_SIZE_START, RETICLE_SIZE_END, progress)
+			_write_flat_quad(reticle_scratch, reticle_offset, reticle_size, reticle_size,
+					Vector3(x_view, RETICLE_Y, z_view))
+			reticle_scratch[reticle_offset + 12] = RETICLE_COLOR.r
+			reticle_scratch[reticle_offset + 13] = RETICLE_COLOR.g
+			reticle_scratch[reticle_offset + 14] = RETICLE_COLOR.b
+			reticle_scratch[reticle_offset + 15] = lerpf(RETICLE_ALPHA_START, RETICLE_ALPHA_END, progress)
+			reticle_offset += QUAD_FLOATS
 			flying += 1
+	# Cancelled aiming shells keep their lane for a short fade-out.
+	var lane_visible: int = count
+	for effect: Dictionary in _cancelling_lanes:
+		if lane_visible >= MAX_SHELL_LANES:
+			break
+		var fade: float = clampf(1.0 - float(effect["age"]) / CANCEL_FADE_TIME, 0.0, 1.0)
+		var far_z: int = int(effect["far_z"])
+		_write_flat_quad(lane_scratch, lane_offset, LANE_WIDTH, maxf(float(far_z) / 1000.0, 0.5),
+				Vector3(float(int(effect["x"]) - BattleRules.START_X) / 1000.0, LANE_Y,
+						-float(far_z) / 2000.0))
+		lane_scratch[lane_offset + 12] = 1.0
+		lane_scratch[lane_offset + 13] = 1.0
+		lane_scratch[lane_offset + 14] = 1.0
+		lane_scratch[lane_offset + 15] = 0.8 * fade
+		lane_offset += QUAD_FLOATS
+		lane_visible += 1
 	# The stripe texture scrolls toward the army.
 	_lane_scroll = fposmod(_lane_scroll + delta * HAZARD_SCROLL_SPEED, 1.0)
 	_lane_material.uv1_offset = Vector3(0.0, _lane_scroll, 0.0)
 	# Fixed pools: instance_count stays at MAX_SHELLS; only the visible span moves.
 	lane_mm.instance_count = MAX_SHELL_LANES
-	lane_mm.visible_instance_count = count
+	lane_mm.visible_instance_count = lane_visible
 	lane_mm.buffer = lane_scratch
 	_scratch_lanes = lane_scratch
 	marker_mm.instance_count = MAX_SHELL_LANES
@@ -1716,10 +1860,26 @@ func _write_shells(delta: float) -> void:
 	charge_mm.visible_instance_count = aiming
 	charge_mm.buffer = charge_scratch
 	_scratch_charges = charge_scratch
+	reticle_mm.instance_count = MAX_SHELL_LANES
+	reticle_mm.visible_instance_count = flying
+	reticle_mm.buffer = reticle_scratch
+	_scratch_reticles = reticle_scratch
 
 
-## shell_burst: an expanding shockwave ring (radius to BLAST_R) and a flash;
-## a burst that hit allies flashes bigger.
+func _advance_cancelling(delta: float) -> void:
+	var index: int = _cancelling_lanes.size() - 1
+	while index >= 0:
+		var age: float = float(_cancelling_lanes[index]["age"]) + delta
+		if age < CANCEL_FADE_TIME:
+			_cancelling_lanes[index]["age"] = age
+		else:
+			_cancelling_lanes.remove_at(index)
+		index -= 1
+
+
+## shell_burst: a wide bright shockwave ring on the ground plus a torso-height
+## billboarded flash, so a burst reads above the crowd instead of buried under
+## it; a burst that hit allies flashes bigger.
 func _write_bursts() -> void:
 	var count: int = burst_effects.size()
 	var ring_scratch: PackedFloat32Array = _grow_plain(_scratch_rings, MAX_BURSTS * QUAD_FLOATS)
@@ -1730,20 +1890,22 @@ func _write_bursts() -> void:
 		var progress: float = clampf(float(effect["age"]) / BURST_LIFETIME, 0.0, 1.0)
 		var origin: Vector3 = Vector3(
 				float(int(effect["x"]) - BattleRules.START_X) / 1000.0, 0.05, IMPACT_DEPTH * 0.5)
-		var ring_size: float = 0.4 + 1.1 * progress
+		var ring_size: float = BURST_RING_START + BURST_RING_GROWTH * progress
 		_write_flat_quad(ring_scratch, ring_offset, ring_size, ring_size, origin)
 		var color: Color = BURST_COLOR_START.lerp(BURST_COLOR_END, progress)
-		color.a = (1.0 - progress) * 0.9
+		color.a = (1.0 - progress) * 0.95
 		ring_scratch[ring_offset + 12] = color.r
 		ring_scratch[ring_offset + 13] = color.g
 		ring_scratch[ring_offset + 14] = color.b
 		ring_scratch[ring_offset + 15] = color.a
 		ring_offset += QUAD_FLOATS
 		var hits: int = int(effect["hits"])
-		var flash_size: float = 0.6 + (1.8 if hits > 0 else 1.0) * progress
-		_write_flat_quad(flash_scratch, flash_offset, flash_size, flash_size, origin)
+		var flash_size: float = BURST_FLASH_START + (BURST_FLASH_HIT_GROWTH
+				if hits > 0 else BURST_FLASH_GROWTH) * progress
+		_write_billboard_quad(flash_scratch, flash_offset, flash_size,
+				Vector3(origin.x, BURST_FLASH_HEIGHT, origin.z))
 		var flash_color: Color = Color(1.0, 0.98, 0.85).lerp(Color("#ff7043"), progress)
-		flash_color.a = (1.0 - progress) * (1.0 - progress) * (0.95 if hits > 0 else 0.7)
+		flash_color.a = (1.0 - progress) * (1.0 - progress) * (0.95 if hits > 0 else 0.75)
 		flash_scratch[flash_offset + 12] = flash_color.r
 		flash_scratch[flash_offset + 13] = flash_color.g
 		flash_scratch[flash_offset + 14] = flash_color.b
@@ -1769,6 +1931,25 @@ static func _hazard_texture() -> ImageTexture:
 			image.set_pixel(x, y, HAZARD_YELLOW if (((x + y) >> 4) & 1) == 0 else HAZARD_BLACK)
 	_hazard_texture_cache = ImageTexture.create_from_image(image)
 	return _hazard_texture_cache
+
+
+## White bar with red-orange chevrons for the shell warning: high contrast
+## against the yellow/black hazard lane it sits on (review: yellow-on-yellow
+## was invisible). Chevron rows repeat along the bar depth.
+static func _warn_texture() -> ImageTexture:
+	if _warn_texture_cache != null:
+		return _warn_texture_cache
+	var image: Image = Image.create(64, 64, false, Image.FORMAT_RGBA8)
+	image.fill(Color.WHITE)
+	for y: int in 64:
+		for x: int in 64:
+			var dx: float = absf(float(x) - 31.5)
+			# Thick bands: thin chevrons average away to pink under mip filtering
+			# at gameplay distance.
+			if fposmod(float(y) + 0.9 * dx, 24.0) < 9.0:
+				image.set_pixel(x, y, WARN_CHEVRON_COLOR)
+	_warn_texture_cache = ImageTexture.create_from_image(image)
+	return _warn_texture_cache
 
 
 ## Soft annulus for burst shockwave rings (static cache).

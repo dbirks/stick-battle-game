@@ -409,7 +409,8 @@ func _reference_soldier_buffer(view: CrowdView, armies: Array, team: int, flashe
 				CrowdView._pack_soldier_cadence(id),
 				1.0 if foes[i] >= 0 else 0.0,
 				flash,
-				float(kind) / 3.0 if team == BattleRules.ENEMY else 0.0,
+				(CrowdView.GUNNER_TIER if kind == BattleRules.GUNNER
+						else float(kind) / 3.0) if team == BattleRules.ENEMY else 0.0,
 			]))
 	return buffer
 
@@ -509,7 +510,8 @@ func _reference_death_buffer(kills: Array[Dictionary], world: BattleWorld, age_f
 		buffer.append_array(PackedFloat32Array([color.r, color.g, color.b, color.a]))
 		buffer.append_array(PackedFloat32Array([
 			float((id * 37) % 100) / 100.0, 0.0, 0.0,
-			float(kind) / 3.0 if team == BattleRules.ENEMY else 0.0,
+			(CrowdView.GUNNER_TIER if kind == BattleRules.GUNNER
+					else float(kind) / 3.0) if team == BattleRules.ENEMY else 0.0,
 		]))
 	return buffer
 
@@ -862,10 +864,24 @@ func test_gunner_tint_crouch_and_tube() -> void:
 		var y_length: float = Vector3(buffer[offset + 1], buffer[offset + 5], buffer[offset + 9]).length()
 		assert_true(absf(x_length - scale) < 0.0001, "gunner keeps KIND_SIZE x scale")
 		assert_true(absf(y_length - scale * CrowdView.GUNNER_CROUCH_SCALE) < 0.0001, "gunner crouches")
+	# Review bug 6: kind/3 gave gunners tier 1.33 and a full Boss crown; their own
+	# tier must stay under every decoration threshold (0.3/0.6/0.9).
+	assert_true(CrowdView.GUNNER_TIER < 0.3, "gunner tier trips no pauldron/horn/crown")
+	assert_eq(CrowdView._enemy_tier(BattleRules.GUNNER), CrowdView.GUNNER_TIER, "tier helper for gunners")
+	assert_eq(CrowdView._enemy_tier(BattleRules.BOSS), 1.0, "tier helper unchanged for bosses")
+	for i: int in 3:
+		assert_true(absf(buffer[i * CrowdView.SOLDIER_FLOATS + 19] - CrowdView.GUNNER_TIER) < 0.0001,
+				"gunner instance carries the low tier")
 	assert_eq(view.tube_mm.visible_instance_count, 3, "one tube per gunner")
 	assert_eq(view.tube_mm.instance_count, 3, "tube pool holds the gunners")
 	var tube_buffer: PackedFloat32Array = view.tube_mm.buffer
+	assert_true(absf(CrowdView.GUNNER_TUBE_HEIGHT - 0.95) < 0.0001, "tube at shoulder height ~0.95 m")
 	assert_true(absf(tube_buffer[7] - CrowdView.GUNNER_TUBE_HEIGHT) < 0.0001, "tube sits at shoulder height")
+	# Review bug 7: the mesh size AND a Basis.from_scale double-scaled tubes to
+	# sub-pixel; the instance basis must now be a pure rotation (unit columns).
+	for axis: int in 3:
+		var column: Vector3 = Vector3(tube_buffer[axis], tube_buffer[axis + 4], tube_buffer[axis + 8])
+		assert_true(absf(column.length() - 1.0) < 0.0001, "tube basis is unscaled (axis %d)" % axis)
 	# The squad (squad_x 5000) is in front: the tube leans toward the player (+z view).
 	assert_true(tube_buffer[11] > -float(BattleRules.GUNNER_STAND_Z) / 1000.0 + 0.2,
 			"tube points at the player")
@@ -973,3 +989,112 @@ func test_frenzy_glow_eases_in_and_out() -> void:
 	assert_eq(view.frenzy_glow, 0.0, "glow returns to exactly 0 after FRENZY")
 	assert_eq(float(material.get_shader_parameter("frenzy_glow")), 0.0, "shader uniform cleared")
 	view.free()
+
+## Review bugs 10/11: the lane pulse used the static aim z (proximity stuck at
+## 0) and the lane far end seeded from the first rendered z. Proximity must
+## track the shell's current z; the far end seeds from shell_aim or
+## GUNNER_STAND_Z, never mid-track.
+func test_lane_seeding_and_proximity() -> void:
+	var world: BattleWorld = BattleWorld.new()
+	world.reset(109, {"allies": 10})
+	var view: CrowdView = CrowdView.new()
+	view.bind(world)
+	# Frame-skip case: shell first seen mid-flight with no shell_aim event.
+	world.state.shells.add(910, 4000, 9000, 0, 700)
+	view.refresh([])
+	var lane: PackedFloat32Array = view.lane_mm.buffer
+	assert_true(absf(lane[11] + float(BattleRules.GUNNER_STAND_Z) / 2000.0) < 0.0001,
+			"lane seeds at GUNNER_STAND_Z without a shell_aim event")
+	# shell_aim seeds the far end at the event z and the charge glow at from_x.
+	world.state.shells.add(911, 5000, 20000, BattleRules.SHELL_FUSE, 701)
+	view.refresh([{"type": "shell_aim", "id": 911, "x": 5000, "z": 20000, "owner": 701, "from_x": 3000}])
+	lane = view.lane_mm.buffer
+	var second: int = CrowdView.QUAD_FLOATS
+	assert_true(absf(lane[second + 11] + 10.0) < 0.0001, "lane far end seeded from shell_aim z")
+	var charge: PackedFloat32Array = view.charge_mm.buffer
+	assert_true(absf(charge[3] - float(3000 - BattleRules.START_X) / 1000.0) < 0.0001,
+			"charge glow sits at the gunner's from_x, not the lane x")
+	# Proximity rises as the shell's current z closes on the army.
+	assert_true(absf(CrowdView.lane_proximity(22000, 22000)) < 0.0001, "no proximity at the gunner line")
+	assert_true(absf(CrowdView.lane_proximity(0, 22000) - 1.0) < 0.0001, "full proximity at the army")
+	assert_true(CrowdView.lane_proximity(9000, 22000) > CrowdView.lane_proximity(15000, 22000),
+			"lane pulses faster as the shell lands")
+	view.free()
+
+
+## shell_cancel: a shell whose gunner died while aiming keeps its lane for a
+## short fade-out instead of vanishing on the very next frame.
+func test_shell_cancel_fades_lane() -> void:
+	var world: BattleWorld = BattleWorld.new()
+	world.reset(113, {"allies": 10})
+	var view: CrowdView = CrowdView.new()
+	view.bind(world)
+	world.state.shells.add(920, 4000, BattleRules.GUNNER_STAND_Z, BattleRules.SHELL_FUSE, 702)
+	view.refresh([])
+	assert_eq(view.lane_mm.visible_instance_count, 1, "lane visible while aiming")
+	# The gunner dies: the sim removes the shell and emits shell_cancel.
+	var keep: PackedByteArray = PackedByteArray()
+	keep.resize(world.state.shells.size())
+	world.state.shells.compact(keep)
+	view.refresh([{"type": "shell_cancel", "id": 920}])
+	assert_eq(view.lane_mm.visible_instance_count, 1, "cancelled lane fades instead of vanishing")
+	var alpha: float = view.lane_mm.buffer[15]
+	assert_true(alpha > 0.75, "fade starts near full")
+	for i: int in 6:
+		view.refresh([])
+	assert_true(view.lane_mm.buffer[15] < alpha, "fade decays while the lane is alive")
+	for i: int in int(CrowdView.CANCEL_FADE_TIME * 60.0) + 2:
+		view.refresh([])
+	assert_eq(view.lane_mm.visible_instance_count, 0, "faded lane leaves the pool")
+	assert_true(view._cancelling_lanes.is_empty(), "cancel state is cleaned up")
+	view.free()
+
+
+## Review items 5/7: the burst flash is a torso-height billboard (not a flat
+## ground quad buried under the crowd) and the warning bar vertex colour is
+## white -- its red-orange chevrons come from the texture.
+func test_burst_flash_billboard_and_white_warn_bar() -> void:
+	var world: BattleWorld = BattleWorld.new()
+	world.reset(127, {"allies": 30})
+	var view: CrowdView = CrowdView.new()
+	view.bind(world)
+	world.state.shells.add(930, 4000, BattleRules.GUNNER_STAND_Z, BattleRules.SHELL_FUSE, 703)
+	view.refresh([{"type": "shell_burst", "id": 930, "x": 4000, "hits": 3}])
+	var flash: PackedFloat32Array = view.flash_mm.buffer
+	assert_true(flash[7] >= 0.7 and flash[7] <= 1.2, "flash rises to torso height")
+	# Vertical billboard facing the camera: the X axis stays horizontal and the
+	# normal has no tilt.
+	assert_true(absf(flash[4]) < 0.0001 and absf(flash[8]) < 0.0001, "flash x axis is horizontal")
+	assert_true(absf(flash[2]) < 0.0001 and absf(flash[6]) < 0.0001, "flash normal faces the camera")
+	var warn: PackedFloat32Array = view.warn_mm.buffer
+	assert_true(absf(warn[12] - 1.0) < 0.0001 and absf(warn[13] - 1.0) < 0.0001
+			and absf(warn[14] - 1.0) < 0.0001, "warning bar vertex colour is white")
+	view.free()
+
+
+## Review section 2.2: a flying shell carries a ground reticle that shrinks and
+## darkens as it lands, so impact timing reads without a shadow-less orb.
+func test_flying_shell_reticle_shrinks_and_darkens() -> void:
+	var world: BattleWorld = BattleWorld.new()
+	world.reset(131, {"allies": 10})
+	var view: CrowdView = CrowdView.new()
+	view.bind(world)
+	world.state.shells.add(940, 4000, 15000, 0, 704)
+	view.refresh([])
+	assert_eq(view.reticle_mm.visible_instance_count, 1, "one reticle per flying shell")
+	var far: PackedFloat32Array = view.reticle_mm.buffer
+	world.state.shells.z[0] = 4000
+	view.refresh([])
+	var near: PackedFloat32Array = view.reticle_mm.buffer
+	assert_true(near[0] < far[0], "reticle shrinks as the shell lands")
+	assert_true(near[15] > far[15], "reticle darkens as the shell lands")
+	view.free()
+
+
+## Review item 8: the FRENZY ally tint is bright gold-yellow (#ffbe0b-ish), not
+## the orange-red that blended with the red enemies in melee.
+func test_frenzy_tint_is_gold_not_orange_red() -> void:
+	var shader: Shader = load("res://view3d/stick.gdshader") as Shader
+	var text: String = FileAccess.get_file_as_string(shader.resource_path)
+	assert_true(text.contains("vec3(1.0, 0.745, 0.043)"), "FRENZY tint is #ffbe0b gold-yellow")
+	assert_true(not text.contains("vec3(1.0, 0.42, 0.02)"), "old orange-red FRENZY tint is gone")

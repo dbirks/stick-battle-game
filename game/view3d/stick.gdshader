@@ -198,12 +198,12 @@ void fragment() {
 	color = mix(color, vec3(1.0), clamp(v_flash, 0.0, 1.0) * 0.45);
 	vec3 emission = rim_color * fresnel * 0.25;
 	if (enemy < 0.5 && frenzy_glow > 0.001) {
-		// FRENZY (ADR-0021): allies glow hot orange-gold, pulsing at ~4 Hz.
-		// Saturated base colour with modest emission: strong emission on top of the warm FRENZY
-		// sky light blew the army out to near-white in review renders.
+		// FRENZY (ADR-0021): allies glow bright gold-yellow (#ffbe0b), pulsing at ~4 Hz.
+		// Gold keeps allies unmistakable against the red enemies in melee; emission stays
+		// modest because strong emission on the warm FRENZY sky blew the army out to white.
 		float frenzy_pulse = 0.7 + 0.3 * sin(TIME * 25.1327);
-		color = mix(color, vec3(1.0, 0.42, 0.02), frenzy_glow * 0.85);
-		emission += vec3(0.9, 0.3, 0.0) * frenzy_glow * frenzy_pulse * 0.3;
+		color = mix(color, vec3(1.0, 0.745, 0.043), frenzy_glow * 0.85);
+		emission += vec3(1.0, 0.72, 0.1) * frenzy_glow * frenzy_pulse * 0.18;
 	}
 	if (part > 4.5 && part < 5.5) {
 		emission += base * mix(0.18, 0.42, enemy);
