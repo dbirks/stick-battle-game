@@ -203,6 +203,15 @@ class RandomGateBattlePolicy(RandomBattlePolicy):
         return aim_action(obs)
 
 
+class IdleBattlePolicy(_BattlePolicy):
+    """Never touches the screen: the army stays where it starts (owner balance check, 2026-12-23)."""
+
+    name = "idle"
+
+    def decide(self, obs: BattleObservation) -> tuple[Action | None, dict[str, Any]]:
+        return BattleDecision(None, self._base_info())
+
+
 class ScriptedBattlePolicy(_BattlePolicy):
     name = "scripted"
 
@@ -410,13 +419,15 @@ BattleDecisionPolicy = DecisionBattlePolicy
 
 
 def make_policy(name: str, seed: int = 0) -> _BattlePolicy:
-    """Construct one of the four command-line policy variants."""
+    """Construct one of the command-line policy variants."""
     if name == "random":
         return RandomBattlePolicy(seed)
     if name == "random-gate":
         return RandomGateBattlePolicy(seed)
     if name == "scripted":
         return ScriptedBattlePolicy()
+    if name == "idle":
+        return IdleBattlePolicy()
     if name == "decision":
         return DecisionBattlePolicy()
     raise ValueError(f"unknown battle policy: {name}")

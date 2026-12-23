@@ -1109,7 +1109,7 @@ func _write_health_bars(mm: MultiMesh) -> void:
 			if kind < BattleRules.BRUTE:
 				continue
 			var size: float = float(BattleRules.KIND_SIZE[kind])
-			var fraction: float = clampf(float(hps[i]) / float(BattleRules.KIND_HP[kind]), 0.0, 1.0)
+			var fraction: float = clampf(float(hps[i]) / float(BattleRules.kind_hp(kind, group.wave)), 0.0, 1.0)
 			var bar_width: float = HEALTH_BAR_WIDTH * size
 			var bar_height: float = HEALTH_BAR_HEIGHT * size
 			var origin: Vector3 = Vector3(

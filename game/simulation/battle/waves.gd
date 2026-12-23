@@ -93,7 +93,7 @@ static func _spawn_group(state: BattleState, ev: Dictionary) -> void:
 	for i: int in range(count):
 		var off: Vector2i = Formation.slot_offset(i, count, size)
 		group.soldiers.add(state.new_id(), x + off.x, BattleRules.SPAWN_Z + off.y,
-			BattleRules.KIND_HP[kind], kind)
+			BattleRules.kind_hp(kind, state.wave), kind)
 	state.emit("group_spawn", {"id": gid, "count": count, "x": x})
 
 static func _spawn_strip(state: BattleState, panels: Array) -> void:
@@ -125,7 +125,8 @@ static func check_clear(state: BattleState) -> void:
 ## Generated wave w (0-based). RNG draws deliberately follow the contract recipe order.
 static func _generate(state: BattleState) -> Array:
 	var w: int = state.wave
-	var budget: int = 8 + 6 * w + 3 * w * w + state.rng.next() % 4
+	var army: int = state.allies.size()
+	var budget: int = 8 + 6 * w + 3 * w * w + state.rng.next() % 4 + army * (1 + w) / BattleRules.ARMY_BUDGET_DIV
 	var group_count: int = maxi(1 + state.rng.next() % mini(3, 1 + w / 2),
 		(budget + BattleRules.GROUP_CAP - 1) / BattleRules.GROUP_CAP)
 	var events: Array = []
@@ -160,12 +161,15 @@ static func _generate(state: BattleState) -> Array:
 			if r < 6 or has_mul:
 				panels.append(["add", 3 + 2 * w + state.rng.next() % (8 + 2 * w)])
 			else:
-				panels.append(["mul", 2 + state.rng.next() % 2])
+				var m3: int = state.rng.next() % 2  # drawn every time, so the RNG order doesn't depend on the wave
+				panels.append(["mul", 2 + (m3 if w >= BattleRules.MUL3_WAVE else 0)])
 				has_mul = true
 		var bad: Array = []
 		var bad_r: int = state.rng.next() % 3
 		if bad_r == 0:
-			bad = ["sub", 3 + w + state.rng.next() % (5 + w)]
+			var sub_n: int = 3 + w + state.rng.next() % (5 + w) + army / BattleRules.SUB_ARMY_DIV
+			# ADR-0020: in the first wave a bad panel halves the army but never wipes it.
+			bad = ["sub", sub_n] if w >= 1 else ["div", 2]
 		elif bad_r == 1:
 			bad = ["div", 2]
 		else:

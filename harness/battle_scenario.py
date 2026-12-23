@@ -51,6 +51,7 @@ SCHEMA = "battle-1"
 # BattleRules constants the invariants need (docs/contracts/battle.md "Rules").
 ALLY_HP_MAX = 30
 KIND_HP = (30, 300, 1000, 3000)
+HP_GROWTH_PCT = 15  # ADR-0020, BattleRules.HP_GROWTH_PCT
 ENEMY_KINDS = KIND_NAMES
 PICKUP_WEAPONS = ("rapid", "spread", "heavy")
 TEAM_ALLY = 0
@@ -446,7 +447,8 @@ class InvariantTracker:
             if len(soldiers) > GROUP_CAP:
                 violations.append(f"group {group['id']} count {len(soldiers)} > GROUP_CAP {GROUP_CAP}")
             for row in soldiers:
-                self._check_soldier(row, None, seen_ids, violations, f"group {group['id']}", enemy=True)
+                self._check_soldier(row, None, seen_ids, violations, f"group {group['id']}", enemy=True,
+                                    wave=state.get("wave", 0) if isinstance(state.get("wave", 0), int) else 0)
         for bullet in state["bullets"]:
             if not isinstance(bullet, list) or len(bullet) != 6:
                 size = len(bullet) if isinstance(bullet, list) else type(bullet).__name__
@@ -590,7 +592,7 @@ class InvariantTracker:
 
     @staticmethod
     def _check_soldier(row: list[Any], hp_max: int | None, seen_ids: set[int],
-                       violations: list[str], where: str, enemy: bool = False) -> None:
+                       violations: list[str], where: str, enemy: bool = False, wave: int = 0) -> None:
         if not isinstance(row, list) or len(row) != 9:
             size = len(row) if isinstance(row, list) else type(row).__name__
             violations.append(f"{where} soldier row must have 9 fields, got {size}")
@@ -600,7 +602,8 @@ class InvariantTracker:
             if not _is_int(kind) or not 0 <= kind < len(KIND_HP):
                 violations.append(f"{where} soldier {soldier_id} has invalid kind {kind!r}")
             else:
-                hp_max = KIND_HP[kind]
+                # ADR-0020: enemy hp grows HP_GROWTH_PCT per wave after wave 1 (waves 0-1, every fixture, unscaled).
+                hp_max = KIND_HP[kind] * (100 + HP_GROWTH_PCT * max(wave - 1, 0)) // 100
         elif not _is_int(kind) or kind != 0:
             violations.append(f"{where} soldier {soldier_id} has non-grunt kind {kind!r}")
         if hp_max is not None and (not _is_int(hp) or not 1 <= hp <= hp_max):

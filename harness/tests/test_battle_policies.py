@@ -10,9 +10,11 @@ from harness.battle_runner import main as battle_main
 from harness.battle_text import render_state
 from harness.policies.battle import (
     DecisionBattlePolicy,
+    IdleBattlePolicy,
     RandomGateBattlePolicy,
     ScriptedBattlePolicy,
     aim_action,
+    make_policy,
 )
 from harness.protocol import (
     BattleObservation,
@@ -257,3 +259,13 @@ def test_real_godot_scripted_smoke(tmp_path: Path, capsys: pytest.CaptureFixture
     assert code == 0, capsys.readouterr()
     assert len(summary["results"]) == 1
     assert summary["results"][0]["seed"] == 1
+
+
+def test_idle_policy_never_moves() -> None:
+    policy = make_policy("idle")
+    assert isinstance(policy, IdleBattlePolicy)
+    policy.reset(1)
+    for index in range(6):
+        action, info = policy.decide(make_obs(strip_id=index + 1))
+        assert action is None
+        assert info["policy"] == "idle"

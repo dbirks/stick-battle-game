@@ -66,5 +66,13 @@ const WEAPON_BULLETS: Array[int] = [1, 1, 3, 1]
 const WEAPON_SPREAD_DX: Array[int] = [0, 0, 400, 0]
 const WEAPON_DAMAGE: Array[int] = [10, 10, 10, 40]
 const WEAPON_TICKS := 900  # a pickup's weapon lasts this long, then the army returns to the rifle
-const PICKUP_W := 2400  # pickup lane width in x
+const PICKUP_W := 2400
+## ADR-0020: difficulty follows the wave and the player's army, so a capped army can't coast.
+const HP_GROWTH_PCT := 15  # enemy hp = KIND_HP * (100 + HP_GROWTH_PCT * max(wave - 1, 0)) / 100
+const ARMY_BUDGET_DIV := 8  # generated grunt budget += allies * (1 + wave) / ARMY_BUDGET_DIV
+const SUB_ARMY_DIV := 4  # a generated sub panel's n += allies / SUB_ARMY_DIV
+const MUL3_WAVE := 4  # x3 panels appear from this wave (0-based); before it every mul is x2
+
+static func kind_hp(kind: int, wave: int) -> int:
+	return KIND_HP[kind] * (100 + HP_GROWTH_PCT * maxi(wave - 1, 0)) / 100  # pickup lane width in x
 const ENEMY_GATE_NONE := 2147483647  # Troops.gate for an enemy that has crossed no strip

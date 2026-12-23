@@ -300,7 +300,7 @@ def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--policy", required=True,
-        choices=("random", "scripted", "random-gate", "decision"),
+        choices=("random", "scripted", "random-gate", "decision", "idle"),
     )
     parser.add_argument("--seeds", required=True, help="comma-separated seeds and inclusive ranges")
     parser.add_argument("--out", required=True)

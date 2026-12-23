@@ -255,7 +255,8 @@ func test_refresh_buffers_match_reference() -> void:
 		g2.soldiers.slot[soldier_index] = i
 	world.state.groups.append(g2)
 	# A brute group with known hp fractions exercises the health bars.
-	var g3 := EnemyGroup.new(world.state.new_id(), 9000, 15000, 110, 1, BattleRules.BRUTE)
+	# Wave 0, so full hp is the unscaled KIND_HP (ADR-0020 scales later waves).
+	var g3 := EnemyGroup.new(world.state.new_id(), 9000, 15000, 110, 0, BattleRules.BRUTE)
 	for i: int in 3:
 		g3.soldiers.add(world.state.new_id(), 9000 + i * BattleRules.SPACING,
 				15000 + i * BattleRules.SPACING, [300, 150, 300][i], BattleRules.BRUTE)

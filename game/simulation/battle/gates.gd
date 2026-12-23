@@ -122,7 +122,7 @@ static func _resolve_group(state: BattleState, strip: GateStrip, group: EnemyGro
 static func _apply_panels(state: BattleState, strip: GateStrip, t: Troops, team: int,
 		group_id: int, kind: int, crossers: Array[int], panels_of: Array[int],
 		seen: PackedInt32Array, enemy: bool) -> void:
-	var hp: int = BattleRules.KIND_HP[kind] if enemy else BattleRules.ALLY_HP
+	var hp: int = BattleRules.kind_hp(kind, state.wave) if enemy else BattleRules.ALLY_HP
 	for p: int in strip.panels.size():
 		var pc: Array[int] = []
 		var pc_ids: Array = []

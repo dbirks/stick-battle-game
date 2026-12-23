@@ -25,9 +25,9 @@ func _tick(st: BattleState) -> void:
 
 ## Independent hand-coding of the recipe. Each rng.next() is a required draw, even
 ## when a later arithmetic operation makes its value irrelevant (the first group's t).
-func _expected_wave(w: int, rng: Xorshift32) -> Array:
+func _expected_wave(w: int, rng: Xorshift32, army: int) -> Array:
 	var events: Array = []
-	var budget: int = 8 + 6 * w + 3 * w * w + rng.next() % 4
+	var budget: int = 8 + 6 * w + 3 * w * w + rng.next() % 4 + army * (1 + w) / BattleRules.ARMY_BUDGET_DIV
 	var group_count: int = maxi(1 + rng.next() % mini(3, 1 + w / 2),
 		(budget + BattleRules.GROUP_CAP - 1) / BattleRules.GROUP_CAP)
 	var base: int = budget / group_count
@@ -57,12 +57,14 @@ func _expected_wave(w: int, rng: Xorshift32) -> Array:
 			if r < 6 or has_mul:
 				panels.append(["add", 3 + 2 * w + rng.next() % (8 + 2 * w)])
 			else:
-				panels.append(["mul", 2 + rng.next() % 2])
+				var m3: int = rng.next() % 2
+				panels.append(["mul", 2 + (m3 if w >= BattleRules.MUL3_WAVE else 0)])
 				has_mul = true
 		var bad_r: int = rng.next() % 3
 		var bad: Array = ["div", 2]
 		if bad_r == 0:
-			bad = ["sub", 3 + w + rng.next() % (5 + w)]
+			var sub_n: int = 3 + w + rng.next() % (5 + w) + army / BattleRules.SUB_ARMY_DIV
+			bad = ["sub", sub_n] if w >= 1 else ["div", 2]
 		elif bad_r == 2:
 			bad = ["div", 3 if w >= 4 else 2]
 		panels.insert(rng.next() % panel_count, bad)
@@ -81,7 +83,7 @@ func test_generated_waves_match_hand_recipe() -> void:
 	# verifies that skipped waves consume the same RNG stream in the real generator.
 	for w: int in range(10):
 		st.wave = w
-		var expected: Array = _expected_wave(w, expected_rng)
+		var expected: Array = _expected_wave(w, expected_rng, st.allies.size())
 		assert_eq(Waves._generate(st), expected, "generated wave %d events" % w)
 		assert_eq(st.rng.state, expected_rng.state, "generated wave %d RNG state" % w)
 

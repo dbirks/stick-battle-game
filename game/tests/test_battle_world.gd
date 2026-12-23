@@ -113,7 +113,8 @@ func test_generated_waves_respect_group_cap_and_budget() -> void:
 					assert_true(int(e["count"]) >= 1 and int(e["count"]) <= BattleRules.GROUP_CAP, "wave %d group size %d within 1..GROUP_CAP" % [wave, e["count"]])
 					if String(e.get("enemy", "grunt")) == "grunt":
 						total += int(e["count"])
-			var low: int = 8 + 6 * wave + 3 * wave * wave
+			var low: int = 8 + 6 * wave + 3 * wave * wave \
+					+ world.state.allies.size() * (1 + wave) / BattleRules.ARMY_BUDGET_DIV
 			assert_true(total >= low and total <= low + 3, "wave %d total %d is the budget" % [wave, total])
 
 

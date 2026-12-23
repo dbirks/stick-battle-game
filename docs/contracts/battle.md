@@ -29,6 +29,10 @@ Shared contract for every worker on the 3D battle (ADR-0009, plan in docs/plan-3
 | `STRIP_SPAWN_Z` | 54000 | z of a new gate strip or pickup |
 | `STRIP_MIN_GAP` | 9000 | a due strip event waits while the newest strip's z > `STRIP_SPAWN_Z - STRIP_MIN_GAP`, so strips never overlap |
 | `GATE_SPEED` | 90 | default `march_speed` for a fixture game (ADR-0019) |
+| `HP_GROWTH_PCT` | 15 | enemy hp grows this % per wave after wave 1 (ADR-0020) |
+| `ARMY_BUDGET_DIV` | 8 | a generated wave adds `army * (1 + w) / 8` grunts (ADR-0020) |
+| `SUB_ARMY_DIV` | 4 | a generated sub panel adds `army / 4` (ADR-0020) |
+| `MUL3_WAVE` | 4 | ×3 panels appear from this wave (ADR-0020) |
 | `GEN_MARCH_SPEED` | 150 | `march_speed` of a generated game (no fixture waves) (ADR-0019) |
 | `DESPAWN_Z` | -6000 | strips and bullets beyond `[DESPAWN_Z, SPAWN_Z + 20000]` are removed |
 | `FIRE_ROWS` | 4 | only the front ranks fire: allies with `slot < FIRE_ROWS * cols(allies)` ([ADR-0017](../adr/0017-front-ranks-fire.md)) |
@@ -46,7 +50,7 @@ Enemy kinds (ADR-0016), arrays indexed by kind `GRUNT 0, BRUTE 1, GIANT 2, BOSS 
 
 | Array | grunt | brute | giant | boss | Meaning |
 |---|---|---|---|---|---|
-| `KIND_HP` | 30 | 300 | 1000 | 3000 | hit points (rifle bullets to kill: 3, 30, 100, 300) |
+| `KIND_HP` | 30 | 300 | 1000 | 3000 | base hit points (rifle bullets to kill in waves 0-1: 3, 30, 100, 300); scaled per wave by `HP_GROWTH_PCT` (ADR-0020) |
 | `KIND_DAMAGE` | 10 | 30 | 60 | 100 | melee damage |
 | `KIND_INTERVAL` | 33 | 45 | 60 | 60 | melee attack interval |
 | `KIND_SIZE` | 1 | 2 | 3 | 4 | formation spacing multiplier and view scale |
@@ -136,7 +140,7 @@ For `n` soldiers:
   - `sub n`: crosser `j` is removed when `seen + j < n`.
   - `div k`: crosser `j` is removed when `(seen + j) % k != 0` (the first of every `k` stays).
 - **Caps.** Allies: `cap = ARMY_CAP`. A group: `cap = min(KIND_GROUP_CAP[group.kind], before + max(0, MAX_ALIVE_ENEMIES - living enemies))` (`KIND_GROUP_CAP[GRUNT]` = `GROUP_CAP`). `room = max(0, cap - before)`, where `before` is the army's live size just before this panel applies. An army's panels apply in index order.
-- **New soldiers** (clones, newcomers) get new ids and are appended (the next slots). They start at their crosser's position (newcomers at the first crosser's), with full HP for their kind (the group's kind; allies `ALLY_HP`), `cd = 0`, `foe = -1` and `gate = S.id`. So they count as having crossed `S` and every strip the army met before it, and a strip still sweeping the back rows never multiplies them again.
+- **New soldiers** (clones, newcomers) get new ids and are appended (the next slots). They start at their crosser's position (newcomers at the first crosser's), with full HP for their kind (enemies `kind_hp(group kind, current wave)`; allies `ALLY_HP`), `cd = 0`, `foe = -1` and `gate = S.id`. So they count as having crossed `S` and every strip the army met before it, and a strip still sweeping the back rows never multiplies them again.
 - **Removed soldiers** each emit `gate_loss` `{id, team}`, are not counted as kills or `ally_losses`, and free their melee partners (`foe = -1`). Removal keeps order (compact).
 - **Event:** one `gate` per panel and army that had crossers this tick: `{strip, team, group (-1 for allies), panel, op, n, seen, crossers: [ids], added, removed: [ids], before, after, cap}`, with `after = before + added - removed.size()`. Clones and newcomers are not in `crossers`.
 - `ally_crossed` becomes true when the first ally crosses. A group reduced to 0 is removed and emits `group_destroyed`. Allies reduced to 0 set the phase to `defeat`.
@@ -185,17 +189,17 @@ For each engaged group, in id order:
 ## Waves (`Waves`)
 
 - A wave is `{"events": [...]}`; `t` counts ticks from the wave's start. Event kinds:
-  - `{"t", "kind": "group", "count", "x", "speed", "enemy": "grunt" | "brute" | "giant" | "boss"}` (`enemy` defaults to grunt). The group gets that `kind`; its soldiers get `KIND_HP[kind]`; formation offsets use `KIND_SIZE`. Emits `group_spawn` `{id, count, x}`.
+  - `{"t", "kind": "group", "count", "x", "speed", "enemy": "grunt" | "brute" | "giant" | "boss"}` (`enemy` defaults to grunt). The group gets that `kind`; its soldiers get `kind_hp(kind, wave) = KIND_HP[kind] * (100 + HP_GROWTH_PCT * max(wave - 1, 0)) / 100` for the current wave (ADR-0020; waves 0-1 and every single-wave fixture get exactly `KIND_HP`); formation offsets use `KIND_SIZE`. Emits `group_spawn` `{id, count, x}`.
   - `{"t", "kind": "strip", "panels": [[op, n], ...]}`. Emits `strip_spawn` `{id}`.
   - `{"t", "kind": "pickup", "x", "weapon": "rapid" | "spread" | "heavy"}`: spawns a `Pickup` at `STRIP_SPAWN_Z` centred on `x`. Emits `pickup_spawn` `{id, weapon}` (weapon as its index).
 - At wave start, pending events are stable-sorted by `t` (equal `t` keep their listed order). Emission (ADR-0013): each tick, pending events with `t <= wave_tick` are emitted in pending order. A due group that would take the living enemies above `MAX_ALIVE_ENEMIES` stays pending, and every later group waits behind it. A due strip waits while the newest live strip has `z > STRIP_SPAWN_Z - STRIP_MIN_GAP`, and later strips wait behind it. Pickups never wait. A wave cannot clear while any event is pending.
 - Fixture waves run first; then waves are generated from the RNG.
 - Generated wave `w` (0-based). Draw every value with `rng.next() % range`, in exactly this order:
-  1. `budget = 8 + 6 * w + 3 * w * w + rng % 4` grunts in `max(1 + rng % min(3, 1 + w / 2), ceil(budget / GROUP_CAP))` grunt groups of near-equal size (the first `budget % count` groups get one extra). Each grunt group draws `x = 1500 + rng % 7001`, `speed = 130 + rng % 21`, `t = lead + group_index * (40 + rng % 41)`, with `lead = GROUP_LEAD` in waves 0 and 1, else 0.
+  1. `budget = 8 + 6 * w + 3 * w * w + rng % 4 + army * (1 + w) / ARMY_BUDGET_DIV` grunts, where `army` is the ally count when the wave starts (ADR-0020), in `max(1 + rng % min(3, 1 + w / 2), ceil(budget / GROUP_CAP))` grunt groups of near-equal size (the first `budget % count` groups get one extra). Each grunt group draws `x = 1500 + rng % 7001`, `speed = 130 + rng % 21`, `t = lead + group_index * (40 + rng % 41)`, with `lead = GROUP_LEAD` in waves 0 and 1, else 0.
   2. Brutes, from wave 2: one group of `min(12, w - 1)` brutes, `x = 1500 + rng % 7001`, `speed = KIND_SPEED[BRUTE]`, `t = 60`.
   3. Giants, from wave 5: one group of `min(6, (w - 2) / 3)` giants, `x = 1500 + rng % 7001`, `speed = KIND_SPEED[GIANT]`, `t = 100`.
   4. A boss on every 5th wave (`w % 5 == 4`): one group of 1 boss, `x = 5000` (no draw), `speed = KIND_SPEED[BOSS]`, `t = 140`.
-  5. Strips: `2 + min(2, w / 2)` strips at `t = 20 + strip_index * 80`, with 2 panels in waves 0-1 and 3 after. Per strip: draw `panel_count - 1` good panels in order, then one bad panel, then its insert index `rng % panel_count`. A good panel draws `r = rng % 10`; if `r < 6` or the strip already has a `mul`: `add (3 + 2 * w + rng % (8 + 2 * w))`, else `mul (2 + rng % 2)`. The bad panel draws `r = rng % 3`: `r == 0`: `sub (3 + w + rng % (5 + w))`; `r == 1`: `div 2`; `r == 2`: `div 3` from wave 4, else `div 2`.
+  5. Strips: `2 + min(2, w / 2)` strips at `t = 20 + strip_index * 80`, with 2 panels in waves 0-1 and 3 after. Per strip: draw `panel_count - 1` good panels in order, then one bad panel, then its insert index `rng % panel_count`. A good panel draws `r = rng % 10`; if `r < 6` or the strip already has a `mul`: `add (3 + 2 * w + rng % (8 + 2 * w))`, else `mul (2 + m3)` where `m3 = rng % 2` is always drawn but only used from wave `MUL3_WAVE` (before it every mul is ×2). The bad panel draws `r = rng % 3`: `r == 0`: `sub (3 + w + rng % (5 + w) + army / SUB_ARMY_DIV)` from wave 1, and `div 2` in wave 0 (the draw still happens); `r == 1`: `div 2`; `r == 2`: `div 3` from wave 4, else `div 2`.
   6. A pickup from wave 1: `t = 60`, `weapon = ["rapid", "spread", "heavy"][rng % 3]`, then `x = 1500 + rng % 7001`.
 - A wave starts when `gap_remaining` hits 0. After `reset`, wave 0 starts on the first tick.
 
