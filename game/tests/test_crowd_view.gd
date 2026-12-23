@@ -32,10 +32,13 @@ func test_crowd_counts_and_mapping() -> void:
 
 	var first_x: int = group.soldiers.x[0]
 	var first_z: int = group.soldiers.z[0]
+	var first_id: int = group.soldiers.id[0]
+	var visual_offset: Vector2 = view._enemy_offset(first_id, BattleRules.GRUNT,
+			group.soldiers.foe[0], group.engaged)
 	var expected := Vector3(
-		float(first_x - BattleRules.START_X) / 1000.0,
+		float(first_x - BattleRules.START_X) / 1000.0 + visual_offset.x,
 		0.0,
-		-float(first_z) / 1000.0)
+		-float(first_z) / 1000.0 + visual_offset.y)
 	# The headless RenderingServer has no per-instance getters; inspect the uploaded buffer.
 	var buffer: PackedFloat32Array = view.enemy_mm.buffer
 	var transform_origin := Vector3(buffer[3], buffer[7], buffer[11])
@@ -91,10 +94,17 @@ func test_kind_scale_and_tint() -> void:
 	for kind: int in 4:
 		var offset: int = kind * CrowdView.SOLDIER_FLOATS
 		var scale: float = CrowdView.FIGURE_SCALE * float(BattleRules.KIND_SIZE[kind])
-		# Enemies face +Z (yaw PI): the x column is -scale, y column +scale, z column -scale.
-		assert_true(absf(buffer[offset + 0] - (-scale)) < 0.0001, "kind %d x scale" % kind)
-		assert_true(absf(buffer[offset + 5] - scale) < 0.0001, "kind %d y scale" % kind)
-		assert_true(absf(buffer[offset + 10] - (-scale)) < 0.0001, "kind %d z scale" % kind)
+		# Rotation preserves column lengths; grunts alone get height variety.
+		var x_length: float = Vector3(buffer[offset], buffer[offset + 4], buffer[offset + 8]).length()
+		var y_length: float = Vector3(buffer[offset + 1], buffer[offset + 5], buffer[offset + 9]).length()
+		var z_length: float = Vector3(buffer[offset + 2], buffer[offset + 6], buffer[offset + 10]).length()
+		assert_true(absf(x_length - scale) < 0.0001, "kind %d x scale" % kind)
+		assert_true(absf(z_length - scale) < 0.0001, "kind %d z scale" % kind)
+		if kind >= BattleRules.BRUTE:
+			assert_true(absf(y_length - scale) < 0.0001, "kind %d preserves KIND_SIZE y scale" % kind)
+		else:
+			assert_true(y_length >= scale * 0.94 - 0.0001 and y_length <= scale * 1.06 + 0.0001,
+					"kind %d grunt height variety" % kind)
 		var expected: Color = (CrowdView.ENEMY_COLOR if kind < BattleRules.BRUTE
 				else CrowdView.ENEMY_ARMOR_COLOR)
 		assert_true(absf(buffer[offset + 12] - expected.r) < 0.0001, "kind %d tint r" % kind)
@@ -271,11 +281,11 @@ func test_refresh_buffers_match_reference() -> void:
 		world.state.allies.id[3]: 5,
 		g1.soldiers.id[2]: 5,
 	}
-	assert_eq(view.ally_mm.buffer, _reference_soldier_buffer([world.state.allies], BattleRules.ALLY, flashes),
-			"ally buffer float-exact")
-	assert_eq(view.enemy_mm.buffer, _reference_soldier_buffer([g1.soldiers, g2.soldiers, g3.soldiers],
+	assert_buffer_close(view.ally_mm.buffer, _reference_soldier_buffer(view, [world.state.allies], BattleRules.ALLY, flashes),
+			"ally buffer matches organic reference")
+	assert_buffer_close(view.enemy_mm.buffer, _reference_soldier_buffer(view, [g1.soldiers, g2.soldiers, g3.soldiers],
 			BattleRules.ENEMY, flashes),
-			"enemy buffer float-exact")
+			"enemy buffer matches organic reference")
 	assert_eq(view.health_mm.buffer, _reference_health_buffer(world.state.groups),
 			"health buffer float-exact")
 	assert_eq(view.bullet_mm.buffer, _reference_bullet_buffer(world.state.bullets),
@@ -296,11 +306,11 @@ func test_refresh_buffers_match_reference() -> void:
 		world.state.allies.id[2]: 4,
 		g1.soldiers.id[1]: 4,
 	}
-	assert_eq(view.ally_mm.buffer, _reference_soldier_buffer([world.state.allies], BattleRules.ALLY, flashes3),
-			"ally buffer float-exact after shrink")
-	assert_eq(view.enemy_mm.buffer, _reference_soldier_buffer([g1.soldiers, g2.soldiers, g3.soldiers],
+	assert_buffer_close(view.ally_mm.buffer, _reference_soldier_buffer(view, [world.state.allies], BattleRules.ALLY, flashes3),
+			"ally buffer matches organic reference after shrink")
+	assert_buffer_close(view.enemy_mm.buffer, _reference_soldier_buffer(view, [g1.soldiers, g2.soldiers, g3.soldiers],
 			BattleRules.ENEMY, flashes3),
-			"enemy buffer float-exact after shrink")
+			"enemy buffer matches organic reference after shrink")
 	assert_eq(view.health_mm.buffer, _reference_health_buffer(world.state.groups),
 			"health buffer float-exact after shrink")
 	assert_eq(view.bullet_mm.buffer, _reference_bullet_buffer(world.state.bullets),
@@ -328,10 +338,19 @@ func _remove_shot(bullets: Shots, index: int) -> void:
 	bullets.compact(keep)
 
 
-## The old straightforward method, kept as the reference: per-soldier trig
-## basis scaled by KIND_SIZE for enemies, per-kind armoured tint, PackedFloat32Array
-## literals, append_array growth, flash dict lookup.
-func _reference_soldier_buffer(armies: Array, team: int, flashes: Dictionary) -> PackedFloat32Array:
+func assert_buffer_close(actual: PackedFloat32Array, expected: PackedFloat32Array, msg: String) -> void:
+	assert_eq(actual.size(), expected.size(), msg + " size")
+	if actual.size() != expected.size():
+		return
+	for i: int in actual.size():
+		if absf(actual[i] - expected[i]) > 0.0002:
+			failures.append("%s: float %d expected %.7f got %.7f" % [msg, i, expected[i], actual[i]])
+			return
+
+
+## Independent Basis-based reference for the organic transform and custom data.
+func _reference_soldier_buffer(view: CrowdView, armies: Array, team: int, flashes: Dictionary,
+		engaged: bool = false) -> PackedFloat32Array:
 	var buffer: PackedFloat32Array = PackedFloat32Array()
 	for soldiers: Troops in armies:
 		var ids: PackedInt32Array = soldiers.id
@@ -342,18 +361,40 @@ func _reference_soldier_buffer(armies: Array, team: int, flashes: Dictionary) ->
 		for i: int in soldiers.size():
 			var id: int = ids[i]
 			var kind: int = kinds[i]
-			var basis: Basis
+			var flash: float = float(int(flashes.get(id, 0))) / float(CrowdView.HIT_FLASH_FRAMES)
 			var color: Color
+			var visual_offset: Vector2
+			var yaw: float
+			var x_scale: float
+			var y_scale: float
+			var z_scale: float
 			if team == BattleRules.ALLY:
-				basis = Basis(Vector3.UP, 0.0).scaled(Vector3.ONE * CrowdView.FIGURE_SCALE)
+				visual_offset = view._jostle(id)
+				yaw = CrowdView._hashed_yaw(id)
+				x_scale = CrowdView.FIGURE_SCALE
+				y_scale = CrowdView.FIGURE_SCALE * view._height_scale(id)
+				z_scale = CrowdView.FIGURE_SCALE
 				color = CrowdView.ALLY_COLOR
 			else:
-				basis = Basis(Vector3.UP, PI).scaled(
-					Vector3.ONE * (CrowdView.FIGURE_SCALE * float(BattleRules.KIND_SIZE[kind])))
+				visual_offset = view._enemy_offset(id, kind, foes[i], engaged)
+				yaw = PI + CrowdView._hashed_yaw(id)
+				var base_scale: float = CrowdView.FIGURE_SCALE * float(BattleRules.KIND_SIZE[kind])
+				x_scale = base_scale
+				y_scale = base_scale
+				z_scale = base_scale
+				if kind >= BattleRules.BRUTE and flash > 0.0:
+					x_scale *= 1.0 + flash * 0.10
+					z_scale *= 1.0 + flash * 0.10
+					y_scale *= 1.0 - flash * 0.06
+				elif kind == BattleRules.GRUNT:
+					y_scale *= view._height_scale(id)
 				color = (CrowdView.ENEMY_COLOR if kind < BattleRules.BRUTE
 						else CrowdView.ENEMY_ARMOR_COLOR)
+			var rotation: Basis = Basis(Vector3.UP, yaw)
+			var basis: Basis = rotation * Basis.from_scale(Vector3(x_scale, y_scale, z_scale))
 			var origin: Vector3 = Vector3(
-				float(xs[i] - BattleRules.START_X) / 1000.0, 0.0, -float(zs[i]) / 1000.0)
+				float(xs[i] - BattleRules.START_X) / 1000.0 + visual_offset.x, 0.0,
+				-float(zs[i]) / 1000.0 + visual_offset.y)
 			buffer.append_array(PackedFloat32Array([
 				basis.x.x, basis.y.x, basis.z.x, origin.x,
 				basis.x.y, basis.y.y, basis.z.y, origin.y,
@@ -361,9 +402,9 @@ func _reference_soldier_buffer(armies: Array, team: int, flashes: Dictionary) ->
 			]))
 			buffer.append_array(PackedFloat32Array([color.r, color.g, color.b, color.a]))
 			buffer.append_array(PackedFloat32Array([
-				float((id * 37) % 100) / 100.0,
+				CrowdView._pack_soldier_cadence(id),
 				1.0 if foes[i] >= 0 else 0.0,
-				float(int(flashes.get(id, 0))) / float(CrowdView.HIT_FLASH_FRAMES),
+				flash,
 				float(kind) / 3.0 if team == BattleRules.ENEMY else 0.0,
 			]))
 	return buffer
@@ -663,9 +704,12 @@ func test_big_enemy_hit_squash() -> void:
 	view.refresh([{"type": "hit", "target": boss_id}])
 	var buffer: PackedFloat32Array = view.enemy_mm.buffer
 	var scale: float = CrowdView.FIGURE_SCALE * float(BattleRules.KIND_SIZE[BattleRules.BOSS])
-	assert_true(absf(buffer[0] + scale * 1.10) < 0.0001, "hit widens boss X")
-	assert_true(absf(buffer[5] - scale * 0.94) < 0.0001, "hit compresses boss Y")
-	assert_true(absf(buffer[10] + scale * 1.10) < 0.0001, "hit widens boss Z")
+	var x_length: float = Vector3(buffer[0], buffer[4], buffer[8]).length()
+	var y_length: float = Vector3(buffer[1], buffer[5], buffer[9]).length()
+	var z_length: float = Vector3(buffer[2], buffer[6], buffer[10]).length()
+	assert_true(absf(x_length - scale * 1.10) < 0.0001, "hit widens boss X")
+	assert_true(absf(y_length - scale * 0.94) < 0.0001, "hit compresses boss Y")
+	assert_true(absf(z_length - scale * 1.10) < 0.0001, "hit widens boss Z")
 	view.free()
 
 
@@ -683,4 +727,101 @@ func test_marching_dust_emits_and_is_capped() -> void:
 	assert_true(view.dust_mm.visible_instance_count <= CrowdView.MAX_DUST, "dust pool is capped")
 	var buffer: PackedFloat32Array = view.dust_mm.buffer
 	assert_true(buffer[15] <= CrowdView.DUST_ALPHA, "dust starts subtle")
+	view.free()
+
+
+func test_jostle_is_deterministic_and_id_varied() -> void:
+	var world: BattleWorld = BattleWorld.new()
+	world.reset(71, {"allies": 2, "waves": []})
+	var view: CrowdView = CrowdView.new()
+	view.bind(world)
+	view._time = 1.25
+	var first: Vector2 = view._jostle(101)
+	var second: Vector2 = view._jostle(102)
+	assert_true(first.distance_to(second) > 0.0001, "different ids jostle differently")
+	assert_eq(view._jostle(101), first, "same id and time is repeatable")
+	view._time = 1.50
+	assert_true(view._jostle(101).distance_to(first) > 0.0001, "jostle advances with time")
+	view.free()
+
+
+func test_cadence_bucket_packing_round_trip() -> void:
+	for bucket: int in 8:
+		var packed: float = CrowdView.pack_cadence(0.37, bucket)
+		var phase: float = fposmod(packed, 1.0)
+		assert_true(absf(phase - 0.37) < 0.0001, "phase survives cadence packing")
+		assert_eq(int(floor(packed)), bucket, "cadence bucket survives packing")
+	var world: BattleWorld = BattleWorld.new()
+	world.reset(73, {"allies": 1, "waves": []})
+	var view: CrowdView = CrowdView.new()
+	view.bind(world)
+	var id: int = world.state.allies.id[0]
+	var packed_buffer: float = view.ally_mm.buffer[16]
+	var expected_phase: float = float((id * 37) % 100) / 100.0
+	assert_true(absf(fposmod(packed_buffer, 1.0) - expected_phase) < 0.0001,
+			"buffer phase round-trips through float32")
+	var buffer_bucket: int = int(floor(packed_buffer))
+	assert_true(buffer_bucket >= 0 and buffer_bucket <= 7, "buffer cadence bucket is in range")
+	view.free()
+
+
+func test_shadows_follow_soldier_offsets_after_layout_changes() -> void:
+	var world: BattleWorld = BattleWorld.new()
+	world.reset(83, {"allies": 2, "waves": []})
+	for kind: int in [BattleRules.GRUNT, BattleRules.BRUTE]:
+		var group: EnemyGroup = EnemyGroup.new(world.state.new_id(), 5000, 8000, 0, 0, kind)
+		group.soldiers.add(world.state.new_id(), 5000, 8000, BattleRules.KIND_HP[kind], kind)
+		world.state.groups.append(group)
+	var view: CrowdView = CrowdView.new()
+	view.bind(world)
+	for frame: int in 2:
+		view.refresh([])
+		_assert_shadow_origins(view)
+	_remove_troop(world.state.allies, 0)
+	view.refresh([])
+	_assert_shadow_origins(view)
+	view.free()
+
+
+func _assert_shadow_origins(view: CrowdView) -> void:
+	var ally_count: int = view._world.state.allies.size()
+	var ally_buffer: PackedFloat32Array = view.ally_mm.buffer
+	var shadow_buffer: PackedFloat32Array = view.shadow_mm.buffer
+	for i: int in ally_count:
+		var soldier_offset: int = i * CrowdView.SOLDIER_FLOATS
+		var shadow_offset: int = i * CrowdView.QUAD_FLOATS
+		assert_true(absf(ally_buffer[soldier_offset + 3] - shadow_buffer[shadow_offset + 3]) < 0.0001,
+				"ally shadow follows x jostle")
+		assert_true(absf(ally_buffer[soldier_offset + 11] - shadow_buffer[shadow_offset + 11]) < 0.0001,
+				"ally shadow follows z jostle")
+	var enemy_buffer: PackedFloat32Array = view.enemy_mm.buffer
+	var enemy_count: int = enemy_buffer.size() / CrowdView.SOLDIER_FLOATS
+	for i: int in enemy_count:
+		var soldier_offset: int = i * CrowdView.SOLDIER_FLOATS
+		var shadow_offset: int = (ally_count + i) * CrowdView.QUAD_FLOATS
+		assert_true(absf(enemy_buffer[soldier_offset + 3] - shadow_buffer[shadow_offset + 3]) < 0.0001,
+				"enemy shadow follows x jostle")
+		assert_true(absf(enemy_buffer[soldier_offset + 11] - shadow_buffer[shadow_offset + 11]) < 0.0001,
+				"enemy shadow follows z jostle")
+
+
+func test_big_enemy_basis_preserves_kind_size() -> void:
+	var world: BattleWorld = BattleWorld.new()
+	world.reset(79, {"allies": 1, "waves": []})
+	for kind: int in range(BattleRules.BRUTE, BattleRules.KIND_SIZE.size()):
+		var group: EnemyGroup = EnemyGroup.new(world.state.new_id(), 5000, 8000, 0, 0, kind)
+		group.soldiers.add(world.state.new_id(), 5000, 8000, BattleRules.KIND_HP[kind], kind)
+		world.state.groups.append(group)
+	var view: CrowdView = CrowdView.new()
+	view.bind(world)
+	var buffer: PackedFloat32Array = view.enemy_mm.buffer
+	for kind: int in range(BattleRules.BRUTE, BattleRules.KIND_SIZE.size()):
+		var offset: int = (kind - BattleRules.BRUTE) * CrowdView.SOLDIER_FLOATS
+		var scale: float = CrowdView.FIGURE_SCALE * float(BattleRules.KIND_SIZE[kind])
+		var x_length: float = Vector3(buffer[offset], buffer[offset + 4], buffer[offset + 8]).length()
+		var y_length: float = Vector3(buffer[offset + 1], buffer[offset + 5], buffer[offset + 9]).length()
+		var z_length: float = Vector3(buffer[offset + 2], buffer[offset + 6], buffer[offset + 10]).length()
+		assert_true(absf(x_length - scale) < 0.0001, "big enemy x scale is KIND_SIZE")
+		assert_true(absf(y_length - scale) < 0.0001, "big enemy y scale is KIND_SIZE")
+		assert_true(absf(z_length - scale) < 0.0001, "big enemy z scale is KIND_SIZE")
 	view.free()

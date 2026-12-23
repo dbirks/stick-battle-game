@@ -52,6 +52,12 @@ const SPARK_END_COLOR: Color = Color("#ff8f00")
 const SPARK_MELEE_START_COLOR: Color = Color("#e0ffff")
 const SPARK_MELEE_END_COLOR: Color = Color("#67e8f9")
 const SQUAD_LEAN_SMOOTHING: float = 0.35
+const JOSTLE_X: float = 0.10
+const JOSTLE_Z: float = 0.14
+const LEAN_HISTORY_SIZE: int = 32
+const MAX_ROW_ROLL: float = 0.18
+const HASH_SALT: int = 0x9E3779B9
+const ORGANIC_PARAM_FLOATS: int = 8
 ## Row-major floats per instance: 12 transform + 4 color + 4 custom data.
 const SOLDIER_FLOATS: int = 20
 ## Quad instances: 12 transform + 4 color.
@@ -100,6 +106,9 @@ var _initialized: bool = false
 var _prev_squad_x: int = 0
 var _squad_lean: float = 0.0
 var _lateral_delta: float = 0.0
+var _time: float = 0.0
+var _lean_history: PackedFloat32Array = PackedFloat32Array()
+var _lean_history_cursor: int = 0
 var _dust_frame: int = 0
 var _team_bases: Array[PackedFloat32Array] = []
 var _team_colors: Array[PackedFloat32Array] = []
@@ -119,6 +128,13 @@ var _scratch_deaths: PackedFloat32Array = PackedFloat32Array()
 var _scratch_shadows: PackedFloat32Array = PackedFloat32Array()
 var _scratch_muzzles: PackedFloat32Array = PackedFloat32Array()
 var _scratch_dust: PackedFloat32Array = PackedFloat32Array()
+## Reused x/z visual offsets, shared by soldiers and their shadows.
+var _organic_offsets: PackedFloat32Array = PackedFloat32Array()
+var _organic_ids: PackedInt32Array = PackedInt32Array()
+var _organic_params: PackedFloat32Array = PackedFloat32Array()
+var _organic_next_id: int = -1
+var _organic_ally_count: int = -1
+var _organic_enemy_count: int = -1
 ## Leading floats of _scratch_shadows already holding the constant ally
 ## shadow pattern (basis, ground height, colour); only x/z change per frame.
 var _shadow_const_filled: int = 0
@@ -150,6 +166,13 @@ func bind(world: BattleWorld) -> void:
 	_prev_squad_x = world.state.squad_x
 	_squad_lean = 0.0
 	_lateral_delta = 0.0
+	_time = 0.0
+	_reset_lean_history()
+	_organic_ids.resize(0)
+	_organic_params.resize(0)
+	_organic_next_id = -1
+	_organic_ally_count = -1
+	_organic_enemy_count = -1
 	_dust_frame = 0
 	_clear_previous()
 	_init_constants()
@@ -222,6 +245,9 @@ func _stick_material(is_enemy: float, death: bool) -> ShaderMaterial:
 	material.set_shader_parameter("is_enemy", is_enemy)
 	if not death:
 		material.set_shader_parameter("squad_lean", 0.0)
+		material.set_shader_parameter("lean_history", _lean_history)
+		material.set_shader_parameter("lean_cursor", 0)
+		material.set_shader_parameter("ally_cols", 1)
 	return material
 
 
@@ -321,12 +347,14 @@ func refresh(events: Array[Dictionary]) -> void:
 	_decay_recoils()
 	_decay_spawn_pops()
 	var delta: float = _frame_delta()
+	_time += delta
 	# Age old effects before adding this frame's events, so a new effect gets its full lifetime.
 	_advance_effects(death_effects, DEATH_LIFETIME, delta)
 	_advance_sparks()
 	_advance_muzzles()
 	_advance_dust()
 	_update_squad_lean()
+	_prepare_organic()
 	_process_events(events)
 	_emit_marching_dust()
 	_write_allies(ally_mm)
@@ -354,6 +382,13 @@ func on_restart() -> void:
 	_initialized = false
 	_squad_lean = 0.0
 	_lateral_delta = 0.0
+	_time = 0.0
+	_reset_lean_history()
+	_organic_ids.resize(0)
+	_organic_params.resize(0)
+	_organic_next_id = -1
+	_organic_ally_count = -1
+	_organic_enemy_count = -1
 	_dust_frame = 0
 	if _world != null:
 		_prev_squad_x = _world.state.squad_x
@@ -431,6 +466,29 @@ func _grow_plain(scratch: PackedFloat32Array, needed: int) -> PackedFloat32Array
 	return scratch
 
 
+func _cache_organic(id: int, index: int) -> void:
+	var h0: int = _id_hash(id, 0)
+	var h1: int = _id_hash(id, HASH_SALT)
+	var p: int = index * ORGANIC_PARAM_FLOATS
+	_organic_ids[index] = id
+	_organic_params[p] = 0.6 + float(h0 & 255) * (0.8 / 255.0)
+	_organic_params[p + 1] = 0.6 + float((h0 >> 8) & 255) * (0.8 / 255.0)
+	_organic_params[p + 2] = TAU * float((h0 >> 16) & 255) / 256.0
+	_organic_params[p + 3] = TAU * float((h0 >> 24) & 255) / 256.0
+	_organic_params[p + 4] = 0.94 + float((h1 >> 21) & 255) * (0.12 / 255.0)
+	var hashed_yaw: float = (float((h1 >> 13) & 255) / 255.0 - 0.5) * 0.20
+	_organic_params[p + 5] = float((id * 37) % 100) / 100.0 + float((h1 >> 10) & 7)
+	_organic_params[p + 6] = cos(hashed_yaw)
+	_organic_params[p + 7] = sin(hashed_yaw)
+
+
+func _reset_lean_history() -> void:
+	if _lean_history.size() != LEAN_HISTORY_SIZE:
+		_lean_history.resize(LEAN_HISTORY_SIZE)
+	_lean_history.fill(0.0)
+	_lean_history_cursor = 0
+
+
 func _update_squad_lean() -> void:
 	var current_x: int = _world.state.squad_x
 	var dx: float = float(current_x - _prev_squad_x) / 1000.0
@@ -438,8 +496,78 @@ func _update_squad_lean() -> void:
 	var target: float = clampf(dx, -0.35, 0.35)
 	_squad_lean = lerpf(_squad_lean, target, SQUAD_LEAN_SMOOTHING)
 	_prev_squad_x = current_x
+	if _lean_history.size() != LEAN_HISTORY_SIZE:
+		_reset_lean_history()
+	_lean_history[_lean_history_cursor] = _squad_lean
+	_lean_history_cursor = (_lean_history_cursor + 1) % LEAN_HISTORY_SIZE
 	if _ally_material != null:
 		_ally_material.set_shader_parameter("squad_lean", _squad_lean)
+		_ally_material.set_shader_parameter("lean_history", _lean_history)
+		_ally_material.set_shader_parameter("lean_cursor", _lean_history_cursor)
+		_ally_material.set_shader_parameter("ally_cols", Formation.cols_for(_world.state.allies.size()))
+
+
+func _lean_for_row(row: int) -> float:
+	# The newest sample is immediately before the write cursor. Each rank looks
+	# two frames farther back, so the tilt travels through the formation.
+	var delay: int = mini(row * 2, LEAN_HISTORY_SIZE - 1)
+	var index: int = (_lean_history_cursor - 1 - delay + LEAN_HISTORY_SIZE) % LEAN_HISTORY_SIZE
+	return clampf(_lean_history[index], -MAX_ROW_ROLL, MAX_ROW_ROLL)
+
+
+static func _id_hash(id: int, salt: int) -> int:
+	return (id * 2654435761 + salt) & 0xFFFFFFFF
+
+
+func _jostle(id: int) -> Vector2:
+	var h: int = _id_hash(id, 0)
+	var r1: float = 0.6 + float(h & 255) * (0.8 / 255.0)
+	var r2: float = 0.6 + float((h >> 8) & 255) * (0.8 / 255.0)
+	var p1: float = TAU * float((h >> 16) & 255) / 256.0
+	var p2: float = TAU * float((h >> 24) & 255) / 256.0
+	return Vector2(JOSTLE_X * sin(_time * r1 + p1), JOSTLE_Z * sin(_time * r2 + p2))
+
+
+func _charge_weave(id: int) -> float:
+	var h: int = _id_hash(id, 0)
+	var p1: float = TAU * float((h >> 16) & 255) / 256.0
+	return 0.18 * sin(_time * 2.2 + p1)
+
+
+func _enemy_offset(id: int, kind: int, foe: int, engaged: bool) -> Vector2:
+	var offset: Vector2 = _jostle(id)
+	if kind >= BattleRules.BRUTE:
+		offset *= 0.5
+	elif kind == BattleRules.GRUNT and foe < 0 and not engaged:
+		offset.x += _charge_weave(id)
+	return offset
+
+
+static func _height_scale(id: int) -> float:
+	var h: int = _id_hash(id, HASH_SALT)
+	return 0.94 + float((h >> 21) & 255) * (0.12 / 255.0)
+
+
+static func _hashed_yaw(id: int) -> float:
+	var h: int = _id_hash(id, HASH_SALT)
+	return (float((h >> 13) & 255) / 255.0 - 0.5) * 0.20
+
+
+func _soldier_yaw(id: int) -> float:
+	var h: int = _id_hash(id, HASH_SALT)
+	var hashed_yaw: float = (float((h >> 13) & 255) / 255.0 - 0.5) * 0.20
+	var slow_phase: float = TAU * float((h >> 29) & 7) / 8.0
+	return hashed_yaw + 0.06 * sin(_time * 0.8 + slow_phase)
+
+
+static func pack_cadence(phase: float, bucket: int) -> float:
+	return fposmod(phase, 1.0) + float(clampi(bucket, 0, 7))
+
+
+static func _pack_soldier_cadence(id: int) -> float:
+	var phase: float = float((id * 37) % 100) / 100.0
+	var bucket: int = (_id_hash(id, HASH_SALT) >> 10) & 7
+	return pack_cadence(phase, bucket)
 
 
 func _process_events(events: Array[Dictionary]) -> void:
@@ -664,6 +792,40 @@ func _write_basis_transform(buffer: PackedFloat32Array, offset: int, basis: Basi
 	buffer[offset + 11] = origin.z
 
 
+func _prepare_organic() -> void:
+	var allies: Troops = _world.state.allies
+	var enemy_count: int = 0
+	for group: EnemyGroup in _world.state.groups:
+		enemy_count += group.soldiers.size()
+	var total: int = allies.size() + enemy_count
+	if _organic_next_id == _world.state.next_id and _organic_ally_count == allies.size() \
+			and _organic_enemy_count == enemy_count and _organic_ids.size() >= total \
+			and _organic_params.size() >= total * ORGANIC_PARAM_FLOATS:
+		return
+	if _organic_ids.size() < total:
+		_organic_ids.resize(total)
+	if _organic_params.size() < total * ORGANIC_PARAM_FLOATS:
+		_organic_params.resize(total * ORGANIC_PARAM_FLOATS)
+	if _organic_offsets.size() < total * 2:
+		_organic_offsets.resize(total * 2)
+	var index: int = 0
+	for i: int in allies.size():
+		var id: int = allies.id[i]
+		if _organic_ids[index] != id:
+			_cache_organic(id, index)
+		index += 1
+	for group: EnemyGroup in _world.state.groups:
+		var soldiers: Troops = group.soldiers
+		for i: int in soldiers.size():
+			var id: int = soldiers.id[i]
+			if _organic_ids[index] != id:
+				_cache_organic(id, index)
+			index += 1
+	_organic_next_id = _world.state.next_id
+	_organic_ally_count = allies.size()
+	_organic_enemy_count = enemy_count
+
+
 func _write_allies(mm: MultiMesh) -> void:
 	var soldiers: Troops = _world.state.allies
 	var ids: PackedInt32Array = soldiers.id
@@ -673,33 +835,54 @@ func _write_allies(mm: MultiMesh) -> void:
 	var count: int = soldiers.size()
 	var needed: int = count * SOLDIER_FLOATS
 	var scratch: PackedFloat32Array = _grow_plain(_scratch_ally, needed)
+	var required_offsets: int = count * 2
+	if _organic_offsets.size() < required_offsets:
+		_organic_offsets.resize(required_offsets)
 	mm.instance_count = count
 	mm.visible_instance_count = count
-	var base: PackedFloat32Array = _team_bases[BattleRules.ALLY]
 	var color: PackedFloat32Array = _team_colors[BattleRules.ALLY]
 	var has_flashes: bool = not _hit_flashes.is_empty()
 	var has_recoils: bool = not _recoils.is_empty()
 	var has_pops: bool = not _spawn_pops.is_empty()
+	var organic_params: PackedFloat32Array = _organic_params
+	var organic_offsets: PackedFloat32Array = _organic_offsets
 	var offset: int = 0
 	for i: int in count:
 		var id: int = ids[i]
-		scratch[offset + 0] = base[0]
-		scratch[offset + 1] = base[1]
-		scratch[offset + 2] = base[2]
-		scratch[offset + 3] = float(xs[i] - BattleRules.START_X) / 1000.0
-		scratch[offset + 4] = base[4]
-		scratch[offset + 5] = base[5]
-		scratch[offset + 6] = base[6]
-		scratch[offset + 7] = 0.0
-		scratch[offset + 8] = base[8]
-		scratch[offset + 9] = base[9]
-		scratch[offset + 10] = base[10]
-		scratch[offset + 11] = -float(zs[i]) / 1000.0
-		scratch[offset + 12] = color[0]
-		scratch[offset + 13] = color[1]
-		scratch[offset + 14] = color[2]
-		scratch[offset + 15] = color[3]
-		scratch[offset + 16] = float((id * 37) % 100) / 100.0
+		var p: int = i * ORGANIC_PARAM_FLOATS
+		var r1: float = organic_params[p]
+		var r2: float = organic_params[p + 1]
+		var p1: float = organic_params[p + 2]
+		var p2: float = organic_params[p + 3]
+		# Inline _jostle(); shadows reuse these exact cached offsets.
+		var jx: float = JOSTLE_X * sin(_time * r1 + p1)
+		var jz: float = JOSTLE_Z * sin(_time * r2 + p2)
+		organic_offsets[i * 2] = jx
+		organic_offsets[i * 2 + 1] = jz
+		var rewrite_static: bool = i >= _prev_ally_count
+		if not rewrite_static:
+			rewrite_static = _prev_ally_ids[i] != id
+		if rewrite_static:
+			var cy: float = organic_params[p + 6]
+			var sy: float = organic_params[p + 7]
+			var y_scale: float = FIGURE_SCALE * organic_params[p + 4]
+			scratch[offset + 0] = cy * FIGURE_SCALE
+			scratch[offset + 1] = 0.0
+			scratch[offset + 2] = sy * FIGURE_SCALE
+			scratch[offset + 4] = 0.0
+			scratch[offset + 5] = y_scale
+			scratch[offset + 6] = 0.0
+			scratch[offset + 7] = 0.0
+			scratch[offset + 8] = -sy * FIGURE_SCALE
+			scratch[offset + 9] = 0.0
+			scratch[offset + 10] = cy * FIGURE_SCALE
+			scratch[offset + 12] = color[0]
+			scratch[offset + 13] = color[1]
+			scratch[offset + 14] = color[2]
+			scratch[offset + 15] = color[3]
+			scratch[offset + 16] = organic_params[p + 5]
+		scratch[offset + 3] = float(xs[i] - BattleRules.START_X) / 1000.0 + jx
+		scratch[offset + 11] = -float(zs[i]) / 1000.0 + jz
 		var attack: float = 0.0
 		if foes[i] >= 0:
 			attack = 1.0
@@ -723,6 +906,7 @@ func _write_allies(mm: MultiMesh) -> void:
 			pop = float(int(_spawn_pops[id])) / float(POP_IN_FRAMES)
 		scratch[offset + 19] = pop
 		offset += SOLDIER_FLOATS
+	_organic_offsets = organic_offsets
 	_initialized = true
 	mm.buffer = scratch
 	_scratch_ally = scratch
@@ -738,6 +922,13 @@ func _write_enemies(mm: MultiMesh) -> void:
 	mm.visible_instance_count = count
 	var has_flashes: bool = not _hit_flashes.is_empty()
 	var last_kind: int = _enemy_bases.size() - 1
+	var ally_count: int = _world.state.allies.size()
+	var required_offsets: int = (ally_count + count) * 2
+	if _organic_offsets.size() < required_offsets:
+		_organic_offsets.resize(required_offsets)
+	var organic_params: PackedFloat32Array = _organic_params
+	var organic_offsets: PackedFloat32Array = _organic_offsets
+	var enemy_index: int = 0
 	var offset: int = 0
 	for group: EnemyGroup in _world.state.groups:
 		var soldiers: Troops = group.soldiers
@@ -749,37 +940,67 @@ func _write_enemies(mm: MultiMesh) -> void:
 		for i: int in soldiers.size():
 			var id: int = ids[i]
 			var kind: int = clampi(kinds[i], 0, last_kind)
-			var base: PackedFloat32Array = _enemy_bases[kind]
+			var cache_index: int = ally_count + enemy_index
+			var p: int = cache_index * ORGANIC_PARAM_FLOATS
+			var r1: float = organic_params[p]
+			var r2: float = organic_params[p + 1]
+			var p1: float = organic_params[p + 2]
+			var p2: float = organic_params[p + 3]
+			# Inline _enemy_offset(); shadows reuse these exact cached offsets.
+			var jx: float = JOSTLE_X * sin(_time * r1 + p1)
+			var jz: float = JOSTLE_Z * sin(_time * r2 + p2)
+			if kind >= BattleRules.BRUTE:
+				jx *= 0.5
+				jz *= 0.5
+			elif kind == BattleRules.GRUNT and foes[i] < 0 and not group.engaged:
+				jx += 0.18 * sin(_time * 2.2 + p1)
+			organic_offsets[cache_index * 2] = jx
+			organic_offsets[cache_index * 2 + 1] = jz
+			var enemy_slot: int = enemy_index
+			enemy_index += 1
 			var flash: float = 0.0
 			if has_flashes and _hit_flashes.has(id):
 				flash = float(int(_hit_flashes[id])) / float(HIT_FLASH_FRAMES)
-			var xz_scale: float = 1.0
-			var y_scale: float = 1.0
-			if kind >= BattleRules.BRUTE and flash > 0.0:
-				xz_scale = 1.0 + flash * 0.10
-				y_scale = 1.0 - flash * 0.06
-			scratch[offset + 0] = base[0] * xz_scale
-			scratch[offset + 1] = base[1] * xz_scale
-			scratch[offset + 2] = base[2] * xz_scale
-			scratch[offset + 3] = float(xs[i] - BattleRules.START_X) / 1000.0
-			scratch[offset + 4] = base[4] * y_scale
-			scratch[offset + 5] = base[5] * y_scale
-			scratch[offset + 6] = base[6] * y_scale
-			scratch[offset + 7] = 0.0
-			scratch[offset + 8] = base[8] * xz_scale
-			scratch[offset + 9] = base[9] * xz_scale
-			scratch[offset + 10] = base[10] * xz_scale
-			scratch[offset + 11] = -float(zs[i]) / 1000.0
-			var color: PackedFloat32Array = _enemy_colors[kind]
-			scratch[offset + 12] = color[0]
-			scratch[offset + 13] = color[1]
-			scratch[offset + 14] = color[2]
-			scratch[offset + 15] = color[3]
-			scratch[offset + 16] = float((id * 37) % 100) / 100.0
+			var rewrite_static: bool = kind >= BattleRules.BRUTE or enemy_slot >= _prev_enemy_count
+			if not rewrite_static:
+				rewrite_static = _prev_enemy_ids[enemy_slot] != id or _prev_enemy_kinds[enemy_slot] != kind
+			if rewrite_static:
+				var cy: float = -organic_params[p + 6]
+				var sy: float = -organic_params[p + 7]
+				var kind_size: float = float(BattleRules.KIND_SIZE[kind])
+				var base_scale: float = FIGURE_SCALE * kind_size
+				var xz_scale: float = 1.0
+				var y_scale: float = 1.0
+				if kind >= BattleRules.BRUTE and flash > 0.0:
+					xz_scale = 1.0 + flash * 0.10
+					y_scale = 1.0 - flash * 0.06
+				elif kind == BattleRules.GRUNT:
+					y_scale = organic_params[p + 4]
+				var x_scale: float = base_scale * xz_scale
+				var y_scale_final: float = base_scale * y_scale
+				scratch[offset + 0] = cy * x_scale
+				scratch[offset + 1] = 0.0
+				scratch[offset + 2] = sy * x_scale
+				scratch[offset + 4] = 0.0
+				scratch[offset + 5] = y_scale_final
+				scratch[offset + 6] = 0.0
+				scratch[offset + 7] = 0.0
+				scratch[offset + 8] = -sy * x_scale
+				scratch[offset + 9] = 0.0
+				scratch[offset + 10] = cy * x_scale
+				var color: PackedFloat32Array = _enemy_colors[kind]
+				scratch[offset + 12] = color[0]
+				scratch[offset + 13] = color[1]
+				scratch[offset + 14] = color[2]
+				scratch[offset + 15] = color[3]
+				scratch[offset + 16] = organic_params[p + 5]
+				scratch[offset + 19] = float(kind) / 3.0
+			scratch[offset + 3] = float(xs[i] - BattleRules.START_X) / 1000.0 + jx
+			scratch[offset + 11] = -float(zs[i]) / 1000.0 + jz
 			scratch[offset + 17] = 1.0 if foes[i] >= 0 else 0.0
 			scratch[offset + 18] = flash
-			scratch[offset + 19] = float(kind) / 3.0
 			offset += SOLDIER_FLOATS
+	_organic_offsets = organic_offsets
 	mm.buffer = scratch
 	_scratch_enemy = scratch
 
@@ -826,10 +1047,11 @@ func _write_shadows(mm: MultiMesh) -> void:
 			scratch[offset + 13] = shadow_g
 			scratch[offset + 14] = shadow_b
 			scratch[offset + 15] = shadow_a
-		scratch[offset + 3] = float(ally_xs[i] - BattleRules.START_X) / 1000.0
-		scratch[offset + 11] = -float(ally_zs[i]) / 1000.0
+		scratch[offset + 3] = float(ally_xs[i] - BattleRules.START_X) / 1000.0 + _organic_offsets[i * 2]
+		scratch[offset + 11] = -float(ally_zs[i]) / 1000.0 + _organic_offsets[i * 2 + 1]
 		offset += QUAD_FLOATS
 	_shadow_const_filled = ally_slots
+	var enemy_index: int = 0
 	for group: EnemyGroup in _world.state.groups:
 		var soldiers: Troops = group.soldiers
 		var xs: PackedInt32Array = soldiers.x
@@ -838,22 +1060,28 @@ func _write_shadows(mm: MultiMesh) -> void:
 		for i: int in soldiers.size():
 			var kind: int = clampi(kinds[i], 0, BattleRules.KIND_SIZE.size() - 1)
 			var basis: PackedFloat32Array = _shadow_bases[kind + 1]
-			scratch[offset + 0] = basis[0]
-			scratch[offset + 1] = basis[1]
-			scratch[offset + 2] = basis[2]
-			scratch[offset + 3] = float(xs[i] - BattleRules.START_X) / 1000.0
-			scratch[offset + 4] = basis[4]
-			scratch[offset + 5] = basis[5]
-			scratch[offset + 6] = basis[6]
-			scratch[offset + 7] = SHADOW_Y
-			scratch[offset + 8] = basis[8]
-			scratch[offset + 9] = basis[9]
-			scratch[offset + 10] = basis[10]
-			scratch[offset + 11] = -float(zs[i]) / 1000.0
-			scratch[offset + 12] = shadow_r
-			scratch[offset + 13] = shadow_g
-			scratch[offset + 14] = shadow_b
-			scratch[offset + 15] = shadow_a
+			var offset_index: int = (ally_count + enemy_index) * 2
+			var rewrite_slot: bool = ally_count != _prev_ally_count or enemy_index >= _prev_enemy_count
+			if not rewrite_slot:
+				rewrite_slot = kinds[i] != _prev_enemy_kinds[enemy_index]
+			enemy_index += 1
+			if rewrite_slot:
+				scratch[offset + 0] = basis[0]
+				scratch[offset + 1] = basis[1]
+				scratch[offset + 2] = basis[2]
+				scratch[offset + 4] = basis[4]
+				scratch[offset + 5] = basis[5]
+				scratch[offset + 6] = basis[6]
+				scratch[offset + 7] = SHADOW_Y
+				scratch[offset + 8] = basis[8]
+				scratch[offset + 9] = basis[9]
+				scratch[offset + 10] = basis[10]
+				scratch[offset + 12] = shadow_r
+				scratch[offset + 13] = shadow_g
+				scratch[offset + 14] = shadow_b
+				scratch[offset + 15] = shadow_a
+			scratch[offset + 3] = float(xs[i] - BattleRules.START_X) / 1000.0 + _organic_offsets[offset_index]
+			scratch[offset + 11] = -float(zs[i]) / 1000.0 + _organic_offsets[offset_index + 1]
 			offset += QUAD_FLOATS
 	mm.buffer = scratch
 	_scratch_shadows = scratch

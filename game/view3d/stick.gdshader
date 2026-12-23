@@ -3,6 +3,9 @@ render_mode cull_back, diffuse_lambert, specular_disabled;
 
 uniform float squad_lean = 0.0;
 uniform float is_enemy = 0.0;
+uniform int ally_cols = 1;
+uniform int lean_cursor = 0;
+uniform float lean_history[32];
 
 varying vec4 tint;
 varying float v_flash;
@@ -81,7 +84,9 @@ void vertex() {
 	float attack = INSTANCE_CUSTOM.y;
 	float flash = clamp(INSTANCE_CUSTOM.z, 0.0, 1.0);
 	float stride = mix(1.0, 0.58, enemy * tier);
-	float t = TIME * 10.5 * stride + INSTANCE_CUSTOM.x * TAU;
+	float phase = fract(INSTANCE_CUSTOM.x);
+	float rate = 0.88 + floor(INSTANCE_CUSTOM.x) * (0.24 / 7.0);
+	float t = TIME * 10.5 * stride * rate + phase * TAU;
 	float swing = sin(t) * 0.78;
 
 	// Each lower segment rotates about its own joint before the upper segment
@@ -146,10 +151,17 @@ void vertex() {
 		pop = wave;
 	}
 	VERTEX.y += abs(sin(t)) * mix(0.08, 0.11, enemy);
+	VERTEX.y += abs(sin(t)) * 0.045;
 	if (enemy < 0.5) {
-		VERTEX = rot_z(VERTEX, vec3(0.0), squad_lean);
-		VERTEX = rot_y(VERTEX, vec3(0.0), squad_lean * 0.35);
+		float row = floor(float(INSTANCE_ID) / float(ally_cols));
+		int delay = min(int(row) * 2, 31);
+		int history_index = (lean_cursor - 1 - delay + 32) % 32;
+		float row_lean = clamp(lean_history[history_index], -0.18, 0.18);
+		VERTEX = rot_z(VERTEX, vec3(0.0), row_lean);
+		VERTEX = rot_x(VERTEX, vec3(0.0), squad_lean * 0.12);
 	}
+	// The static per-id yaw is in the instance basis; this adds its slow drift.
+	VERTEX = rot_y(VERTEX, vec3(0.0), 0.06 * sin(TIME * 0.8 + phase * TAU));
 	tint = COLOR;
 	v_flash = flash;
 	v_part = part;
