@@ -17,6 +17,8 @@ var bullets: Shots = Shots.new()
 var strips: Array[GateStrip] = []
 var pickups: Array[Pickup] = []
 var weapon: int = BattleRules.RIFLE
+## ADR-0019: z decrease per tick of strips and pickups. GATE_SPEED for fixtures, GEN_MARCH_SPEED otherwise.
+var march_speed: int = BattleRules.GATE_SPEED
 var weapon_ticks: int = 0  # ticks left on a pickup weapon; at 0 the army has the rifle
 var kills: int = 0
 var ally_losses: int = 0
@@ -125,7 +127,7 @@ func canonical() -> Dictionary:
 	var pickup_rows: Array = []
 	for pk: Pickup in pickups:
 		pickup_rows.append(pk.row())
-	return {
+	var out: Dictionary = {
 		"schema": 4, "tick": tick, "seed": seed, "rng": rng.state, "phase": phase,
 		"wave": wave, "wave_tick": wave_tick, "gap_remaining": gap_remaining, "next_id": next_id,
 		"squad_x": squad_x, "target_x": target_x, "kills": kills, "ally_losses": ally_losses,
@@ -134,3 +136,7 @@ func canonical() -> Dictionary:
 		"pending": pending.duplicate(true), "fixture_waves": fixture_waves.duplicate(true),
 		"wave_group_ids": wave_group_ids.duplicate(),
 	}
+	# ADR-0019: only a non-default march speed is serialised, so fixture hashes are unchanged.
+	if march_speed != BattleRules.GATE_SPEED:
+		out["march_speed"] = march_speed
+	return out

@@ -32,4 +32,5 @@ Record choices such as engine/version/renderer, deterministic simulation and tic
 - [0016 – Enemy types and weapon pickups as data](0016-enemy-types-and-weapons.md) — Accepted.
 - [0017 – Only the front ranks fire](0017-front-ranks-fire.md) — Accepted.
 - [0018 – View-only game-feel overhaul, opaque cel-rim shaders, and procedural PCM audio](0018-game-feel-polish-and-audio.md) — Accepted; verified at `8db5d7d`.
+- [0019 – Faster pacing: per-game march speed and a tighter generated-wave schedule](0019-faster-pacing-march-speed.md) — Accepted.
 - [ADR template](template.md).

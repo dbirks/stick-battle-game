@@ -134,24 +134,24 @@ static func _generate(state: BattleState) -> Array:
 	var lead: int = BattleRules.GROUP_LEAD if w < 2 else 0
 	for gi: int in range(group_count):
 		var x: int = 1500 + state.rng.next() % 7001
-		var speed: int = 110 + state.rng.next() % 41
-		var t: int = lead + gi * (60 + state.rng.next() % 61)
+		var speed: int = 130 + state.rng.next() % 21  # ADR-0019 (was 110 + % 41)
+		var t: int = lead + gi * (40 + state.rng.next() % 41)  # ADR-0019 (was 60 + % 61)
 		var count: int = base + (1 if gi < extra else 0)
 		events.append({"t": t, "kind": "group", "count": count, "x": x, "speed": speed, "enemy": "grunt"})
 	if w >= 2:
 		var brute_x: int = 1500 + state.rng.next() % 7001
-		events.append({"t": 90, "kind": "group", "count": mini(12, w - 1),
+		events.append({"t": 60, "kind": "group", "count": mini(12, w - 1),
 			"x": brute_x, "speed": BattleRules.KIND_SPEED[BattleRules.BRUTE], "enemy": "brute"})
 	if w >= 5:
 		var giant_x: int = 1500 + state.rng.next() % 7001
-		events.append({"t": 150, "kind": "group", "count": mini(6, (w - 2) / 3),
+		events.append({"t": 100, "kind": "group", "count": mini(6, (w - 2) / 3),
 			"x": giant_x, "speed": BattleRules.KIND_SPEED[BattleRules.GIANT], "enemy": "giant"})
 	if w % 5 == 4:
-		events.append({"t": 200, "kind": "group", "count": 1, "x": 5000,
+		events.append({"t": 140, "kind": "group", "count": 1, "x": 5000,
 			"speed": BattleRules.KIND_SPEED[BattleRules.BOSS], "enemy": "boss"})
 	var strip_count: int = 2 + mini(2, w / 2)
 	for si: int in range(strip_count):
-		var t: int = 30 + si * 150
+		var t: int = 20 + si * 80  # ADR-0019 (was 30 + si * 150)
 		var panel_count: int = 2 if w < 2 else 3
 		var panels: Array = []
 		var has_mul: bool = false
@@ -175,5 +175,5 @@ static func _generate(state: BattleState) -> Array:
 	if w >= 1:
 		var weapon: String = String(BattleRules.WEAPON_NAMES[1 + state.rng.next() % 3])
 		var pickup_x: int = 1500 + state.rng.next() % 7001
-		events.append({"t": 105, "kind": "pickup", "x": pickup_x, "weapon": weapon})
+		events.append({"t": 60, "kind": "pickup", "x": pickup_x, "weapon": weapon})
 	return events

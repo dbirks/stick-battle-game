@@ -10,7 +10,7 @@ func test_reset_shape() -> void:
 	assert_eq(c["seed"], 7, "seed")
 	var keys: Array = c.keys()
 	keys.sort()
-	assert_eq(keys, ["allies", "ally_losses", "bullets", "fixture_waves", "gap_remaining", "groups", "kills", "next_id", "pending", "phase", "pickups", "rng", "schema", "seed", "squad_x", "strips", "target_x", "tick", "wave", "wave_group_ids", "wave_tick", "weapon", "weapon_ticks"], "keys")
+	assert_eq(keys, ["allies", "ally_losses", "bullets", "fixture_waves", "gap_remaining", "groups", "kills", "march_speed", "next_id", "pending", "phase", "pickups", "rng", "schema", "seed", "squad_x", "strips", "target_x", "tick", "wave", "wave_group_ids", "wave_tick", "weapon", "weapon_ticks"], "keys")
 
 func test_same_seed_same_hash() -> void:
 	var a := BattleWorld.new()

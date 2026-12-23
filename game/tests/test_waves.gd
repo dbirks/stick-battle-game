@@ -35,18 +35,18 @@ func _expected_wave(w: int, rng: Xorshift32) -> Array:
 	var lead: int = BattleRules.GROUP_LEAD if w < 2 else 0
 	for gi: int in range(group_count):
 		var x: int = 1500 + rng.next() % 7001
-		var speed: int = 110 + rng.next() % 41
-		var t: int = lead + gi * (60 + rng.next() % 61)
+		var speed: int = 130 + rng.next() % 21
+		var t: int = lead + gi * (40 + rng.next() % 41)
 		events.append({"t": t, "kind": "group", "count": base + (1 if gi < extra else 0),
 			"x": x, "speed": speed, "enemy": "grunt"})
 	if w >= 2:
-		events.append({"t": 90, "kind": "group", "count": mini(12, w - 1),
+		events.append({"t": 60, "kind": "group", "count": mini(12, w - 1),
 			"x": 1500 + rng.next() % 7001, "speed": BattleRules.KIND_SPEED[BattleRules.BRUTE], "enemy": "brute"})
 	if w >= 5:
-		events.append({"t": 150, "kind": "group", "count": mini(6, (w - 2) / 3),
+		events.append({"t": 100, "kind": "group", "count": mini(6, (w - 2) / 3),
 			"x": 1500 + rng.next() % 7001, "speed": BattleRules.KIND_SPEED[BattleRules.GIANT], "enemy": "giant"})
 	if w % 5 == 4:
-		events.append({"t": 200, "kind": "group", "count": 1, "x": 5000,
+		events.append({"t": 140, "kind": "group", "count": 1, "x": 5000,
 			"speed": BattleRules.KIND_SPEED[BattleRules.BOSS], "enemy": "boss"})
 	for si: int in range(2 + mini(2, w / 2)):
 		var panel_count: int = 2 if w < 2 else 3
@@ -66,12 +66,12 @@ func _expected_wave(w: int, rng: Xorshift32) -> Array:
 		elif bad_r == 2:
 			bad = ["div", 3 if w >= 4 else 2]
 		panels.insert(rng.next() % panel_count, bad)
-		events.append({"t": 30 + si * 150, "kind": "strip", "panels": panels})
+		events.append({"t": 20 + si * 80, "kind": "strip", "panels": panels})
 	if w >= 1:
 		var weapon_names: Array[String] = ["rapid", "spread", "heavy"]
 		var weapon: String = weapon_names[rng.next() % 3]
 		var x: int = 1500 + rng.next() % 7001
-		events.append({"t": 105, "kind": "pickup", "x": x, "weapon": weapon})
+		events.append({"t": 60, "kind": "pickup", "x": x, "weapon": weapon})
 	return events
 
 func test_generated_waves_match_hand_recipe() -> void:
@@ -208,3 +208,23 @@ func test_alive_cap_holds_groups_in_order() -> void:
 	_update_only(st)
 	assert_eq(st.groups.size(), 5, "later group spawns after more room appears")
 	assert_eq(st.pending.size(), 0, "held groups eventually emit")
+
+
+## ADR-0019: generated games march strips and pickups at GEN_MARCH_SPEED; fixtures keep GATE_SPEED.
+func test_march_speed_defaults_and_motion() -> void:
+	var gen := BattleWorld.new()
+	gen.reset(3)
+	assert_eq(gen.state.march_speed, BattleRules.GEN_MARCH_SPEED, "generated game marches fast")
+	assert_eq(int(gen.canonical().get("march_speed", -1)), BattleRules.GEN_MARCH_SPEED, "non-default speed is serialised")
+	var fix := BattleWorld.new()
+	fix.reset(3, {"waves": [{"events": [{"t": 0, "kind": "strip", "panels": [["add", 1], ["add", 2]]}]}]})
+	assert_eq(fix.state.march_speed, BattleRules.GATE_SPEED, "fixture keeps GATE_SPEED")
+	assert_true(not fix.canonical().has("march_speed"), "default speed is not serialised, so fixture hashes hold")
+	var fast := BattleWorld.new()
+	fast.reset(3, {"march_speed": 150, "waves": [{"events": [{"t": 0, "kind": "strip", "panels": [["add", 1], ["add", 2]]},
+		{"t": 0, "kind": "pickup", "x": 5000, "weapon": "rapid"}]}]})
+	fast.step()
+	assert_eq(fast.state.strips[0].z, BattleRules.STRIP_SPAWN_Z - 150, "strip moves march_speed per tick")
+	assert_eq(fast.state.pickups[0].z, BattleRules.STRIP_SPAWN_Z - 150, "pickup moves march_speed per tick")
+	assert_true(BattleWorld.parse_fixture({"march_speed": 10}).has("error"), "march_speed below 30 rejected")
+	assert_eq(int((BattleWorld.parse_fixture({"march_speed": 150})["fixture"] as Dictionary)["march_speed"]), 150, "march_speed parsed")

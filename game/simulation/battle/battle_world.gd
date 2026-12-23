@@ -13,6 +13,9 @@ func reset(seed: int, fixture: Dictionary = {}) -> void:
 	state.squad_x = int(fixture.get("squad_x", BattleRules.START_X))
 	if fixture.has("waves"):
 		state.fixture_waves = (fixture["waves"] as Array).duplicate(true)
+	# ADR-0019: a generated game (no fixture waves) marches faster; fixtures keep GATE_SPEED.
+	var default_march: int = BattleRules.GATE_SPEED if fixture.has("waves") else BattleRules.GEN_MARCH_SPEED
+	state.march_speed = int(fixture.get("march_speed", default_march))
 	var count: int = int(fixture.get("allies", BattleRules.START_ALLIES))
 	for i: int in count:
 		state.allies.add(state.new_id(), state.squad_x, BattleRules.ALLY_FRONT_Z, BattleRules.ALLY_HP)
@@ -56,7 +59,7 @@ static func parse_fixture(value: Variant) -> Dictionary:
 	var src: Dictionary = value
 	var out: Dictionary = {}
 	for key: Variant in src.keys():
-		if not (key in ["allies", "squad_x", "waves"]):
+		if not (key in ["allies", "squad_x", "waves", "march_speed"]):
 			return {"error": "unknown fixture key %s" % str(key)}
 	if src.has("allies"):
 		if not _is_int(src["allies"]) or int(src["allies"]) < 1 or int(src["allies"]) > BattleRules.ARMY_CAP:
@@ -66,6 +69,10 @@ static func parse_fixture(value: Variant) -> Dictionary:
 		if not _is_int(src["squad_x"]) or int(src["squad_x"]) < 0 or int(src["squad_x"]) > BattleRules.TRACK_W:
 			return {"error": "squad_x must be an integer from 0 to %d" % BattleRules.TRACK_W}
 		out["squad_x"] = int(src["squad_x"])
+	if src.has("march_speed"):
+		if not _is_int(src["march_speed"]) or int(src["march_speed"]) < 30 or int(src["march_speed"]) > 300:
+			return {"error": "march_speed must be an integer from 30 to 300"}
+		out["march_speed"] = int(src["march_speed"])
 	if src.has("waves"):
 		if typeof(src["waves"]) != TYPE_ARRAY or (src["waves"] as Array).size() > 50:
 			return {"error": "waves must be an array of at most 50 waves"}

@@ -17,7 +17,8 @@ const MELEE_GAP := 150
 const SPAWN_Z := 70000
 const STRIP_SPAWN_Z := 54000
 const STRIP_MIN_GAP := 9000  # a strip event waits while the newest strip is above STRIP_SPAWN_Z - this
-const GATE_SPEED := 90
+const GATE_SPEED := 90  # fixture default for march_speed (ADR-0019)
+const GEN_MARCH_SPEED := 150  # ADR-0019: generated games march strips and pickups faster
 const DESPAWN_Z := -6000
 const FIRE_RANGE := 45000
 const FIRE_ROWS := 4  # ADR-0017: only allies with slot < FIRE_ROWS * cols(allies) fire
@@ -30,8 +31,8 @@ const ALLY_ATTACK_INTERVAL := 30
 const ENEMY_HP := 30
 const ENEMY_DAMAGE := 10
 const ENEMY_ATTACK_INTERVAL := 33
-const WAVE_GAP := 90
-const GROUP_LEAD := 240  # generated waves 0-1: groups start after the strip has a head start
+const WAVE_GAP := 50  # ADR-0019 (was 90)
+const GROUP_LEAD := 100  # ADR-0019 (was 240)  # generated waves 0-1: groups start after the strip has a head start
 const MAX_ALIVE_ENEMIES := 600  # ADR-0013: due groups wait while spawning would exceed this
 
 const ALLY := 0
@@ -49,7 +50,7 @@ const KIND_DAMAGE: Array[int] = [10, 30, 60, 100]
 const KIND_INTERVAL: Array[int] = [33, 45, 60, 60]
 const KIND_SIZE: Array[int] = [1, 2, 3, 4]  # formation spacing and view scale multiplier
 const KIND_RADIUS: Array[int] = [0, 300, 600, 900]  # extra bullet hit radius
-const KIND_SPEED: Array[int] = [0, 110, 90, 80]  # generated big groups' speed (grunts draw theirs)
+const KIND_SPEED: Array[int] = [0, 130, 110, 100]  # ADR-0019 (was 110, 90, 80)  # generated big groups' speed (grunts draw theirs)
 ## Most soldiers in one group of each kind, so a group of big enemies always fits on the track
 ## (independent review 2026-12-20: a 200-brute group stood off the track, out of bullet reach).
 const KIND_GROUP_CAP: Array[int] = [200, 48, 12, 4]

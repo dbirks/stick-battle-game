@@ -28,7 +28,8 @@ Shared contract for every worker on the 3D battle (ADR-0009, plan in docs/plan-3
 | `SPAWN_Z` | 70000 | z of a new enemy group's front |
 | `STRIP_SPAWN_Z` | 54000 | z of a new gate strip or pickup |
 | `STRIP_MIN_GAP` | 9000 | a due strip event waits while the newest strip's z > `STRIP_SPAWN_Z - STRIP_MIN_GAP`, so strips never overlap |
-| `GATE_SPEED` | 90 | gate strip and pickup z decrease per tick |
+| `GATE_SPEED` | 90 | default `march_speed` for a fixture game (ADR-0019) |
+| `GEN_MARCH_SPEED` | 150 | `march_speed` of a generated game (no fixture waves) (ADR-0019) |
 | `DESPAWN_Z` | -6000 | strips and bullets beyond `[DESPAWN_Z, SPAWN_Z + 20000]` are removed |
 | `FIRE_ROWS` | 4 | only the front ranks fire: allies with `slot < FIRE_ROWS * cols(allies)` ([ADR-0017](../adr/0017-front-ranks-fire.md)) |
 | `FIRE_RANGE` | 45000 | bullets also die after travelling this far |
@@ -37,8 +38,8 @@ Shared contract for every worker on the 3D battle (ADR-0009, plan in docs/plan-3
 | `ENEMY_MAX_SPEED` | 150 | fastest enemy group |
 | `ALLY_HP` / `ALLY_DAMAGE` / `ALLY_ATTACK_INTERVAL` | 30 / 10 / 30 | melee stats |
 | `ENEMY_HP` / `ENEMY_DAMAGE` / `ENEMY_ATTACK_INTERVAL` | 30 / 10 / 33 | grunt stats (= `KIND_*[GRUNT]`) |
-| `WAVE_GAP` | 90 | ticks between a wave being cleared and the next wave starting |
-| `GROUP_LEAD` | 240 | extra start delay for generated groups in waves 0 and 1 (see "Waves") |
+| `WAVE_GAP` | 50 | ticks between a wave being cleared and the next wave starting |
+| `GROUP_LEAD` | 100 | extra start delay for generated groups in waves 0 and 1 (see "Waves") |
 | `MAX_ALIVE_ENEMIES` | 600 | most enemies alive at once; due groups wait while a spawn would exceed it ([ADR-0013](../adr/0013-alive-enemy-cap.md)) |
 
 Enemy kinds (ADR-0016), arrays indexed by kind `GRUNT 0, BRUTE 1, GIANT 2, BOSS 3`:
@@ -50,7 +51,7 @@ Enemy kinds (ADR-0016), arrays indexed by kind `GRUNT 0, BRUTE 1, GIANT 2, BOSS 
 | `KIND_INTERVAL` | 33 | 45 | 60 | 60 | melee attack interval |
 | `KIND_SIZE` | 1 | 2 | 3 | 4 | formation spacing multiplier and view scale |
 | `KIND_RADIUS` | 0 | 300 | 600 | 900 | extra bullet hit radius |
-| `KIND_SPEED` | - | 110 | 90 | 80 | speed of generated big groups |
+| `KIND_SPEED` | - | 130 | 110 | 100 | speed of generated big groups |
 | `KIND_GROUP_CAP` | 200 | 48 | 12 | 4 | most soldiers in one group of this kind (fixtures and gate growth), so the group fits on the track |
 
 Weapons (ADR-0016), indexed `RIFLE 0, RAPID 1, SPREAD 2, HEAVY 3`:
@@ -126,7 +127,7 @@ For `n` soldiers:
 ## Gates (per soldier, ADR-0014)
 
 - A strip spans the track. With `k` panels (2 or 3), panel `j` covers `x0 = j * TRACK_W / k` to `x1 = (j + 1) * TRACK_W / k`. A soldier is under the panel whose `[x0, x1)` holds its x; `x < 0` counts as the first panel and `x >= TRACK_W` as the last.
-- Each tick, strips move `z -= GATE_SPEED`. Then, for each strip in id order, crossings resolve for the allies, then for each group in id order.
+- Each tick, strips move `z -= march_speed`. Then, for each strip in id order, crossings resolve for the allies, then for each group in id order.
 - **Who crosses (once per strip and soldier).** An ally `i` crosses strip `S` when `S.z <= z[i]` and `gate[i] < S.id`. An enemy `i` crosses when `z[i] <= S.z` and `gate[i] > S.id`. Crossing sets `gate[i] = S.id`. Strips never pass each other, so allies meet strips in increasing id order and (faster) enemies in decreasing id order: one integer per soldier is enough.
 - **Strip spawn:** every existing enemy with `z <= S.z` (already past the new strip) gets `gate = min(gate, S.id)`, so it never crosses `S`. Waves calls `Gates.on_strip_spawned(state, strip)` right after adding the strip.
 - **Per panel, per army, per tick:** the crossers of panel `p`, in index order, are numbered `j = 0, 1, ...`. `seen` is the team's counter for `p` (`ally_seen[p]` or `enemy_seen[p]`, shared by all groups) before this tick; afterwards it grows by the crosser count.
@@ -143,7 +144,7 @@ For `n` soldiers:
 
 ## Pickups (`Pickups`, `pickups.gd`, ADR-0016)
 
-- Each tick (step 5b), every pickup moves `z -= GATE_SPEED`. A pickup resolves on the first tick its `z <= ALLY_FRONT_Z`: if any ally of the front row (index `< cols(allies.size())` in the current army, so a removal earlier in the same tick is accounted for; independent review 2026-12-20) has `x` in `[x0, x1)`, the army takes it: `weapon = pickup.weapon`, `weapon_ticks = WEAPON_TICKS`, and it emits `pickup` `{id, weapon, taken: true}`. Otherwise it emits `{id, weapon, taken: false}`. Either way the pickup is removed. A new pickup replaces the current weapon and restarts the timer.
+- Each tick (step 5b), every pickup moves `z -= march_speed`. A pickup resolves on the first tick its `z <= ALLY_FRONT_Z`: if any ally of the front row (index `< cols(allies.size())` in the current army, so a removal earlier in the same tick is accounted for; independent review 2026-12-20) has `x` in `[x0, x1)`, the army takes it: `weapon = pickup.weapon`, `weapon_ticks = WEAPON_TICKS`, and it emits `pickup` `{id, weapon, taken: true}`. Otherwise it emits `{id, weapon, taken: false}`. Either way the pickup is removed. A new pickup replaces the current weapon and restarts the timer.
 ## Melee
 
 For each engaged group, in id order:
@@ -190,12 +191,12 @@ For each engaged group, in id order:
 - At wave start, pending events are stable-sorted by `t` (equal `t` keep their listed order). Emission (ADR-0013): each tick, pending events with `t <= wave_tick` are emitted in pending order. A due group that would take the living enemies above `MAX_ALIVE_ENEMIES` stays pending, and every later group waits behind it. A due strip waits while the newest live strip has `z > STRIP_SPAWN_Z - STRIP_MIN_GAP`, and later strips wait behind it. Pickups never wait. A wave cannot clear while any event is pending.
 - Fixture waves run first; then waves are generated from the RNG.
 - Generated wave `w` (0-based). Draw every value with `rng.next() % range`, in exactly this order:
-  1. `budget = 8 + 6 * w + 3 * w * w + rng % 4` grunts in `max(1 + rng % min(3, 1 + w / 2), ceil(budget / GROUP_CAP))` grunt groups of near-equal size (the first `budget % count` groups get one extra). Each grunt group draws `x = 1500 + rng % 7001`, `speed = 110 + rng % 41`, `t = lead + group_index * (60 + rng % 61)`, with `lead = GROUP_LEAD` in waves 0 and 1, else 0.
-  2. Brutes, from wave 2: one group of `min(12, w - 1)` brutes, `x = 1500 + rng % 7001`, `speed = KIND_SPEED[BRUTE]`, `t = 90`.
-  3. Giants, from wave 5: one group of `min(6, (w - 2) / 3)` giants, `x = 1500 + rng % 7001`, `speed = KIND_SPEED[GIANT]`, `t = 150`.
-  4. A boss on every 5th wave (`w % 5 == 4`): one group of 1 boss, `x = 5000` (no draw), `speed = KIND_SPEED[BOSS]`, `t = 200`.
-  5. Strips: `2 + min(2, w / 2)` strips at `t = 30 + strip_index * 150`, with 2 panels in waves 0-1 and 3 after. Per strip: draw `panel_count - 1` good panels in order, then one bad panel, then its insert index `rng % panel_count`. A good panel draws `r = rng % 10`; if `r < 6` or the strip already has a `mul`: `add (3 + 2 * w + rng % (8 + 2 * w))`, else `mul (2 + rng % 2)`. The bad panel draws `r = rng % 3`: `r == 0`: `sub (3 + w + rng % (5 + w))`; `r == 1`: `div 2`; `r == 2`: `div 3` from wave 4, else `div 2`.
-  6. A pickup from wave 1: `t = 105`, `weapon = ["rapid", "spread", "heavy"][rng % 3]`, then `x = 1500 + rng % 7001`.
+  1. `budget = 8 + 6 * w + 3 * w * w + rng % 4` grunts in `max(1 + rng % min(3, 1 + w / 2), ceil(budget / GROUP_CAP))` grunt groups of near-equal size (the first `budget % count` groups get one extra). Each grunt group draws `x = 1500 + rng % 7001`, `speed = 130 + rng % 21`, `t = lead + group_index * (40 + rng % 41)`, with `lead = GROUP_LEAD` in waves 0 and 1, else 0.
+  2. Brutes, from wave 2: one group of `min(12, w - 1)` brutes, `x = 1500 + rng % 7001`, `speed = KIND_SPEED[BRUTE]`, `t = 60`.
+  3. Giants, from wave 5: one group of `min(6, (w - 2) / 3)` giants, `x = 1500 + rng % 7001`, `speed = KIND_SPEED[GIANT]`, `t = 100`.
+  4. A boss on every 5th wave (`w % 5 == 4`): one group of 1 boss, `x = 5000` (no draw), `speed = KIND_SPEED[BOSS]`, `t = 140`.
+  5. Strips: `2 + min(2, w / 2)` strips at `t = 20 + strip_index * 80`, with 2 panels in waves 0-1 and 3 after. Per strip: draw `panel_count - 1` good panels in order, then one bad panel, then its insert index `rng % panel_count`. A good panel draws `r = rng % 10`; if `r < 6` or the strip already has a `mul`: `add (3 + 2 * w + rng % (8 + 2 * w))`, else `mul (2 + rng % 2)`. The bad panel draws `r = rng % 3`: `r == 0`: `sub (3 + w + rng % (5 + w))`; `r == 1`: `div 2`; `r == 2`: `div 3` from wave 4, else `div 2`.
+  6. A pickup from wave 1: `t = 60`, `weapon = ["rapid", "spread", "heavy"][rng % 3]`, then `x = 1500 + rng % 7001`.
 - A wave starts when `gap_remaining` hits 0. After `reset`, wave 0 starts on the first tick.
 
 ## API
@@ -203,7 +204,7 @@ For each engaged group, in id order:
 ```gdscript
 class_name BattleWorld extends RefCounted
 var state: BattleState
-func reset(seed: int, fixture: Dictionary = {}) -> void   # fixture keys: "allies": int 1..ARMY_CAP, "squad_x": int, "waves": Array (format above)
+func reset(seed: int, fixture: Dictionary = {}) -> void   # fixture keys: "allies": int 1..ARMY_CAP, "squad_x": int, "waves": Array (format above), "march_speed": int 30..300 (ADR-0019; default GATE_SPEED with waves, GEN_MARCH_SPEED without; serialised in canonical state only when != GATE_SPEED)
 func set_target_x(target_x: int) -> void                  # -1 clears; clamped to [0, TRACK_W]
 func step() -> Array[Dictionary]                          # copy of this tick's events
 func canonical() -> Dictionary
@@ -282,7 +283,7 @@ Battle observation (what the player can see; normalized and rounded to 4 decimal
 
 ## View v2 (plan-3d-v2 items 1, 7, 8, 10, 11, 12)
 
-- **Arena** (`ArenaView`): no lane lines (the owner read them as a guitar fretboard). A road surface with texture but no stripes, low walls or curbs along both edges, and terrain beside the road. Side scenery (trees, rocks, fences, small houses) repeats in segments and scrolls toward the camera at the strip speed: offset `= tick * GATE_SPEED / 1000.0` m, so a screenshot at a given tick is reproducible. Clouds drift across the sky. The camera sees farther: enemies are visible from `z ≤ 60000`, with fog starting beyond that. The ally front row stays in the lower third of a 540×960 view. Scenery uses MultiMesh or a few merged meshes: at most 30 extra draw calls.
+- **Arena** (`ArenaView`): no lane lines (the owner read them as a guitar fretboard). A road surface with texture but no stripes, low walls or curbs along both edges, and terrain beside the road. Side scenery (trees, rocks, fences, small houses) repeats in segments and scrolls toward the camera at the strip speed: offset `= tick * march_speed / 1000.0` m, so a screenshot at a given tick is reproducible. Clouds drift across the sky. The camera sees farther: enemies are visible from `z ≤ 60000`, with fog starting beyond that. The ally front row stays in the lower third of a 540×960 view. Scenery uses MultiMesh or a few merged meshes: at most 30 extra draw calls.
 - **Crowds** (`CrowdView`): each enemy is scaled by `KIND_SIZE[kind]`; big kinds (brute and up) get a darker, armoured tint and a small health bar above them (hp / `KIND_HP[kind]`), drawn in bulk (no node per enemy). Bullets read as bright tracers, coloured by damage (heavy rounds bigger and orange). `hit` events spawn short impact sparks from a capped pool (at most 96 alive). There is no per-frame allocation.
 - **Badges and gates** (`GateView`): the dark count plates are gone. Each army has one small team-coloured badge (allies `#2f7dff`, enemies `#ff3b3b`) with a stick-figure glyph and the exact count. The ally badge sits just behind the army's rear centre; enemy badges sit above a group's rear and show only for groups with `z ≤ 40000`. Gate feedback on each ally `gate` event: the panel flashes and pops (brief scale-up), and floating text in the op's colour (`+12`, `×2`, `−8`, `÷2`, or the actual change such as `+37`) rises from the crossers. Enemy `gate` events get a smaller red version. Pickups render as glowing pads on the road with the weapon's icon and name, moving with their `z`.
 - **HUD** (`Hud`): the top bar adds the ally count with a stick glyph, and the current weapon (name, plus a draining bar while `weapon_ticks > 0`). An ally gate toast shows `×2 → 96` (the op, then the army's new size) for about 1.2 s; several gates in a short time stack. A boss health bar shows across the top while a boss lives. Node names used by tests: `ArmyLabel`, `WeaponLabel`, `GateToast`, `BossBar` (plus the v1 names).

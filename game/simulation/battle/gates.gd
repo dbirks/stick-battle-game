@@ -27,7 +27,7 @@ static func on_strip_spawned(state: BattleState, strip: GateStrip) -> void:
 static func update(state: BattleState) -> void:
 	var kept: Array[GateStrip] = []
 	for strip: GateStrip in state.strips:
-		strip.z -= BattleRules.GATE_SPEED
+		strip.z -= state.march_speed
 		_resolve_strip(state, strip)
 		# Despawn: below DESPAWN_Z and past the deepest ally, so a deep army is fully swept.
 		if strip.z < BattleRules.DESPAWN_Z and _sweep_done(state, strip):

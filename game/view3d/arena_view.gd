@@ -166,7 +166,7 @@ func _update_mood() -> void:
 func _tick_scroll() -> float:
 	if _world == null:
 		return 0.0
-	return float(_world.state.tick) * float(BattleRules.GATE_SPEED) / 1000.0
+	return float(_world.state.tick) * float(_world.state.march_speed) / 1000.0
 
 
 func _update_ground() -> void:

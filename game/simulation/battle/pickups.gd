@@ -15,7 +15,7 @@ static func update(state: BattleState) -> void:
 			front_x.append(xs[i])
 	var kept: Array[Pickup] = []
 	for pickup: Pickup in state.pickups:
-		pickup.z -= BattleRules.GATE_SPEED
+		pickup.z -= state.march_speed
 		if pickup.z > BattleRules.ALLY_FRONT_Z:
 			kept.append(pickup)
 			continue
