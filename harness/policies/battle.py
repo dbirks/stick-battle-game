@@ -1,4 +1,4 @@
-"""Battle policies: aim every 15 ticks, but choose a gate only once per strip.
+"""Battle policies: aim every 15 ticks; scripted also dodges, reads gates, and hunts.
 
 All policy inputs are player-visible ``BattleObservation`` objects.  The return value is
 ``(action, info)``; the battle runner, rather than the policy, owns the 15-tick hold.
@@ -20,13 +20,21 @@ from harness.protocol import (
     ARMY_CAP,
     Action,
     BattleObservation,
+    GatePanelObs,
     MoveAction,
+    ShellObs,
     StripObs,
+    WIDTH,
 )
 
 HOLD_TICKS = 15
 DEFAULT_HOLD_TICKS = HOLD_TICKS
 GATE_DECISION_Z = 0.6
+BLAST_RADIUS = 480 / WIDTH
+CLEAR_MARGIN = 0.0002
+FLIP_CLOSE_Z = 0.15
+HUNT_GATE_Z = 0.25
+GOOD_GATE_OPS = frozenset(("add", "mul"))
 TIMEOUT_S = DECISION_TIMEOUT_S
 RETRIES = 1
 CIRCUIT_OPEN_DECISIONS = 20
@@ -80,18 +88,112 @@ def aim_action(obs: BattleObservation) -> MoveAction:
     return MoveAction(target_x=nearest.x)
 
 
+def _panel_is_stolen(panel: GatePanelObs) -> bool:
+    return panel.golden and panel.claimed == 1
+
+
+def _panel_is_deferred_flip(panel: GatePanelObs) -> bool:
+    """Never prefer a flip panel while its visible op is bad."""
+    return panel.flip and panel.op not in GOOD_GATE_OPS
+
+
 def scripted_panel_index(obs: BattleObservation, strip: StripObs) -> int:
-    """Choose the largest resulting count, breaking ties by distance from our x."""
-    best_index = 0
-    best_after = strip.panels[0].apply(obs.ally_count, ARMY_CAP)
-    best_distance = abs(strip.panels[0].center - obs.ally_x)
-    for index in range(1, len(strip.panels)):
+    """Choose the largest resulting count; distance and a close good flip break ties."""
+    if not strip.panels:
+        raise ValueError("cannot choose a panel from an empty strip")
+    candidates = [
+        index for index, panel in enumerate(strip.panels) if not _panel_is_stolen(panel)
+    ]
+    if not candidates:
+        candidates = list(range(len(strip.panels)))
+    preferred = [
+        index for index in candidates
+        if not _panel_is_deferred_flip(strip.panels[index])
+    ]
+    if preferred:
+        candidates = preferred
+
+    def choice_key(index: int) -> tuple[int, float, int, int]:
         panel = strip.panels[index]
         after = panel.apply(obs.ally_count, ARMY_CAP)
-        distance = abs(panel.center - obs.ally_x)
-        if after > best_after or (after == best_after and distance < best_distance):
-            best_index, best_after, best_distance = index, after, distance
-    return best_index
+        close_good_flip = (
+            panel.flip and strip.z < FLIP_CLOSE_Z and panel.op in GOOD_GATE_OPS
+        )
+        return (
+            -after, abs(panel.center - obs.ally_x),
+            0 if close_good_flip else 1, index,
+        )
+
+    return min(candidates, key=choice_key)
+
+
+def _blast_bounds(shell: ShellObs) -> tuple[float, float]:
+    return shell.x - BLAST_RADIUS, shell.x + BLAST_RADIUS
+
+
+def _army_overlaps_blast(center: float, half_width: float, shell: ShellObs) -> bool:
+    blast_left, blast_right = _blast_bounds(shell)
+    return center - half_width <= blast_right and center + half_width >= blast_left
+
+
+def _army_clears_blast(center: float, half_width: float, shell: ShellObs) -> bool:
+    blast_left, blast_right = _blast_bounds(shell)
+    return center + half_width < blast_left or center - half_width > blast_right
+
+
+def _dodge_target(obs: BattleObservation) -> float | None:
+    """Return the nearest safe center, or the center with least total blast overlap."""
+    soon = tuple(shell for shell in obs.shells if shell.fuse > 0 or shell.z < 0.35)
+    if not soon or not any(
+        _army_overlaps_blast(obs.ally_x, obs.ally_half_width, shell) for shell in soon
+    ):
+        return None
+
+    half_width = obs.ally_half_width
+    if 2.0 * half_width >= 1.0:
+        lower = upper = 0.5
+    else:
+        lower, upper = half_width, 1.0 - half_width
+    current = clamp_formation_x(obs.ally_x, half_width)
+    candidates = [lower, upper, current]
+    for shell in soon:
+        blast_left, blast_right = _blast_bounds(shell)
+        candidates.extend((
+            blast_left - half_width - CLEAR_MARGIN,
+            blast_right + half_width + CLEAR_MARGIN,
+        ))
+    valid = [
+        center for center in candidates
+        if lower <= center <= upper
+        and all(_army_clears_blast(center, half_width, shell) for shell in soon)
+    ]
+    if valid:
+        target = min(valid, key=lambda center: (abs(center - obs.ally_x), center))
+        return clamp_formation_x(target, half_width)
+
+    # If the whole track is covered, minimize the summed overlap.  The transition
+    # points are where an army edge crosses a blast edge, so the minimum is represented.
+    candidates = [lower, upper, current]
+    for shell in soon:
+        blast_left, blast_right = _blast_bounds(shell)
+        candidates.extend((
+            blast_left - half_width, blast_right - half_width,
+            blast_left + half_width, blast_right + half_width,
+        ))
+    candidates = [clamp_formation_x(center, half_width) for center in candidates]
+
+    def overlap_key(center: float) -> tuple[float, float, float]:
+        overlap = 0.0
+        for shell in soon:
+            blast_left, blast_right = _blast_bounds(shell)
+            overlap += max(
+                0.0,
+                min(center + half_width, blast_right)
+                - max(center - half_width, blast_left),
+            )
+        return overlap, abs(center - obs.ally_x), center
+
+    return min(candidates, key=overlap_key)
 
 
 # Short aliases useful to scenario code.
@@ -220,6 +322,67 @@ class ScriptedBattlePolicy(_BattlePolicy):
         keys = list(options)
         index = scripted_panel_index(obs, strip)
         return _Selection(index, keys[index], {**self._base_info(), "choice": keys[index]})
+
+    def _gate_decision(
+        self, obs: BattleObservation, strip: StripObs
+    ) -> tuple[Action | None, dict[str, Any]]:
+        selection = self._choose_gate(obs, strip)
+        panel = strip.panels[selection.panel_index]
+        base_info = {
+            **self._base_info(), **selection.info, "reason": "gate"
+        }
+        before = obs.ally_count
+        after = panel.apply(before, ARMY_CAP)
+        info = {
+            **base_info,
+            "choice": selection.key,
+            "strip": strip.id,
+            "label": panel.label,
+            "before": before,
+            "after": after,
+            "gate_choice": {
+                "strip": strip.id,
+                "label": panel.label,
+                "before": before,
+                "after": after,
+            },
+        }
+        target = clamp_formation_x(panel.center, obs.ally_half_width)
+        return BattleDecision(MoveAction(target_x=target), info)
+
+    def _hunt_action(self, obs: BattleObservation) -> Action | None:
+        gunners = [group for group in obs.groups if group.kind == "gunner"]
+        if gunners:
+            target_group = min(gunners, key=lambda group: (group.z, group.id))
+        else:
+            enemies = [group for group in obs.groups if not group.engaged]
+            if not enemies:
+                return aim_action(obs)
+            target_group = min(
+                enemies, key=lambda group: (-group.count, group.z, group.id)
+            )
+        return MoveAction(
+            target_x=clamp_formation_x(target_group.x, obs.ally_half_width)
+        )
+
+    def decide(self, obs: BattleObservation) -> tuple[Action | None, dict[str, Any]]:
+        dodge_target = _dodge_target(obs)
+        if dodge_target is not None:
+            return BattleDecision(
+                MoveAction(target_x=dodge_target),
+                {**self._base_info(), "reason": "dodge"},
+            )
+
+        strip = obs.next_strip()
+        if strip is not None and strip.z < GATE_DECISION_Z and strip.panels:
+            return self._gate_decision(obs, strip)
+        if strip is None or strip.z > HUNT_GATE_Z:
+            return BattleDecision(
+                self._hunt_action(obs), {**self._base_info(), "reason": "hunt"}
+            )
+        return BattleDecision(
+            aim_action(obs), {**self._base_info(), "reason": "hunt"}
+        )
 
 
 # --- Nemotron gate chooser -----------------------------------------------------------------

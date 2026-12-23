@@ -21,6 +21,7 @@ from harness.protocol import (
     GatePanelObs,
     GroupObs,
     MoveAction,
+    ShellObs,
     StripObs,
 )
 
@@ -39,13 +40,16 @@ def make_obs(
     half_width: float = 0.1,
     groups: tuple[GroupObs, ...] = (),
     panels: tuple[GatePanelObs, ...] | None = None,
+    shells: tuple[ShellObs, ...] = (),
+    strips: tuple[StripObs, ...] | None = None,
 ) -> BattleObservation:
     if panels is None:
         panels = (
             GatePanelObs(x0=0.0, x1=0.5, op="add", n=12),
             GatePanelObs(x0=0.5, x1=1.0, op="mul", n=2),
         )
-    strip = StripObs(id=strip_id, z=strip_z, panels=panels, ally_crossed=crossed)
+    if strips is None:
+        strips = (StripObs(id=strip_id, z=strip_z, panels=panels, ally_crossed=crossed),)
     return BattleObservation(
         tick=0,
         viewport=(540, 960),
@@ -58,7 +62,8 @@ def make_obs(
         ally_x=ally_x,
         ally_half_width=half_width,
         groups=groups,
-        strips=(strip,),
+        strips=strips,
+        shells=shells,
     )
 
 
@@ -88,6 +93,49 @@ def test_scripted_gate_math_small_and_large_armies() -> None:
     }
     assert large_info["gate_choice"]["label"] == "x2"
     assert large_info["gate_choice"]["after"] == 40
+
+
+def test_scripted_dodges_a_shell_lane_over_the_army() -> None:
+    shell = ShellObs(x=0.5, z=0.2, fuse=0)
+    action, info = ScriptedBattlePolicy().decide(
+        make_obs(ally_x=0.5, half_width=0.1, strips=(), shells=(shell,))
+    )
+    assert isinstance(action, MoveAction)
+    assert info["reason"] == "dodge"
+    assert (
+        action.target_x + 0.1 < shell.x - 0.048
+        or action.target_x - 0.1 > shell.x + 0.048
+    )
+
+
+def test_scripted_hunts_a_gunner_when_no_strip_is_present() -> None:
+    gunner = GroupObs(id=9, count=2, x=0.8, z=0.3, engaged=False, kind="gunner")
+    action, info = ScriptedBattlePolicy().decide(
+        make_obs(groups=(gunner,), strips=())
+    )
+    assert isinstance(action, MoveAction)
+    assert action.target_x == pytest.approx(0.8)
+    assert info["reason"] == "hunt"
+
+
+def test_scripted_does_not_choose_a_stolen_golden_panel() -> None:
+    panels = (
+        GatePanelObs(x0=0.0, x1=0.5, op="mul", n=10, golden=True, claimed=1),
+        GatePanelObs(x0=0.5, x1=1.0, op="add", n=12),
+    )
+    action, _info = ScriptedBattlePolicy().decide(make_obs(panels=panels))
+    assert isinstance(action, MoveAction)
+    assert action.target_x == pytest.approx(0.75)
+
+
+def test_scripted_does_not_choose_a_flip_panel_showing_div() -> None:
+    panels = (
+        GatePanelObs(x0=0.0, x1=0.5, op="div", n=2, flip=True),
+        GatePanelObs(x0=0.5, x1=1.0, op="div", n=3),
+    )
+    action, _info = ScriptedBattlePolicy().decide(make_obs(panels=panels))
+    assert isinstance(action, MoveAction)
+    assert action.target_x == pytest.approx(0.75)
 
 
 def test_random_gate_is_reproducible_per_seed() -> None:

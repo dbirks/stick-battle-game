@@ -160,11 +160,21 @@ GATE_OPS = ("add", "sub", "mul", "div")
 
 
 @dataclass(frozen=True)
+class ShellObs:
+    x: float
+    z: float
+    fuse: int
+
+
+@dataclass(frozen=True)
 class GatePanelObs:
     x0: float
     x1: float
     op: str
     n: int
+    flip: bool = False
+    golden: bool = False
+    claimed: int = -1
 
     def apply(self, count: int, cap: int) -> int:
         """Preview a first crossing with the whole army in this panel.
@@ -197,6 +207,7 @@ class StripObs:
     z: float
     panels: tuple[GatePanelObs, ...]
     ally_crossed: bool
+    sliding: bool = False
 
 
 @dataclass(frozen=True)
@@ -206,6 +217,7 @@ class GroupObs:
     x: float
     z: float
     engaged: bool
+    kind: str = "grunt"
 
 
 @dataclass(frozen=True)
@@ -224,6 +236,9 @@ class BattleObservation:
     ally_half_width: float
     groups: tuple[GroupObs, ...]
     strips: tuple[StripObs, ...]
+    shells: tuple[ShellObs, ...] = ()
+    streak: int = 0
+    frenzy_ticks: int = 0
 
     @staticmethod
     def parse(raw: Any) -> BattleObservation:
@@ -233,7 +248,11 @@ class BattleObservation:
             vw, vh = raw["viewport"]
             a = raw["allies"]
             groups = tuple(
-                GroupObs(id=_int(g["id"]), count=_int(g["count"]), x=float(g["x"]), z=float(g["z"]), engaged=_bool(g["engaged"]))
+                GroupObs(
+                    id=_int(g["id"]), count=_int(g["count"]), x=float(g["x"]),
+                    z=float(g["z"]), engaged=_bool(g["engaged"]),
+                    kind=_kind(g.get("kind", "grunt")),
+                )
                 for g in raw["groups"]
             )
             strips = tuple(
@@ -241,9 +260,23 @@ class BattleObservation:
                     id=_int(st["id"]),
                     z=float(st["z"]),
                     ally_crossed=_bool(st["ally_crossed"]),
-                    panels=tuple(GatePanelObs(x0=_unit(p["x0"]), x1=_unit(p["x1"]), op=_op(p["op"]), n=_int(p["n"])) for p in st["panels"]),
+                    sliding=_bool(st.get("sliding", False)),
+                    panels=tuple(
+                        GatePanelObs(
+                            x0=_unit(p["x0"]), x1=_unit(p["x1"]),
+                            op=_op(p["op"]), n=_int(p["n"]),
+                            flip=_bool(p.get("flip", False)),
+                            golden=_bool(p.get("golden", False)),
+                            claimed=_int(p.get("claimed", -1)),
+                        )
+                        for p in st["panels"]
+                    ),
                 )
                 for st in raw["strips"]
+            )
+            shells = tuple(
+                ShellObs(x=_unit(s["x"]), z=_unit(s["z"]), fuse=_int(s["fuse"]))
+                for s in raw.get("shells", ())
             )
             phase = raw["phase"]
             if phase not in ("running", "defeat"):
@@ -252,7 +285,8 @@ class BattleObservation:
                 tick=_int(raw["tick"]), viewport=(_int(vw), _int(vh)), phase=phase, wave=_int(raw["wave"]),
                 kills=_int(raw["kills"]), ally_losses=_int(raw["ally_losses"]), over=_bool(raw["over"]),
                 ally_count=_int(a["count"]), ally_x=_unit(a["x"]), ally_half_width=float(a["half_width"]),
-                groups=groups, strips=strips,
+                groups=groups, strips=strips, shells=shells,
+                streak=_int(raw.get("streak", 0)), frenzy_ticks=_int(raw.get("frenzy_ticks", 0)),
             )
         except (KeyError, TypeError, ValueError) as e:
             raise ProtocolError("bad_response", f"malformed battle observation: {e!r}") from e
@@ -275,4 +309,10 @@ KIND_GROUP_CAP = (200, 48, 12, 4, 4)  # most soldiers in one group of this kind
 def _op(v: Any) -> str:
     if v not in GATE_OPS:
         raise ValueError(f"op {v!r}")
+    return str(v)
+
+
+def _kind(v: Any) -> str:
+    if v not in KIND_NAMES:
+        raise ValueError(f"kind {v!r}")
     return str(v)
