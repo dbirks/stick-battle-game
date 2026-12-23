@@ -504,6 +504,10 @@ func test_all_gate_view_glyphs_exist_in_embedded_font() -> void:
 		for i: int in text.length():
 			var cp: int = text.unicode_at(i)
 			assert_true(font.has_char(cp), "embedded font contains operator character U+%04X" % cp)
+	for kind: String in ["star", "cross"]:
+		var glyph_texture: ImageTexture = GateView._gate_glyph_texture(kind)
+		assert_true(glyph_texture != null and glyph_texture.get_width() == 64,
+				"procedural %s glyph exists without relying on missing font glyphs" % kind)
 	for weapon_name: String in BattleRules.WEAPON_NAMES:
 		for i: int in weapon_name.length():
 			var cp: int = weapon_name.unicode_at(i)
@@ -856,4 +860,130 @@ func test_multiply_panel_labels_shimmer_and_add_labels_stay_still() -> void:
 	assert_true(absf(mul_label.modulate.g - mul_before.g) < 0.0001
 			and absf(mul_label.modulate.b - mul_before.b) < 0.0001,
 			"x2 shimmer repeats after its 1.2 s period")
+	view.free()
+
+
+func test_living_slide_moves_middle_but_keeps_outer_edges() -> void:
+	var world: BattleWorld = _make_world()
+	var strip: GateStrip = GateStrip.make(world.state.new_id(), 12000, 0,
+			[["add", 1], ["mul", 2], ["sub", 1]])
+	strip.slide_amp = 1000
+	strip.slide_period = 100
+	world.state.strips[0] = strip
+	var view: GateView = _make_view(world)
+	world.state.tick = 10
+	view.refresh([])
+	var node: Node3D = view.get_node_or_null("Strip_%d" % strip.id) as Node3D
+	assert_true(node != null, "sliding strip exists")
+	if node == null:
+		view.free()
+		return
+	var middle: MeshInstance3D = node.get_node_or_null("Panel1") as MeshInstance3D
+	var first: MeshInstance3D = node.get_node_or_null("Panel0") as MeshInstance3D
+	var last: MeshInstance3D = node.get_node_or_null("Panel2") as MeshInstance3D
+	assert_true(middle != null and first != null and last != null, "three panels exist")
+	if middle == null or first == null or last == null:
+		view.free()
+		return
+	var middle_x: float = middle.position.x
+	var first_width: float = (first.mesh as BoxMesh).size.x
+	var middle_width: float = (middle.mesh as BoxMesh).size.x
+	var last_width: float = (last.mesh as BoxMesh).size.x
+	var old_offset: int = strip.offset_at(world.state.tick)
+	var old_middle_left: int = GateView._visible_span(strip, 1, world.state.tick).x
+	world.state.tick = 30
+	view.refresh([])
+	var new_offset: int = strip.offset_at(world.state.tick)
+	assert_true(old_offset != new_offset, "fixture exercises two slide offsets")
+	assert_eq(GateView._visible_span(strip, 1, world.state.tick).x - old_middle_left,
+			new_offset - old_offset, "middle panel follows offset_at")
+	assert_true(absf((middle.position.x - middle_x) - float(new_offset - old_offset) / 1000.0) < 0.0001,
+			"middle mesh transforms instead of rebuilding its width")
+	assert_eq(GateView._visible_span(strip, 0, world.state.tick).x, 0,
+			"first panel keeps the left track edge")
+	assert_eq(GateView._visible_span(strip, 2, world.state.tick).y, BattleRules.TRACK_W,
+			"last panel keeps the right track edge")
+	assert_eq((first.mesh as BoxMesh).size.x, first_width, "first mesh width is stable")
+	assert_eq((middle.mesh as BoxMesh).size.x, middle_width, "middle mesh width is stable")
+	assert_eq((last.mesh as BoxMesh).size.x, last_width, "last mesh width is stable")
+	var middle_size: Vector3 = (middle.mesh as BoxMesh).size
+	strip.z = -1000
+	view.refresh([])
+	assert_eq((middle.mesh as BoxMesh).size, middle_size,
+			"height easing also uses transforms, never BoxMesh.size writes")
+	view.free()
+
+
+func test_flip_label_timer_and_snap_follow_active_op() -> void:
+	var world: BattleWorld = _make_world()
+	var strip: GateStrip = GateStrip.make(world.state.new_id(), 12000, 0, [
+		{"op": "add", "n": 12, "alt": ["div", 2], "flip": 10, "flip_offset": 0},
+		["mul", 2],
+	])
+	world.state.strips[0] = strip
+	var view: GateView = _make_view(world)
+	view.refresh([])
+	var node: Node3D = view.get_node_or_null("Strip_%d" % strip.id) as Node3D
+	var label: Label3D = node.get_node_or_null("GateLabel0") as Label3D if node != null else null
+	var panel: MeshInstance3D = node.get_node_or_null("Panel0") as MeshInstance3D if node != null else null
+	assert_true(label != null and panel != null, "flip panel and label exist")
+	if label == null or panel == null:
+		view.free()
+		return
+	assert_eq(label.text, "+12", "initial flip phase shows the base op")
+	var timer: MeshInstance3D = panel.get_node_or_null("FlipTimer") as MeshInstance3D
+	assert_true(timer != null and timer.visible, "flip panel has a visible draining timer")
+	var full_timer_width: float = timer.scale.x if timer != null else 0.0
+	world.state.tick = 5
+	view.refresh([])
+	assert_true(timer != null and timer.scale.x < full_timer_width, "timer drains before the flip")
+	world.state.tick = 10
+	view.refresh([])
+	assert_eq(label.text, "÷2", "flip period switches to the alternate op")
+	var material: ShaderMaterial = panel.material_override as ShaderMaterial
+	assert_eq(float(material.get_shader_parameter("direction")), -1.0,
+			"alternate bad op swaps the panel colour direction")
+	assert_true(panel.scale.x > 1.0, "flip gets a quick snap pulse")
+	view.free()
+
+
+func test_golden_star_and_enemy_shatter_state() -> void:
+	var world: BattleWorld = _make_world()
+	var strip: GateStrip = GateStrip.make(world.state.new_id(), 12000, 0, [
+		{"op": "mul", "n": 3, "golden": true}, ["add", 4],
+	])
+	world.state.strips[0] = strip
+	var view: GateView = _make_view(world)
+	view.refresh([])
+	var node: Node3D = view.get_node_or_null("Strip_%d" % strip.id) as Node3D
+	var label: Label3D = node.get_node_or_null("GateLabel0") as Label3D if node != null else null
+	assert_true(label != null and label.text.begins_with("★"),
+			"unclaimed golden panel has semantic star text")
+	var star: Sprite3D = node.get_node_or_null("LivingGlyph0") as Sprite3D if node != null else null
+	assert_true(star != null and star.visible and star.texture != null,
+			"unclaimed golden panel draws a procedural star")
+	var op_label: Label3D = node.get_node_or_null("GateOpLabel0") as Label3D if node != null else null
+	assert_true(op_label != null and op_label.visible and op_label.text == "×3",
+			"golden operation remains visible beside the procedural star")
+	if label == null:
+		view.free()
+		return
+	var panel: MeshInstance3D = node.get_node_or_null("Panel0") as MeshInstance3D
+	var frame: MeshInstance3D = panel.get_node_or_null("TopFrame") as MeshInstance3D if panel != null else null
+	assert_true(frame != null and (frame.material_override as StandardMaterial3D).metallic > 0.0,
+			"unclaimed golden panel has a metallic gold frame")
+	strip.panels[0].claimed_team = BattleRules.ENEMY
+	view.refresh([{"type": "gate_claim", "strip": strip.id, "panel": 0, "team": BattleRules.ENEMY}])
+	assert_eq(label.text, "✕", "enemy claim replaces the operation with a big cross")
+	assert_true(star != null and star.visible and star.texture == GateView._gate_glyph_texture("cross"),
+			"shattered golden panel draws the procedural cross")
+	assert_true(op_label == null or not op_label.visible,
+			"shattered state hides the golden operation label")
+	assert_true(bool(label.get_meta("shattered", false)), "label exposes shattered state")
+	var material: ShaderMaterial = panel.material_override as ShaderMaterial
+	assert_eq(float(material.get_shader_parameter("shattered")), 1.0,
+			"panel shader draws the dark cracked state")
+	var sparkles: MultiMeshInstance3D = view.get_node_or_null("GateSparkles") as MultiMeshInstance3D
+	assert_true(sparkles != null and sparkles.multimesh.visible_instance_count > 0,
+			"enemy golden claim emits a shatter burst")
 	view.free()

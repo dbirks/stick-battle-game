@@ -89,14 +89,25 @@ const GATE_SPARKLE_BAD_COUNT: int = 8
 const GATE_SPARKLE_ENEMY_COUNT: int = 4
 const GATE_SPARKLE_GRAVITY: float = 0.006
 const SPARKLE_BUFFER_FLOATS: int = 16
+const GOLD_COLOR: Color = Color("#ffd166")
+const SHATTER_COLOR: Color = Color("#55596a")
+const FLIP_SNAP_FRAMES: int = 9
+const FLIP_SNAP_SCALE: float = 0.18
+const MIN_LABEL_FONT_SCALE: float = 0.70
 
 var _world: BattleWorld
 var _strips: Dictionary = {} # strip id -> Node3D
 var _panel_mats: Dictionary = {} # strip id -> Array[Material] (panel shader + frame material)
 var _panel_nodes: Dictionary = {} # strip id -> Array[MeshInstance3D]
 var _strip_labels: Dictionary = {} # strip id -> Array[Label3D]
+var _strip_glyphs: Dictionary = {} # strip id -> Array[Sprite3D] (procedural star/cross)
+var _strip_op_labels: Dictionary = {} # golden panel key -> visible operation label
 var _flash: Dictionary = {} # strip id -> remaining frames
 var _pop: Dictionary = {} # strip id -> remaining frames
+var _flip_signatures: Dictionary = {} # panel key -> active op and n
+var _flip_snap: Dictionary = {} # panel key -> remaining snap frames
+var _shattered: Dictionary = {} # panel key -> enemy/shattered golden panel
+var _claim_teams: Dictionary = {} # panel key -> last claimed team
 var _ally_badge: Label3D
 var _group_badges: Dictionary = {} # group id -> Label3D
 var _badge_lift: Dictionary = {} # group id -> eased 0..1 lift above gate panels
@@ -140,6 +151,7 @@ static var _badge_texture_cache: ImageTexture
 static var _stick_icon_texture_cache: ImageTexture
 static var _weapon_icon_texture_cache: Dictionary = {}
 static var _sparkle_texture_cache: ImageTexture
+static var _gate_glyph_texture_cache: Dictionary = {}
 static var _depth_occluder_material_cache: ShaderMaterial
 
 
@@ -157,9 +169,15 @@ func bind(world: BattleWorld) -> void:
 	_clear_floats()
 	_flash.clear()
 	_pop.clear()
+	_flip_signatures.clear()
+	_flip_snap.clear()
+	_shattered.clear()
+	_claim_teams.clear()
 	_panel_mats.clear()
 	_panel_nodes.clear()
 	_strip_labels.clear()
+	_strip_glyphs.clear()
+	_strip_op_labels.clear()
 	_next_float = 0
 	_latest_ally_strip = -1
 	_latest_enemy_strip = -1
@@ -170,6 +188,10 @@ func bind(world: BattleWorld) -> void:
 func on_restart() -> void:
 	_flash.clear()
 	_pop.clear()
+	_flip_signatures.clear()
+	_flip_snap.clear()
+	_shattered.clear()
+	_claim_teams.clear()
 	_badge_lift.clear()
 	_anim_tick = 0
 	_reset_sparkles()
@@ -223,6 +245,28 @@ static func _panel_center_x(p: GatePanel) -> float:
 	return (float(p.x0 + p.x1) * 0.5 - 5000.0) / 1000.0
 
 
+static func _panel_key(strip_id: int, panel_index: int) -> String:
+	return "%d:%d" % [strip_id, panel_index]
+
+
+## Inner boundaries move with the slide; the two outside edges stay on the track.
+static func _visible_span(strip: GateStrip, panel_index: int, tick: int) -> Vector2i:
+	var p: GatePanel = strip.panels[panel_index]
+	var offset: int = strip.offset_at(tick)
+	var left: int = p.x0 + (offset if panel_index > 0 else 0)
+	var right: int = p.x1 + (offset if panel_index < strip.panels.size() - 1 else 0)
+	return Vector2i(left, right)
+
+
+static func _panel_center_x_at(strip: GateStrip, panel_index: int, tick: int) -> float:
+	var span: Vector2i = _visible_span(strip, panel_index, tick)
+	return (float(span.x + span.y) * 0.5 - 5000.0) / 1000.0
+
+
+static func _base_panel_width(p: GatePanel) -> float:
+	return maxf(0.01, float(p.x1 - p.x0 - 2 * PANEL_GAP) / 1000.0)
+
+
 static func _remove_node(node: Node) -> void:
 	if not is_instance_valid(node):
 		return
@@ -248,10 +292,22 @@ func _exit_tree() -> void:
 
 func _apply_events(events: Array[Dictionary]) -> void:
 	for ev: Dictionary in events:
-		if String(ev.get("type", "")) != "gate":
+		var event_type: String = String(ev.get("type", ""))
+		if event_type == "gate_claim":
+			_apply_gate_claim(ev)
+			continue
+		if event_type != "gate":
 			continue
 		var strip_id: int = int(ev.get("strip", -1))
 		var team: int = int(ev.get("team", BattleRules.ALLY))
+		var panel_index: int = int(ev.get("panel", 0))
+		if bool(ev.get("shattered", false)):
+			_shattered[_panel_key(strip_id, panel_index)] = true
+			_spawn_claim_burst(strip_id, panel_index, BattleRules.ENEMY)
+			if _is_feedback_strip(strip_id) and _event_is_current(ev):
+				_flash[strip_id] = FLASH_FRAMES
+				_pop[strip_id] = POP_FRAMES
+			continue
 		# Sparkles belong to every valid crossing, not just the single strip
 		# selected for floating-text feedback.
 		_spawn_gate_sparkles(ev)
@@ -264,6 +320,24 @@ func _apply_events(events: Array[Dictionary]) -> void:
 		_flash[strip_id] = FLASH_FRAMES
 		_pop[strip_id] = POP_FRAMES
 		_spawn_gate_float(ev)
+
+
+func _apply_gate_claim(ev: Dictionary) -> void:
+	var strip_id: int = int(ev.get("strip", -1))
+	var panel_index: int = int(ev.get("panel", 0))
+	var team: int = int(ev.get("team", BattleRules.ALLY))
+	var key: String = _panel_key(strip_id, panel_index)
+	_claim_teams[key] = team
+	if team == BattleRules.ENEMY:
+		_shattered[key] = true
+	else:
+		_shattered.erase(key)
+	var strip: GateStrip = _find_strip(strip_id)
+	if strip == null or panel_index < 0 or panel_index >= strip.panels.size():
+		return
+	_spawn_claim_burst(strip_id, panel_index, team)
+	_flash[strip_id] = FLASH_FRAMES
+	_pop[strip_id] = POP_FRAMES
 
 
 func _age_effects() -> void:
@@ -286,6 +360,12 @@ func _age_effects() -> void:
 			_pop[id] = frames
 	for id: int in _expired_ids:
 		_pop.erase(id)
+	for key: Variant in _flip_snap.keys():
+		var frames: int = int(_flip_snap[key]) - 1
+		if frames <= 0:
+			_flip_snap.erase(key)
+		else:
+			_flip_snap[key] = frames
 	var float_delta: float = _frame_delta() * 60.0
 	for i: int in _float_life.size():
 		if _float_life[i] <= 0.0:
@@ -429,20 +509,51 @@ func _apply_effects() -> void:
 			var t: float = clampf(float(POP_FRAMES - pop_frames + 1) / float(POP_FRAMES), 0.0, 1.0)
 			pop_scale = 1.0 + sin(t * PI) * 0.22
 		var panels: Array = _panel_nodes[id]
-		for panel: MeshInstance3D in panels:
-			panel.scale = Vector3.ONE * pop_scale
+		for panel_index: int in panels.size():
+			var panel: MeshInstance3D = panels[panel_index]
+			var snap_scale: float = _flip_snap_scale(id, panel_index)
+			var slide_scale: float = float(panel.get_meta("slide_scale_x", 1.0))
+			var height_scale: float = float(panel.get_meta("height_scale", 1.0))
+			panel.scale = Vector3(slide_scale * pop_scale * snap_scale,
+					height_scale * pop_scale * snap_scale, pop_scale * snap_scale)
 		var labels: Array = _strip_labels[id]
 		var strip: GateStrip = _find_strip(id)
 		var label_scale: float = 1.0
 		if strip != null:
 			label_scale = maxf(0.12, _panel_height_for_z(strip.z) / PANEL_HEIGHT)
-		for label: Label3D in labels:
+		for label_index: int in labels.size():
+			var label: Label3D = labels[label_index]
+			var snap_scale: float = _flip_snap_scale(id, label_index)
 			label.scale = Vector3.ONE * pop_scale * label_scale \
-					* float(label.get_meta("shimmer_scale", 1.0))
+					* float(label.get_meta("shimmer_scale", 1.0)) * snap_scale
+		var glyphs: Array = _strip_glyphs[id]
+		for glyph_index: int in glyphs.size():
+			var glyph: Sprite3D = glyphs[glyph_index]
+			var snap_scale: float = _flip_snap_scale(id, glyph_index)
+			glyph.scale = Vector3.ONE * pop_scale * label_scale \
+					* float(glyph.get_meta("base_scale", 1.0)) * snap_scale
+		var op_prefix: String = "%d:" % id
+		for key: Variant in _strip_op_labels.keys():
+			if not String(key).begins_with(op_prefix):
+				continue
+			var op_label: Label3D = _strip_op_labels[key] as Label3D
+			var panel_index: int = int(String(key).get_slice(":", 1))
+			var snap_scale: float = _flip_snap_scale(id, panel_index)
+			op_label.scale = Vector3.ONE * pop_scale * label_scale \
+					* float(op_label.get_meta("shimmer_scale", 1.0)) * snap_scale
 	for i: int in _float_life.size():
 		if _float_life[i] > 0:
 			_update_float_visual(i)
 	_write_sparkles()
+
+
+func _flip_snap_scale(strip_id: int, panel_index: int) -> float:
+	var remaining: int = int(_flip_snap.get(_panel_key(strip_id, panel_index), 0))
+	if remaining <= 0:
+		return 1.0
+	var t: float = clampf(float(FLIP_SNAP_FRAMES - remaining + 1) /
+			float(FLIP_SNAP_FRAMES), 0.0, 1.0)
+	return 1.0 + sin(t * PI) * FLIP_SNAP_SCALE
 
 
 func _sync_strips(s: BattleState) -> void:
@@ -470,7 +581,28 @@ func _sync_strips(s: BattleState) -> void:
 		_panel_mats.erase(id)
 		_panel_nodes.erase(id)
 		_strip_labels.erase(id)
+		_strip_glyphs.erase(id)
+		_erase_strip_panel_state(id)
 		_retire_sparkles_for_strip(id)
+
+
+func _erase_strip_panel_state(strip_id: int) -> void:
+	var prefix: String = "%d:" % strip_id
+	for key: Variant in _flip_signatures.keys():
+		if String(key).begins_with(prefix):
+			_flip_signatures.erase(key)
+	for key: Variant in _flip_snap.keys():
+		if String(key).begins_with(prefix):
+			_flip_snap.erase(key)
+	for key: Variant in _shattered.keys():
+		if String(key).begins_with(prefix):
+			_shattered.erase(key)
+	for key: Variant in _claim_teams.keys():
+		if String(key).begins_with(prefix):
+			_claim_teams.erase(key)
+	for key: Variant in _strip_op_labels.keys():
+		if String(key).begins_with(prefix):
+			_strip_op_labels.erase(key)
 
 
 func _update_strip_visual(strip: GateStrip) -> void:
@@ -479,46 +611,157 @@ func _update_strip_visual(strip: GateStrip) -> void:
 	var label_alpha: float = _label_alpha_for_z(strip.z)
 	if _latest_ally_strip >= 0 and strip.id < _latest_ally_strip:
 		label_alpha = 0.0
+	var tick: int = _world.state.tick
 	var panels: Array = _panel_nodes[strip.id]
 	var labels: Array = _strip_labels[strip.id]
+	var glyphs: Array = _strip_glyphs[strip.id]
 	for i: int in panels.size():
 		var p: GatePanel = strip.panels[i]
-		var width: float = maxf(0.01, float(p.x1 - p.x0 - 2 * PANEL_GAP) / 1000.0)
-		var base_color: Color = OP_COLORS.get(p.op, Color("#9e9e9e"))
+		var active: Array = strip.active_op(i, BattleRules.ALLY, tick)
+		var active_op: String = String(active[0])
+		var active_n: int = int(active[1])
+		var key: String = _panel_key(strip.id, i)
+		var signature: String = "%s:%d" % [active_op, active_n]
+		if p.flip_period > 0 and _flip_signatures.has(key) \
+				and String(_flip_signatures[key]) != signature:
+			_flip_snap[key] = FLIP_SNAP_FRAMES
+		if p.flip_period > 0:
+			_flip_signatures[key] = signature
+		var claimed_team: int = p.claimed_team
+		if _claim_teams.has(key):
+			claimed_team = int(_claim_teams[key])
+		var shattered: bool = p.golden and (claimed_team == BattleRules.ENEMY or _shattered.has(key))
+		if not p.golden:
+			_shattered.erase(key)
+		var span: Vector2i = _visible_span(strip, i, tick)
+		var visible_width: float = maxf(0.01, float(span.y - span.x - 2 * PANEL_GAP) / 1000.0)
+		var base_width: float = _base_panel_width(p)
+		var slide_scale: float = visible_width / base_width
+		var base_color: Color = OP_COLORS.get(active_op, Color("#9e9e9e"))
+		if p.golden and not shattered:
+			base_color = GOLD_COLOR
+		elif shattered:
+			base_color = SHATTER_COLOR
 		var panel: MeshInstance3D = panels[i]
-		var mesh: BoxMesh = panel.mesh as BoxMesh
-		mesh.size = Vector3(width, height, PANEL_DEPTH)
-		panel.position.y = height * 0.5
+		# BoxMesh dimensions are fixed at creation. Both slide width and the
+		# passed-strip height ease are transforms, never per-frame mesh edits.
+		var base_height: float = float(panel.get_meta("base_height", PANEL_HEIGHT))
+		var height_scale: float = height / base_height
+		panel.position = Vector3(_panel_center_x_at(strip, i, tick), height * 0.5, 0.0)
+		panel.set_meta("height_scale", height_scale)
+		panel.set_meta("slide_scale_x", slide_scale)
+		panel.set_meta("base_width", base_width)
+		panel.set_meta("shattered", shattered)
 		var material: ShaderMaterial = panel.material_override as ShaderMaterial
 		if material != null:
 			material.set_shader_parameter("panel_color", Color(base_color, 1.0))
 			material.set_shader_parameter("alpha", panel_alpha)
-			material.set_shader_parameter("direction", -1.0 if p.op == "sub" or p.op == "div" else 1.0)
-			material.set_shader_parameter("is_mul", 1.0 if p.op == "mul" else 0.0)
+			material.set_shader_parameter("direction", -1.0 if active_op == "sub" or active_op == "div" else 1.0)
+			material.set_shader_parameter("is_mul", 1.0 if active_op == "mul" and not shattered else 0.0)
+			material.set_shader_parameter("golden", 1.0 if p.golden and not shattered else 0.0)
+			material.set_shader_parameter("shattered", 1.0 if shattered else 0.0)
 		var frame: MeshInstance3D = panel.get_node_or_null("TopFrame") as MeshInstance3D
 		if frame != null:
-			var frame_mesh: BoxMesh = frame.mesh as BoxMesh
-			if strip.z < 0:
-				frame_mesh.size = Vector3(width, 0.04, PANEL_DEPTH * 1.4)
-				frame.position.y = 0.03 - panel.position.y
-			else:
-				frame_mesh.size = Vector3(width, 0.16, PANEL_DEPTH * 1.4)
-				frame.position.y = height * 0.5 - 0.08
+			var desired_frame_height: float = 0.04 if strip.z < 0 else 0.16
+			var frame_global_y: float = 0.03 if strip.z < 0 else height - 0.08
+			var frame_base_height: float = float(frame.get_meta("base_height", desired_frame_height))
+			frame.position.y = (frame_global_y - height * 0.5) / height_scale
+			frame.scale = Vector3(1.0, desired_frame_height /
+					(frame_base_height * height_scale), 1.0)
 			var frame_material: StandardMaterial3D = frame.material_override as StandardMaterial3D
-			frame_material.albedo_color = Color(base_color.lightened(0.35),
-					panel_alpha if strip.z < 0 else 1.0)
+			if shattered:
+				frame_material.albedo_color = Color(SHATTER_COLOR.darkened(0.35), panel_alpha)
+				frame_material.metallic = 0.0
+			elif p.golden:
+				frame_material.albedo_color = Color(GOLD_COLOR.lightened(0.25), panel_alpha)
+				frame_material.metallic = 0.85
+			else:
+				frame_material.albedo_color = Color(base_color.lightened(0.35),
+						panel_alpha if strip.z < 0 else 1.0)
+				frame_material.metallic = 0.0
 		if i < labels.size():
 			var label: Label3D = labels[i]
-			label.position = Vector3(_panel_center_x(p), height * 0.52, PANEL_DEPTH)
+			var op_label_text: String = op_text(active_op, active_n)
+			var show_star: bool = p.golden and claimed_team == -1 and not shattered
+			var living_text: String = ("★ " if show_star else "") + op_label_text
+			if shattered:
+				living_text = "✕"
+			# The embedded font has no star/cross glyphs. Keep the semantic text
+			# in metadata and draw those two glyphs procedurally below.
+			label.text = living_text
+			label.set_meta("living_text", living_text)
+			label.set_meta("golden", p.golden)
+			label.set_meta("shattered", shattered)
+			label.set_meta("claimed_team", claimed_team)
+			var font_scale: float = clampf(float(span.y - span.x) / float(p.x1 - p.x0),
+					MIN_LABEL_FONT_SCALE, 1.0)
+			var font_size: int = int(float(GATE_FONT_SIZE) * font_scale)
+			if shattered:
+				font_size = int(float(GATE_FONT_SIZE) * 1.25 * font_scale)
+			label.font_size = maxi(1, font_size)
+			var center_x: float = _panel_center_x_at(strip, i, tick)
+			var unit: float = float(font_size) * GATE_PIXEL_SIZE
+			var op_width: float = float(op_label_text.length()) * unit * 0.60
+			var glyph_width: float = unit * 0.75
+			var glyph_gap: float = unit * 0.12
+			var label_x: float = center_x + ((glyph_width + glyph_gap) * 0.5 if show_star else 0.0)
+			label.position = Vector3(label_x, height * 0.52, PANEL_DEPTH)
 			var shimmer: float = 0.0
-			if p.op == "mul":
+			if active_op == "mul" and not shattered:
 				shimmer = 0.5 + 0.5 * sin(TAU * float(_anim_tick) / _mul_shimmer_period_ticks(p))
 				label.modulate = Color(Color.WHITE.lerp(MUL_SHIMMER_COLOR, shimmer), label_alpha)
+			elif shattered:
+				label.modulate = Color(Color("#e5e7eb"), label_alpha)
+			elif p.flip_period > 0 or p.golden:
+				label.modulate = Color(base_color.lightened(0.25), label_alpha)
 			else:
 				label.modulate = Color(Color.WHITE, label_alpha)
 			label.set_meta("shimmer_scale", lerpf(1.0, MUL_SHIMMER_SCALE, shimmer))
 			label.outline_modulate = Color(Color("#101522"), label_alpha)
 			label.visible = label_alpha > 0.01
+			var op_label: Label3D = _strip_op_labels.get(key) as Label3D
+			if op_label != null:
+				op_label.visible = label_alpha > 0.01 and show_star
+				if op_label.visible:
+					op_label.text = op_label_text
+					op_label.font_size = label.font_size
+					op_label.position = label.position
+					op_label.modulate = label.modulate
+					op_label.outline_modulate = label.outline_modulate
+					op_label.set_meta("shimmer_scale", label.get_meta("shimmer_scale", 1.0))
+			if show_star or shattered:
+				# Label3D does not honour GeometryInstance3D.transparency as a
+				# reliable text hide on all renderers. Alpha-hide only the
+				# semantic copy; the operation/cross sibling remains visible.
+				var semantic_modulate: Color = label.modulate
+				semantic_modulate.a = 0.0
+				label.modulate = semantic_modulate
+				var semantic_outline: Color = label.outline_modulate
+				semantic_outline.a = 0.0
+				label.outline_modulate = semantic_outline
+			if i < glyphs.size():
+				var glyph: Sprite3D = glyphs[i]
+				glyph.texture = _gate_glyph_texture("cross" if shattered else "star")
+				glyph.pixel_size = unit / 64.0
+				glyph.visible = label_alpha > 0.01 and (show_star or shattered)
+				glyph.modulate = Color(GOLD_COLOR if show_star else Color("#e5e7eb"), label_alpha)
+				glyph.position = Vector3(center_x - ((op_width + glyph_gap) * 0.5 if show_star else 0.0),
+						height * 0.52, PANEL_DEPTH * 1.2)
+				glyph.set_meta("base_scale", 1.0)
+		var timer: MeshInstance3D = panel.get_node_or_null("FlipTimer") as MeshInstance3D
+		if timer != null:
+			timer.visible = p.flip_period > 0 and strip.z >= 0 and not shattered
+			if timer.visible:
+				var flip_tick: int = tick
+				if strip.ally_cross_tick >= 0:
+					flip_tick = strip.ally_cross_tick
+				var age: int = maxi(0, flip_tick - strip.spawn_tick)
+				var phase_age: int = age + p.flip_offset
+				var remaining: int = p.flip_period - phase_age % p.flip_period
+				var fraction: float = clampf(float(remaining) / float(p.flip_period), 0.0, 1.0)
+				timer.scale = Vector3(base_width * fraction, 1.0 / height_scale, 1.0)
+				timer.position = Vector3(-base_width * (1.0 - fraction) * 0.5,
+						(height * 0.5 - 0.14) / height_scale, PANEL_DEPTH * 0.65)
 
 
 static func _mul_shimmer_period_ticks(p: GatePanel) -> float:
@@ -539,7 +782,7 @@ func _update_float_visual(slot: int) -> void:
 	label.outline_modulate = Color(_float_colors[slot].darkened(0.65), alpha)
 	var height: float = _panel_height_for_z(strip.z)
 	label.scale = Vector3.ONE * maxf(0.18, height / PANEL_HEIGHT)
-	label.position = Vector3(_panel_center_x(strip.panels[panel_index]),
+	label.position = Vector3(_panel_center_x_at(strip, panel_index, _world.state.tick),
 			height + GATE_FLOAT_TOP_OFFSET + _float_rise[slot],
 			-float(strip.z) / 1000.0 + PANEL_DEPTH * 0.5)
 
@@ -571,24 +814,29 @@ func _make_strip(strip: GateStrip) -> Node3D:
 	var mats: Array[Material] = []
 	var panels: Array[MeshInstance3D] = []
 	var strip_labels: Array[Label3D] = []
+	var strip_glyphs: Array[Sprite3D] = []
 	for i: int in strip.panels.size():
 		var p: GatePanel = strip.panels[i]
-		var width: float = float(p.x1 - p.x0 - 2 * PANEL_GAP) / 1000.0
-		var base_color: Color = OP_COLORS.get(p.op, Color("#9e9e9e"))
+		var width: float = _base_panel_width(p)
+		var base_height: float = _panel_height_for_z(strip.z)
+		var base_color: Color = GOLD_COLOR if p.golden else OP_COLORS.get(p.op, Color("#9e9e9e"))
 		var mesh: BoxMesh = BoxMesh.new()
-		mesh.size = Vector3(width, PANEL_HEIGHT, PANEL_DEPTH)
+		mesh.size = Vector3(width, base_height, PANEL_DEPTH)
 		var mat: ShaderMaterial = ShaderMaterial.new()
 		mat.shader = load("res://view3d/gate_panel.gdshader") as Shader
 		mat.set_shader_parameter("panel_color", Color(base_color, 1.0))
 		mat.set_shader_parameter("alpha", NORMAL_PANEL_ALPHA)
 		mat.set_shader_parameter("direction", -1.0 if p.op == "sub" or p.op == "div" else 1.0)
 		mat.set_shader_parameter("is_mul", 1.0 if p.op == "mul" else 0.0)
+		mat.set_shader_parameter("golden", 1.0 if p.golden else 0.0)
+		mat.set_shader_parameter("shattered", 0.0)
 		mat.set_shader_parameter("hit_pulse", 0.0)
 		var panel: MeshInstance3D = MeshInstance3D.new()
 		panel.name = "Panel%d" % i
 		panel.mesh = mesh
 		panel.material_override = mat
-		panel.position = Vector3(_panel_center_x(p), PANEL_HEIGHT * 0.5, 0.0)
+		panel.set_meta("base_height", base_height)
+		panel.position = Vector3(_panel_center_x(p), base_height * 0.5, 0.0)
 		node.add_child(panel)
 		var occluder: MeshInstance3D = MeshInstance3D.new()
 		occluder.name = "DepthOccluder"
@@ -601,19 +849,40 @@ func _make_strip(strip: GateStrip) -> Node3D:
 		mats.append(mat)
 		panels.append(panel)
 		var frame_mesh: BoxMesh = BoxMesh.new()
-		frame_mesh.size = Vector3(width, 0.16, PANEL_DEPTH * 1.4)
+		var frame_height: float = 0.16 if strip.z >= 0 else 0.04
+		frame_mesh.size = Vector3(width, frame_height, PANEL_DEPTH * 1.4)
 		var frame_mat: StandardMaterial3D = StandardMaterial3D.new()
 		frame_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 		frame_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 		frame_mat.disable_fog = true
 		frame_mat.albedo_color = base_color.lightened(0.35)
+		frame_mat.metallic = 0.85 if p.golden else 0.0
 		var frame: MeshInstance3D = MeshInstance3D.new()
 		frame.name = "TopFrame"
 		frame.mesh = frame_mesh
 		frame.material_override = frame_mat
-		frame.position = Vector3(0.0, PANEL_HEIGHT * 0.5 - 0.08, 0.0)
+		frame.set_meta("base_height", frame_height)
+		var initial_frame_y: float = 0.03 - base_height * 0.5 if strip.z < 0 \
+				else base_height * 0.5 - 0.08
+		frame.position = Vector3(0.0, initial_frame_y, 0.0)
 		panel.add_child(frame)
 		mats.append(frame_mat)
+		if p.flip_period > 0:
+			var timer_mesh: BoxMesh = BoxMesh.new()
+			timer_mesh.size = Vector3(1.0, 0.07, PANEL_DEPTH * 0.45)
+			var timer_mat: StandardMaterial3D = StandardMaterial3D.new()
+			timer_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+			timer_mat.albedo_color = Color("#fff3b0")
+			timer_mat.emission_enabled = true
+			timer_mat.emission = Color("#ffd166")
+			timer_mat.emission_energy_multiplier = 1.5
+			timer_mat.render_priority = 7
+			var timer: MeshInstance3D = MeshInstance3D.new()
+			timer.name = "FlipTimer"
+			timer.mesh = timer_mesh
+			timer.material_override = timer_mat
+			timer.visible = false
+			panel.add_child(timer)
 		var label: Label3D = Label3D.new()
 		label.name = "GateLabel%d" % i
 		label.text = op_text(p.op, p.n)
@@ -632,9 +901,32 @@ func _make_strip(strip: GateStrip) -> Node3D:
 		label.position = Vector3(_panel_center_x(p), PANEL_HEIGHT * 0.52, PANEL_DEPTH)
 		node.add_child(label)
 		strip_labels.append(label)
+		if p.golden:
+			# The semantic label keeps the Unicode star/cross for tests and
+			# accessibility; this sibling draws the operation without a missing
+			# glyph while the procedural star/cross is visible.
+			var op_label: Label3D = label.duplicate() as Label3D
+			op_label.name = "GateOpLabel%d" % i
+			op_label.text = op_text(p.op, p.n)
+			op_label.visible = false
+			op_label.transparency = 0.0
+			node.add_child(op_label)
+			_strip_op_labels[_panel_key(strip.id, i)] = op_label
+		var glyph: Sprite3D = Sprite3D.new()
+		glyph.name = "LivingGlyph%d" % i
+		glyph.texture = _gate_glyph_texture("star")
+		glyph.pixel_size = GATE_PIXEL_SIZE
+		glyph.billboard = BaseMaterial3D.BILLBOARD_DISABLED
+		glyph.rotation_degrees = Vector3(-17.0, 0.0, 0.0)
+		glyph.no_depth_test = false
+		glyph.render_priority = 7
+		glyph.visible = false
+		node.add_child(glyph)
+		strip_glyphs.append(glyph)
 	_panel_mats[strip.id] = mats
 	_panel_nodes[strip.id] = panels
 	_strip_labels[strip.id] = strip_labels
+	_strip_glyphs[strip.id] = strip_glyphs
 	add_child(node)
 	return node
 
@@ -1181,6 +1473,34 @@ static func _make_pickup_label(label_name: String, text: String, font_size: int,
 	label.position = at
 	return label
 
+static func _gate_glyph_texture(kind: String) -> ImageTexture:
+	if _gate_glyph_texture_cache.has(kind):
+		return _gate_glyph_texture_cache[kind] as ImageTexture
+	var size: int = 64
+	var mask: PackedByteArray = _new_icon_mask(size)
+	if kind == "star":
+		var points: PackedVector2Array = PackedVector2Array()
+		for i: int in 10:
+			var angle: float = -PI * 0.5 + float(i) * PI / 5.0
+			var radius: float = 28.0 if i % 2 == 0 else 12.0
+			points.append(Vector2(32.0 + cos(angle) * radius, 32.0 + sin(angle) * radius))
+		_mask_polygon(mask, size, points)
+	else:
+		_mask_line(mask, size, Vector2(13.0, 13.0), Vector2(51.0, 51.0), 10.0)
+		_mask_line(mask, size, Vector2(51.0, 13.0), Vector2(13.0, 51.0), 10.0)
+	var image: Image = Image.create(size, size, false, Image.FORMAT_RGBA8)
+	image.fill(Color(0.0, 0.0, 0.0, 0.0))
+	for y: int in size:
+		for x: int in size:
+			if mask[y * size + x] != 0:
+				image.set_pixel(x, y, Color.WHITE)
+			elif _mask_near(mask, size, x, y, 1):
+				image.set_pixel(x, y, Color(BADGE_OUTLINE_COLOR, 1.0))
+	var texture: ImageTexture = ImageTexture.create_from_image(image)
+	_gate_glyph_texture_cache[kind] = texture
+	return texture
+
+
 static func _sparkle_texture() -> ImageTexture:
 	if _sparkle_texture_cache != null:
 		return _sparkle_texture_cache
@@ -1290,6 +1610,33 @@ func _retire_sparkles_for_strip(strip_id: int) -> void:
 			_sparkle_strip[i] = -1
 
 
+func _spawn_claim_burst(strip_id: int, panel_index: int, team: int) -> void:
+	if _sparkle_mm == null:
+		return
+	var strip: GateStrip = _find_strip(strip_id)
+	if strip == null or panel_index < 0 or panel_index >= strip.panels.size():
+		return
+	var count: int = 16 if team == BattleRules.ENEMY else 14
+	var base_color: Color = Color("#a7abb8") if team == BattleRules.ENEMY else GOLD_COLOR
+	for i: int in count:
+		var slot: int = _next_sparkle
+		_next_sparkle = (_next_sparkle + 1) % MAX_GATE_BURSTS
+		var offset: int = slot * 3
+		var angle: float = float((i * 41 + strip_id * 17 + panel_index * 31) % 360) * PI / 180.0
+		var spread: float = 0.065
+		_sparkle_origin[offset] = _panel_center_x_at(strip, panel_index, _world.state.tick)
+		_sparkle_origin[offset + 1] = 1.15
+		_sparkle_origin[offset + 2] = -float(strip.z) / 1000.0 + PANEL_DEPTH * 1.3
+		_sparkle_velocity[offset] = cos(angle) * spread
+		_sparkle_velocity[offset + 1] = 0.09 + float(i % 3) * 0.015
+		_sparkle_velocity[offset + 2] = sin(angle) * spread * 0.45
+		_sparkle_age[slot] = 0.0
+		_sparkle_life[slot] = float(GATE_SPARKLE_FRAMES)
+		_sparkle_size[slot] = 0.22 if team == BattleRules.ALLY else 0.18
+		_sparkle_strip[slot] = strip_id
+		_sparkle_colors[slot] = Color.WHITE if i % 4 == 0 else base_color
+
+
 func _spawn_gate_sparkles(ev: Dictionary) -> void:
 	if _sparkle_mm == null:
 		return
@@ -1318,7 +1665,7 @@ func _spawn_gate_sparkles(ev: Dictionary) -> void:
 		var lift: float = 0.035 if bad else 0.075
 		if enemy:
 			lift *= 0.65
-		_sparkle_origin[offset] = _panel_center_x(panel)
+		_sparkle_origin[offset] = _panel_center_x_at(strip, panel_index, _world.state.tick)
 		_sparkle_origin[offset + 1] = 0.55 if bad else 0.85
 		# Start just in front of the hologram/depth companion so the burst is
 		# visible while it travels upward from the crossing panel.

@@ -6,6 +6,8 @@ uniform float alpha = 0.62;
 uniform float direction = 1.0;
 uniform float hit_pulse = 0.0;
 uniform float is_mul = 0.0;
+uniform float golden = 0.0;
+uniform float shattered = 0.0;
 
 void fragment() {
 	vec2 uv = clamp(UV, vec2(0.0), vec2(1.0));
@@ -42,6 +44,22 @@ void fragment() {
 	float shimmer = 0.5 + 0.5 * sin((uv.x * 2.0 - uv.y) * 24.0 - flow * 3.0);
 	vec3 mul_color = mix(vec3(0.10, 0.80, 1.0), vec3(1.0, 0.72, 0.18), shimmer);
 	color += mul_color * is_mul * (0.08 + energy * 0.16) * centre_calm;
+
+	// Golden gates have a brushed-metal sheen while they are still claimable.
+	float gold_band = 0.5 + 0.5 * sin((uv.x * 2.0 + uv.y) * 18.0);
+	vec3 gold_color = mix(vec3(0.72, 0.38, 0.06), vec3(1.0, 0.86, 0.35), gold_band);
+	color = mix(color, gold_color + border * 0.18, golden);
+
+	// An enemy-claimed golden gate becomes a dark, cracked plate. The large
+	// cross label is supplied by GateView; these UV cracks remain readable at
+	// a distance and do not depend on a texture asset.
+	float crack_a = abs(fract((uv.x * 1.7 + uv.y * 0.8) * 3.0) - 0.5);
+	float crack_b = abs(fract((uv.x * 0.6 - uv.y * 1.4) * 4.0) - 0.5);
+	float cracks = max(1.0 - smoothstep(0.025, 0.075, crack_a),
+			1.0 - smoothstep(0.025, 0.075, crack_b));
+	vec3 shattered_color = mix(vec3(0.20, 0.21, 0.25), vec3(0.42, 0.43, 0.47), energy);
+	color = mix(color, shattered_color, shattered);
+	color = mix(color, vec3(0.055, 0.06, 0.075), cracks * shattered * 0.85);
 
 	// hit_pulse runs from one to zero. Its radius grows as the flash fades,
 	// producing both a radial shockwave and a horizontal crossing ripple.

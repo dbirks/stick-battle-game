@@ -38,10 +38,18 @@ func _assert_hud_embedded_glyphs(font: FontFile, hud: Hud) -> void:
 		hud.callout_banner,
 		hud.combo_label,
 		hud.milestone_label,
+		hud.streak_pips,
+		hud.frenzy_banner,
+		hud.speed_banner,
+		hud.incoming_banner,
+		hud.baited_banner,
 		hud.best_label,
 		hud.new_best_label,
 	]
 	for control: Control in controls:
+		# Toast/pip labels use a transparent text layer plus procedural children.
+		if control is Label and (control as Label).self_modulate.a <= 0.0:
+			continue
 		_assert_embedded_text(font, String(control.get("text")), String(control.name))
 	for toast: Label in hud._toast_labels:
 		_assert_embedded_text(font, toast.text, toast.name)
@@ -485,7 +493,8 @@ func test_all_hud_glyphs_exist_in_embedded_font() -> void:
 func test_combo_counts_each_strip_once_and_resets() -> void:
 	var hud: Hud = Hud.new()
 	var world: BattleWorld = BattleWorld.new()
-	world.reset(1, {"allies": 5})
+	# This legacy non-blitz combo test keeps its original gate-count contract.
+	world.reset(1, {"allies": 5, "waves": []})
 	hud.bind(world)
 	world.state.tick = 0
 	hud.refresh([_gate_event(10, "mul"), _gate_event(10, "add"), _gate_event(10, "mul", false)])
@@ -522,7 +531,8 @@ func test_combo_counts_each_strip_once_and_resets() -> void:
 func test_combo_banner_tiers_and_punch() -> void:
 	var hud: Hud = Hud.new()
 	var world: BattleWorld = BattleWorld.new()
-	world.reset(1, {"allies": 5})
+	# Blitz combos are covered separately through authoritative streak events.
+	world.reset(1, {"allies": 5, "waves": []})
 	hud.bind(world)
 	for i: int in 5:
 		world.state.tick = i * 60
@@ -609,4 +619,115 @@ func test_confetti_pool_is_bounded_and_expires() -> void:
 	hud._process(1.61)
 	for piece: ColorRect in hud.confetti_pieces:
 		assert_true(not piece.visible, "confetti pieces are hidden after their lifetime")
+	hud.free()
+
+
+func test_blitz_streak_pips_fill_and_hide_outside_blitz() -> void:
+	var hud: Hud = Hud.new()
+	var world: BattleWorld = BattleWorld.new()
+	world.state.blitz = true
+	hud.bind(world)
+	var expected: Array[String] = ["○○○○", "●○○○", "●●○○", "●●●○"]
+	for streak: int in 4:
+		world.state.streak = streak
+		hud.refresh([])
+		assert_eq(hud.streak_pips.text, expected[streak], "streak pips show %d filled" % streak)
+		assert_true(hud.streak_pips.visible and hud.blitz_cluster.visible,
+				"pips are visible in blitz")
+	world.state.blitz = false
+	hud.refresh([])
+	assert_true(not hud.streak_pips.visible and not hud.blitz_cluster.visible,
+			"pips are hidden outside blitz")
+	hud.free()
+
+
+func test_frenzy_banner_and_timer_follow_state_and_end_event() -> void:
+	var hud: Hud = Hud.new()
+	var world: BattleWorld = BattleWorld.new()
+	world.state.blitz = true
+	world.state.frenzy_ticks = BattleRules.FRENZY_TICKS
+	hud.bind(world)
+	hud.refresh([{"type": "frenzy", "ticks": BattleRules.FRENZY_TICKS}])
+	assert_true(hud.frenzy_banner.visible, "frenzy event shows the big banner")
+	assert_eq(hud.frenzy_banner.text, "FRENZY!", "frenzy banner text")
+	assert_true(hud.frenzy_bar.visible, "frenzy timer is visible")
+	assert_true(absf(hud.frenzy_bar.value - 1.0) < 0.001, "timer starts full")
+	world.state.frenzy_ticks = BattleRules.FRENZY_TICKS / 2
+	hud.refresh([])
+	assert_true(absf(hud.frenzy_bar.value - 0.5) < 0.001, "timer tracks remaining ticks")
+	world.state.frenzy_ticks = 0
+	hud.refresh([{"type": "frenzy_end"}])
+	assert_true(not hud.frenzy_banner.visible and not hud.frenzy_bar.visible,
+			"frenzy_end hides banner and timer")
+	hud.free()
+
+
+func test_speed_up_only_on_rise_and_baited_shows_removed() -> void:
+	var hud: Hud = Hud.new()
+	var world: BattleWorld = BattleWorld.new()
+	world.state.blitz = true
+	world.state.march_speed = BattleRules.MARCH_START
+	hud.bind(world)
+	hud.refresh([{"type": "wave_start", "wave": 1}])
+	assert_true(not hud.speed_banner.visible, "first wave does not show a speed rise")
+	world.state.march_speed = 180
+	hud.refresh([{"type": "wave_start", "wave": 2}])
+	assert_true(hud.speed_banner.visible, "higher march speed shows SPEED UP")
+	assert_true(hud.speed_banner.text.contains("SPEED 120%"), "speed is shown as percent of 150")
+	hud._process(1.2)
+	hud.refresh([{"type": "wave_start", "wave": 3}])
+	assert_true(not hud.speed_banner.visible, "unchanged speed does not show SPEED UP again")
+	hud.refresh([{"type": "gate_sabotage", "removed": 7}])
+	assert_true(hud.baited_banner.visible, "sabotage shows the gold callout")
+	assert_eq(hud.baited_banner.text, "BAITED! -7", "baited callout includes removed count")
+	assert_eq(hud.baited_banner.get_theme_color("font_color"), Color("#ffd166"),
+			"baited callout is gold")
+	hud.free()
+
+
+func test_incoming_warning_is_rate_limited_by_simulation_ticks() -> void:
+	var hud: Hud = Hud.new()
+	var world: BattleWorld = BattleWorld.new()
+	hud.bind(world)
+	hud.refresh([{"type": "shell_aim", "tick": 100}])
+	assert_true(hud.incoming_banner.visible, "first shell aim warns the player")
+	hud._process(0.6)
+	hud.refresh([{"type": "shell_aim", "tick": 101}])
+	assert_true(not hud.incoming_banner.visible, "warnings inside 1.5 seconds are suppressed")
+	hud.refresh([{"type": "shell_aim", "tick": 190}])
+	assert_true(hud.incoming_banner.visible, "warning returns after 90 ticks")
+	hud.free()
+
+
+func test_blitz_combo_uses_streak_events_not_gate_count() -> void:
+	var hud: Hud = Hud.new()
+	var world: BattleWorld = BattleWorld.new()
+	world.state.blitz = true
+	hud.bind(world)
+	hud.refresh([{"type": "streak", "streak": 1}])
+	assert_eq(hud.combo, 1, "first authoritative streak is one")
+	assert_true(not hud.combo_label.visible, "one does not show combo banner")
+	hud.refresh([{"type": "streak", "streak": 2}])
+	assert_eq(hud.combo_label.text, "COMBO ×2", "streak two drives combo banner")
+	hud.refresh([_gate_event(99, "mul")])
+	assert_eq(hud.combo, 2, "gate events cannot increment an authoritative blitz combo")
+	hud.refresh([{"type": "streak", "streak": 3}])
+	assert_eq(hud.combo_label.text, "COMBO ×3", "streak three drives combo banner")
+	hud.refresh([{"type": "streak", "streak": 0}])
+	assert_eq(hud.combo, 0, "bad gate streak resets combo")
+	assert_true(not hud.combo_label.visible, "reset hides combo banner")
+	hud.free()
+
+
+func test_retry_position_is_unchanged_by_blitz_hud() -> void:
+	var hud: Hud = Hud.new()
+	var world: BattleWorld = BattleWorld.new()
+	hud.bind(world)
+	hud.show_screen("result")
+	var before: Vector2 = hud.retry_button.position
+	world.state.blitz = true
+	world.state.streak = 3
+	hud.refresh([{"type": "frenzy", "ticks": BattleRules.FRENZY_TICKS}])
+	hud.show_screen("result")
+	assert_eq(hud.retry_button.position, before, "blitz HUD does not move RetryButton")
 	hud.free()
