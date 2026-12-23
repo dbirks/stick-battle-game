@@ -23,7 +23,7 @@ from harness.scenario import _render_wrapper
 _LABEL = {"add": "+", "sub": "-", "mul": "x", "div": "/"}
 _KIND = {0: "grunt", 1: "brute", 2: "giant", 3: "boss"}
 _WEAPON = {0: "rifle", 1: "rapid", 2: "spread", 3: "heavy"}
-_BOSS_MAX_HP = 3000  # KIND_HP[BOSS], docs/contracts/battle.md
+_BOSS_MAX_HP = 3000  # KIND_HP[BOSS] (docs/contracts/battle.md); scaled per wave below (ADR-0020)
 
 
 def truth(state: dict) -> dict:
@@ -40,7 +40,8 @@ def truth(state: dict) -> dict:
             "hp_total": sum(s[3] for s in g["soldiers"]),
         })
     boss_soldiers = [s for g in state["groups"] if g["kind"] == 3 for s in g["soldiers"]]
-    boss_hp = {"hp": sum(s[3] for s in boss_soldiers), "max_hp": len(boss_soldiers) * _BOSS_MAX_HP} \
+    boss_hp = {"hp": sum(s[3] for s in boss_soldiers), "max_hp": sum(len(g["soldiers"]) * _BOSS_MAX_HP * (100 + 15 * max(g["wave"] - 1, 0)) // 100
+                              for g in state["groups"] if g["kind"] == 3)} \
         if boss_soldiers else None
     pickups = [
         {"id": p[0], "z_m": p[1] / 1000, "x0_m": p[2] / 1000, "x1_m": p[3] / 1000,

@@ -76,7 +76,8 @@ def test_group_kind_and_hp_total() -> None:
 
 def test_boss_hp_partial() -> None:
     t = truth(_state())
-    assert t["boss_hp"] == {"hp": 1750, "max_hp": 3000}
+    # The boss group is from wave 2: max hp is 3000 * (100 + 15 * 1) / 100 = 3450 (ADR-0020).
+    assert t["boss_hp"] == {"hp": 1750, "max_hp": 3450}
 
 
 def test_boss_hp_none_without_boss() -> None:
