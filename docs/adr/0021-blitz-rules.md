@@ -89,6 +89,8 @@ New canonical keys appear only when not default, so non-blitz fixtures without t
 - **Evasion:** a cornered group hugs its own wall instead of crossing the army.
 - **Two-bad strips:** never the flip or golden strip, so no strip can turn all-bad. Fixture add/sub n may reach 1000, since a generated sub grows with the army.
 
+- **Closing (measured 2026-12-23):** hordes that evaded to the side reached contact out of every fire lane and ground through melee one front row at a time. Scripted wave 8 on seed 3 took 4050 ticks. An engaged blitz group now closes toward `squad_x` at `CLOSE_SPEED` (60), so evasion shapes the approach and the fight happens in front of the guns.
+
 ## Alternatives (from the review)
 - **Blind "?" mystery gates:** rejected as slot-machine luck with hidden forced losses. Flip gates are readable instead.
 - **Shell immunity during FRENZY:** rejected; it flips gunners between unfair and irrelevant.
@@ -102,7 +104,18 @@ New canonical keys appear only when not default, so non-blitz fixtures without t
 - **Perf at 1000 allies:** at most 8 shells, and a burst scans allies once.
 - **Balance:** measured with the policy ladder below, not assumed.
 
-## Verification (to fill in)
+## Verification (ladder at the commit adding "closing"; 6 seeds, 12000 ticks)
+
+| Policy | Mean waves | Survived |
+|---|---|---|
+| random | 1.00 | 0/6 |
+| idle | 2.33 | 0/6 |
+| random-gate | 1.50 | 0/6 |
+| scripted (dodge, gates, hunt) | 6.17 | 1/6 |
+
+Before closing, scripted reached 7.5 waves and survived 4/6, but late waves stalled for 30–70 s in side melee. Idle is a little above the 2-wave target.
+
+## Verification checklist
 - [ ] GDScript tests for each rule: gunner stand-off and drift, shell fuse, flight and burst, slide offset and freeze, flip phase and ally lock, golden claim and shatter, streak, sabotage, FRENZY trigger, effects and end, evasion, relative speed, enemies crossing gates.
 - [ ] New scenarios: `battle_gunner`, `battle_slide`, `battle_flip`, `battle_golden`, `battle_frenzy`, each repeat-identical.
 - [ ] Enemy gate crossings above 0 in generated games.

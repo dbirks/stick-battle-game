@@ -94,6 +94,9 @@ const KIND_REL_SPEED: Array[int] = [30, 20, 15, 10, 25]
 ## Evasion: an unengaged non-gunner group in (TRACK_STOP_Z, TRACK_START_Z] inside the army's fire
 ## lanes slides out of them by at most KIND_TRACK_SPEED per tick (EVADE_MARGIN beyond both half-widths).
 const EVADE_MARGIN := 600
+## An engaged blitz group closes toward squad_x by at most this per tick, so a horde that evaded
+## to the side fights in front of the guns instead of grinding in melee out of every fire lane.
+const CLOSE_SPEED := 60
 const TRACK_START_Z := 56000
 const TRACK_STOP_Z := 4000
 const KIND_TRACK_SPEED: Array[int] = [38, 22, 12, 0, 0]

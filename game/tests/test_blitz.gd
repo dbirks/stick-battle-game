@@ -435,3 +435,18 @@ func test_flip_and_golden_strips_are_never_two_bad() -> void:
 						bad += 1
 				if special:
 					assert_eq(bad, 1, "a flip or golden strip keeps exactly one bad panel (seed %d wave %d)" % [seed, w])
+
+func test_engaged_groups_close_on_the_army_in_blitz() -> void:
+	var st: BattleState = BattleState.new()
+	st.rng = Xorshift32.new(1)
+	st.blitz = true
+	st.squad_x = 3000
+	var g := EnemyGroup.new(st.new_id(), 8000, BattleRules.CONTACT_Z, 200, 0)
+	g.engaged = true
+	g.soldiers.add(st.new_id(), 8000, BattleRules.CONTACT_Z, 30)
+	st.groups.append(g)
+	Formation.march_groups(st)
+	assert_eq(g.x, 8000 - BattleRules.CLOSE_SPEED, "closes toward squad_x by CLOSE_SPEED")
+	st.blitz = false
+	Formation.march_groups(st)
+	assert_eq(g.x, 8000 - BattleRules.CLOSE_SPEED, "not outside blitz")
