@@ -8,7 +8,11 @@ Each scenario file uses schema "battle-1" (examples/scenarios/battle_*.json):
      "steps": [{"action": null | {"kind": "move", "target_x": 0..1} | {"kind": "release"},
                 "ticks": 1..600,
                 "expect": {optional: "allies", "group_counts", "phase", "wave", "kills",
-                           "events": {"<type>": exact count in this step}}}]}
+                           "streak", "frenzy_ticks", "events": {"<type>": exact count},
+                           "event_checks": [{"type", "where", "count", "every"}]}}}]}
+
+``event_checks`` selects events by type and exact ``where`` fields, requires ``count``
+matches, and requires every selected event to equal the exact ``every`` fields.
 
 For every scenario the runner resets the battle scene with the seed and fixture
 (docs/contracts/battle.md, canonical schema 4) through the harness adapter, runs the
@@ -50,8 +54,12 @@ SCHEMA = "battle-1"
 
 # BattleRules constants the invariants need (docs/contracts/battle.md "Rules").
 ALLY_HP_MAX = 30
-KIND_HP = (30, 300, 1000, 3000)
+KIND_HP = (30, 300, 1000, 3000, 240)
 HP_GROWTH_PCT = 15  # ADR-0020, BattleRules.HP_GROWTH_PCT
+ENEMY_MAX_SPEED = 320
+MAX_SHELLS = 8
+SHELL_FUSE = 30
+FRENZY_TICKS = 240
 ENEMY_KINDS = KIND_NAMES
 PICKUP_WEAPONS = ("rapid", "spread", "heavy")
 TEAM_ALLY = 0
@@ -62,7 +70,8 @@ MAX_PANEL_N = 100
 MAX_FIXTURE_WAVES = 50
 
 _TOP_KEYS = ("schema", "name", "description", "seed", "fixture", "steps")
-_EXPECT_KEYS = ("allies", "group_counts", "phase", "wave", "kills", "events")
+_EXPECT_KEYS = ("allies", "group_counts", "phase", "wave", "kills", "streak",
+                "frenzy_ticks", "events", "event_checks")
 
 
 class ScenarioError(Exception):
@@ -135,7 +144,7 @@ def _parse_fixture(raw: Any) -> dict[str, Any]:
     """Local mirror of BattleWorld.parse_fixture validation (game/simulation/battle)."""
     if not isinstance(raw, dict):
         _fail("fixture must be an object")
-    unknown = sorted(set(raw) - {"allies", "squad_x", "waves"})
+    unknown = sorted(set(raw) - {"allies", "squad_x", "waves", "blitz", "march_speed"})
     if unknown:
         _fail(f"unknown fixture keys {unknown}")
     out: dict[str, Any] = {}
@@ -149,6 +158,15 @@ def _parse_fixture(raw: Any) -> dict[str, Any]:
         if not _is_int(value) or not 0 <= value <= TRACK_W:
             _fail(f"squad_x must be an integer from 0 to {TRACK_W}, got {value!r}")
         out["squad_x"] = value
+    if "march_speed" in raw:
+        value = raw["march_speed"]
+        if not _is_int(value) or not 30 <= value <= 300:
+            _fail(f"fixture march_speed must be an integer from 30 to 300, got {value!r}")
+        out["march_speed"] = value
+    if "blitz" in raw:
+        if not isinstance(raw["blitz"], bool):
+            _fail("fixture blitz must be a boolean")
+        out["blitz"] = raw["blitz"]
     if "waves" in raw:
         waves_raw = raw["waves"]
         if not isinstance(waves_raw, list) or len(waves_raw) > MAX_FIXTURE_WAVES:
@@ -181,11 +199,14 @@ def _parse_wave_event(wave_index: int, raw: Any) -> dict[str, Any]:
             _fail(f"{where}: group count must be 1..{GROUP_CAP}, got {count!r}")
         if not _is_int(x) or not 0 <= x <= TRACK_W:
             _fail(f"{where}: group x must be 0..{TRACK_W}, got {x!r}")
-        if not _is_int(speed) or not 1 <= speed <= 150:
-            _fail(f"{where}: group speed must be 1..150, got {speed!r}")
+        if not _is_int(speed) or not 1 <= speed <= ENEMY_MAX_SPEED:
+            _fail(f"{where}: group speed must be 1..{ENEMY_MAX_SPEED}, got {speed!r}")
         enemy = raw.get("enemy", "grunt")
         if enemy not in ENEMY_KINDS:
             _fail(f"{where}: enemy must be one of {ENEMY_KINDS}, got {enemy!r}")
+        kind_index = ENEMY_KINDS.index(enemy)
+        if count > KIND_GROUP_CAP[kind_index]:
+            _fail(f"{where}: {enemy} group count must be at most {KIND_GROUP_CAP[kind_index]}, got {count}")
         extra = sorted(set(raw) - {"t", "kind", "count", "x", "speed", "enemy"})
         if extra:
             _fail(f"{where}: unknown group event keys {extra}")
@@ -196,10 +217,18 @@ def _parse_wave_event(wave_index: int, raw: Any) -> dict[str, Any]:
         if not isinstance(panels, list) or not 2 <= len(panels) <= 3:
             _fail(f"{where}: strip needs 2 or 3 panels, got {panels!r}")
         clean = [_parse_panel(wave_index, panel) for panel in panels]
-        extra = sorted(set(raw) - {"t", "kind", "panels"})
+        extra = sorted(set(raw) - {"t", "kind", "panels", "slide"})
         if extra:
             _fail(f"{where}: unknown strip event keys {extra}")
-        return {"t": t, "kind": "strip", "panels": clean}
+        out = {"t": t, "kind": "strip", "panels": clean}
+        if "slide" in raw:
+            slide = raw["slide"]
+            if (not isinstance(slide, list) or len(slide) != 2
+                    or not all(_is_int(value) for value in slide)
+                    or not 0 <= slide[0] <= 2000 or not 20 <= slide[1] <= 600):
+                _fail(f"{where}: slide must be [amp 0..2000, period 20..600]")
+            out["slide"] = list(slide)
+        return out
     if kind == "pickup":
         x = raw.get("x")
         if not _is_int(x) or not 0 <= x <= TRACK_W:
@@ -214,18 +243,46 @@ def _parse_wave_event(wave_index: int, raw: Any) -> dict[str, Any]:
     _fail(f"{where}: event kind must be 'group', 'strip' or 'pickup', got {kind!r}")
 
 
-def _parse_panel(wave_index: int, raw: Any) -> list[Any]:
-    where = f"wave {wave_index}"
-    if not isinstance(raw, list) or len(raw) != 2:
-        _fail(f"{where}: panel must be [op, n], got {raw!r}")
-    op, n = raw
+def _check_panel_values(op: Any, n: Any, where: str) -> None:
     if op not in GATE_OPS:
         _fail(f"{where}: panel op must be one of {GATE_OPS}, got {op!r}")
     if not _is_int(n) or not 1 <= n <= MAX_PANEL_N:
         _fail(f"{where}: panel n must be 1..{MAX_PANEL_N}, got {n!r}")
     if op in ("mul", "div") and n < 2:
         _fail(f"{where}: {op} panels need n >= 2, got {n!r}")
-    return [op, n]
+
+
+def _parse_panel(wave_index: int, raw: Any) -> Any:
+    where = f"wave {wave_index}"
+    if isinstance(raw, list):
+        if len(raw) != 2:
+            _fail(f"{where}: panel must be [op, n], got {raw!r}")
+        _check_panel_values(raw[0], raw[1], where)
+        return [raw[0], raw[1]]
+    if not isinstance(raw, dict):
+        _fail(f"{where}: panel must be [op, n] or an object, got {raw!r}")
+    unknown = sorted(set(raw) - {"op", "n", "alt", "flip", "flip_offset", "golden"})
+    if unknown:
+        _fail(f"{where}: unknown panel keys {unknown}")
+    _check_panel_values(raw.get("op"), raw.get("n"), where)
+    out: dict[str, Any] = {"op": raw["op"], "n": raw["n"]}
+    if "flip" in raw or "alt" in raw:
+        flip = raw.get("flip")
+        alt = raw.get("alt")
+        if (not _is_int(flip) or not 10 <= flip <= 600
+                or not isinstance(alt, list) or len(alt) != 2):
+            _fail(f"{where}: a flip panel needs alt [op, n] and flip 10..600")
+        _check_panel_values(alt[0], alt[1], where)
+        offset = raw.get("flip_offset", 0)
+        if not _is_int(offset) or not 0 <= offset <= 1200:
+            _fail(f"{where}: flip_offset must be 0..1200")
+        out.update({"alt": [alt[0], alt[1]], "flip": flip, "flip_offset": offset})
+    if "golden" in raw:
+        if not isinstance(raw["golden"], bool):
+            _fail(f"{where}: golden must be a boolean")
+        if raw["golden"]:
+            out["golden"] = True
+    return out
 
 
 def _parse_step(index: int, raw: Any) -> Step:
@@ -276,7 +333,7 @@ def _parse_expect(where: str, raw: Any) -> dict[str, Any]:
     if unknown:
         _fail(f"{where}: unknown expect keys {unknown}")
     out: dict[str, Any] = {}
-    for key in ("allies", "wave", "kills"):
+    for key in ("allies", "wave", "kills", "streak", "frenzy_ticks"):
         if key in raw:
             if not _is_int(raw[key]):
                 _fail(f"{where}: expect.{key} must be an integer, got {raw[key]!r}")
@@ -297,6 +354,23 @@ def _parse_expect(where: str, raw: Any) -> dict[str, Any]:
         ):
             _fail(f"{where}: expect.events must map event types to exact counts, got {events!r}")
         out["events"] = dict(events)
+    if "event_checks" in raw:
+        checks = raw["event_checks"]
+        if not isinstance(checks, list):
+            _fail(f"{where}: event_checks must be a list")
+        clean_checks: list[dict[str, Any]] = []
+        for check in checks:
+            if not isinstance(check, dict):
+                _fail(f"{where}: each event_check must be an object")
+            unknown_check = sorted(set(check) - {"type", "where", "count", "every"})
+            if unknown_check or not isinstance(check.get("type"), str) or not check["type"]:
+                _fail(f"{where}: event_check needs a type and only type/where/count/every keys")
+            if not _is_int(check.get("count")) or check["count"] < 0:
+                _fail(f"{where}: event_check count must be a non-negative integer")
+            if any(not isinstance(check.get(key, {}), dict) for key in ("where", "every")):
+                _fail(f"{where}: event_check where/every must be objects")
+            clean_checks.append(dict(check))
+        out["event_checks"] = clean_checks
     return out
 
 
@@ -341,11 +415,14 @@ class InvariantTracker:
         self._living_enemies: int | None = None
         self._next_id: int | None = None
         self._prev_next_id: int | None = None
+        self._shell_aim_ids: set[int] = set()
+        self._golden_claims: dict[tuple[Any, Any], int] = {}
 
     def check(self, state: dict[str, Any], events: list[dict[str, Any]]) -> list[str]:
         violations: list[str] = []
         if state.get("schema") != 4:
             violations.append(f"canonical schema {state.get('schema')!r} != 4")
+        self._check_blitz_state(state, violations)
         allies = state["allies"]
         groups = state["groups"]
         # Learn soldier ids and group kinds from this state before replaying events:
@@ -400,6 +477,23 @@ class InvariantTracker:
                 for soldier_id in event.get("removed", []):
                     key = (event.get("tick"), soldier_id, event.get("team"))
                     removals[key] = removals.get(key, 0) + 1
+            elif event_type == "shell_aim":
+                if _is_int(event.get("id")):
+                    self._shell_aim_ids.add(event["id"])
+            elif event_type == "shell_launch":
+                if event.get("id") not in self._shell_aim_ids:
+                    violations.append(f"shell_launch id {event.get('id')} was not aimed earlier")
+            elif event_type == "shell_burst":
+                if not _is_int(event.get("hits")) or event["hits"] < 0:
+                    violations.append(f"shell_burst hits must be a non-negative integer: {event.get('hits')!r}")
+            elif event_type == "gate_claim":
+                self._claim_golden((event.get("strip"), event.get("panel")), event.get("team"), violations)
+        frenzy_positions = [i for i, event in enumerate(events) if event.get("type") == "frenzy"]
+        if frenzy_positions:
+            last_frenzy = frenzy_positions[-1]
+            later_streak = any(event.get("type") == "streak" for event in events[last_frenzy + 1:])
+            if not later_streak and state.get("streak") != 0:
+                violations.append("frenzy event did not coincide with a streak reset to 0")
         for (tick, soldier_id, team), removal_count in removals.items():
             loss_count = gate_losses.get((tick, soldier_id, team), 0)
             if removal_count != 1 or loss_count != 1:
@@ -468,6 +562,54 @@ class InvariantTracker:
         if defeat != (len(allies) == 0):
             violations.append(f"phase={state['phase']!r} but ally count={len(allies)} (defeat iff allies are 0)")
         return violations
+
+    def _check_blitz_state(self, state: dict[str, Any], violations: list[str]) -> None:
+        """Validate the optional ADR-0021 canonical rows and golden claims."""
+        shells = state.get("shells", [])
+        if not isinstance(shells, list):
+            violations.append("canonical shells must be a list")
+        else:
+            if len(shells) > MAX_SHELLS:
+                violations.append(f"shell count {len(shells)} > MAX_SHELLS {MAX_SHELLS}")
+            previous_id: int | None = None
+            for row in shells:
+                if not isinstance(row, list) or len(row) != 5 or not all(_is_int(value) for value in row):
+                    violations.append(f"shell row must have five integer fields, got {row!r}")
+                    continue
+                shell_id, _x, _z, fuse, _owner = row
+                if previous_id is not None and shell_id <= previous_id:
+                    violations.append(f"shell ids are not strictly increasing at {shell_id}")
+                if not 0 <= fuse <= SHELL_FUSE:
+                    violations.append(f"shell {shell_id} fuse {fuse} outside 0..{SHELL_FUSE}")
+                previous_id = shell_id
+        for key, maximum in (("streak", 3), ("frenzy_ticks", FRENZY_TICKS)):
+            if key in state and (not _is_int(state[key]) or not 0 <= state[key] <= maximum):
+                violations.append(f"canonical {key} {state[key]!r} outside 0..{maximum}")
+        for strip in state.get("strips", []):
+            for panel_index, row in enumerate(strip.get("panels", [])):
+                if not isinstance(row, list) or len(row) < 5 or not isinstance(row[4], dict):
+                    continue
+                options = row[4]
+                if not options.get("golden"):
+                    continue
+                claimed = options.get("claimed")
+                key = (strip.get("id"), panel_index)
+                if not _is_int(claimed) or claimed not in (-1, 0, 1):
+                    violations.append(f"golden panel {key} has invalid claimed team {claimed!r}")
+                elif claimed == -1 and key in self._golden_claims:
+                    violations.append(f"golden panel {key} lost its earlier claim")
+                elif claimed >= 0:
+                    self._claim_golden(key, claimed, violations)
+
+    def _claim_golden(self, key: tuple[Any, Any], team: Any, violations: list[str]) -> None:
+        if not _is_int(team) or team not in (TEAM_ALLY, TEAM_ENEMY):
+            violations.append(f"golden panel {key} claimed by invalid team {team!r}")
+            return
+        previous = self._golden_claims.get(key)
+        if previous is not None and previous != team:
+            violations.append(f"golden panel {key} claimed by both teams {previous} and {team}")
+        else:
+            self._golden_claims[key] = team
 
     def _check_gate(self, event: dict[str, Any], violations: list[str], living: int) -> None:
         """Re-derive one per-soldier gate event without using simulation code.
@@ -560,6 +702,10 @@ class InvariantTracker:
         if not _is_int(n) or n < 1 or (op in ("mul", "div") and n < 2):
             violations.append(f"gate {key} invalid panel n {n!r} for {op!r}")
             return
+        if event.get("shattered") is True:
+            if added != 0 or removed:
+                violations.append(f"gate {key} shattered must have added 0 and no removals")
+            return
         room = max(0, cap - before)
         if op == "mul":
             expected_added = min(len(crossers) * (n - 1), room)
@@ -631,7 +777,7 @@ def evaluate_expect(expect: dict[str, Any], state: dict[str, Any],
         actual = [len(group["soldiers"]) for group in state["groups"]]
         if actual != expect["group_counts"]:
             failures.append(f"group_counts {actual} != expected {expect['group_counts']}")
-    for key in ("phase", "wave", "kills"):
+    for key in ("phase", "wave", "kills", "streak", "frenzy_ticks"):
         if key in expect:
             actual = state[key]
             if actual != expect[key]:
@@ -640,6 +786,23 @@ def evaluate_expect(expect: dict[str, Any], state: dict[str, Any],
         actual = actual_counts.get(event_type, 0)
         if actual != expected:
             failures.append(f"event {event_type} count {actual} != expected {expected}")
+    for check in expect.get("event_checks", []):
+        selected = [
+            event for event in events
+            if event.get("type") == check["type"]
+            and all(event.get(key) == value for key, value in check.get("where", {}).items())
+        ]
+        if len(selected) != check["count"]:
+            failures.append(
+                f"event_check {check['type']} {check.get('where', {})} count "
+                f"{len(selected)} != expected {check['count']}"
+            )
+        for event in selected:
+            for key, value in check.get("every", {}).items():
+                if event.get(key) != value:
+                    failures.append(
+                        f"event_check {check['type']} field {key} {event.get(key)!r} != expected {value!r}"
+                    )
     return failures
 
 

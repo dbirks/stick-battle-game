@@ -1,0 +1,73 @@
+{
+  "schema": "battle-1",
+  "name": "battle_frenzy",
+  "description": "ADR-0021 streak/FRENZY arithmetic: five good strips spawn at t=0,110,220,330,440 and reach the front row 599 ticks later, at 599,709,819,929,1039. Each strip's two add-1 panels add one soldier each on its first crossing (+2 per strip), so the counts are 5->7->9->11->13->15; later rows add nothing. The first four first-crossings emit streak 1,2,3,4 at those ticks; at streak 4 on tick 929 the canonical streak resets to 0 and frenzy emits ticks=240. The fifth strip crosses at 1039 during FRENZY: its gates still add 2 allies (13->15), but credit_streak is paused, so there is no streak event and streak stays 0. Fire decrements the timer on the trigger tick, making frenzy_end tick 1168 = 929+(240-1), exactly 239 ticks later. The far slow holder prevents generated waves.",
+  "seed": 25,
+  "fixture": {
+    "blitz": true,
+    "allies": 5,
+    "waves": [
+      {
+        "events": [
+          {"t": 0, "kind": "group", "count": 1, "x": 9000, "speed": 1},
+          {"t": 0, "kind": "strip", "panels": [["add", 1], ["add", 1]]},
+          {"t": 110, "kind": "strip", "panels": [["add", 1], ["add", 1]]},
+          {"t": 220, "kind": "strip", "panels": [["add", 1], ["add", 1]]},
+          {"t": 330, "kind": "strip", "panels": [["add", 1], ["add", 1]]},
+          {"t": 440, "kind": "strip", "panels": [["add", 1], ["add", 1]]}
+        ]
+      }
+    ]
+  },
+  "steps": [
+    {
+      "action": null,
+      "ticks": 600,
+      "expect": {
+        "allies": 7, "streak": 1, "frenzy_ticks": 0,
+        "events": {"streak": 1, "frenzy": 0, "frenzy_end": 0},
+        "event_checks": [
+          {"type": "streak", "where": {"streak": 1}, "count": 1, "every": {"tick": 599}}
+        ]
+      }
+    },
+    {
+      "action": null,
+      "ticks": 330,
+      "expect": {
+        "allies": 13, "streak": 0, "frenzy_ticks": 239,
+        "events": {"streak": 3, "frenzy": 1, "frenzy_end": 0},
+        "event_checks": [
+          {"type": "streak", "where": {"streak": 2}, "count": 1, "every": {"tick": 709}},
+          {"type": "streak", "where": {"streak": 3}, "count": 1, "every": {"tick": 819}},
+          {"type": "streak", "where": {"streak": 4}, "count": 1, "every": {"tick": 929}},
+          {"type": "frenzy", "count": 1, "every": {"tick": 929, "ticks": 240}}
+        ]
+      }
+    },
+    {
+      "action": null,
+      "ticks": 110,
+      "expect": {
+        "allies": 15, "streak": 0, "frenzy_ticks": 129,
+        "events": {"streak": 0, "frenzy": 0, "frenzy_end": 0},
+        "event_checks": [
+          {"type": "gate", "where": {"team": 0, "tick": 1039}, "count": 2,
+           "every": {"op": "add", "n": 1, "added": 1, "removed": []}},
+          {"type": "streak", "where": {"tick": 1039}, "count": 0}
+        ]
+      }
+    },
+    {
+      "action": null,
+      "ticks": 129,
+      "expect": {
+        "allies": 15, "streak": 0, "frenzy_ticks": 0,
+        "events": {"streak": 0, "frenzy": 0, "frenzy_end": 1},
+        "event_checks": [
+          {"type": "frenzy_end", "count": 1, "every": {"tick": 1168}}
+        ]
+      }
+    }
+  ]
+}

@@ -21,7 +21,7 @@ from harness.protocol import BATTLE_SCENE, MAX_STEP_TICKS
 from harness.scenario import _render_wrapper
 
 _LABEL = {"add": "+", "sub": "-", "mul": "x", "div": "/"}
-_KIND = {0: "grunt", 1: "brute", 2: "giant", 3: "boss"}
+_KIND = {0: "grunt", 1: "brute", 2: "giant", 3: "boss", 4: "gunner"}
 _WEAPON = {0: "rifle", 1: "rapid", 2: "spread", 3: "heavy"}
 _BOSS_MAX_HP = 3000  # KIND_HP[BOSS] (docs/contracts/battle.md); scaled per wave below (ADR-0020)
 
@@ -48,6 +48,9 @@ def truth(state: dict) -> dict:
          "weapon": _WEAPON.get(p[4], str(p[4]))}
         for p in sorted(state["pickups"], key=lambda p: p[1])
     ]
+    # The truth JSON is flat (there is no nested state section), so expose Blitz
+    # shell and FRENZY facts at the top level as well.
+    shells = sorted(state.get("shells", []), key=lambda row: row[0])
     return {
         "tick": state["tick"],
         "ally_count": len(state["allies"]),
@@ -57,6 +60,15 @@ def truth(state: dict) -> dict:
         "weapon": _WEAPON.get(state["weapon"], str(state["weapon"])),
         "weapon_ticks": state["weapon_ticks"],
         "pickups": pickups,
+        "shells": {
+            "count": len(shells),
+            "items": [
+                {"id": row[0], "x_m": round(row[1] / 1000, 3), "z_m": row[2] / 1000,
+                 "fuse": row[3], "owner": row[4]}
+                for row in shells
+            ],
+        },
+        "frenzy": state.get("frenzy_ticks", 0) > 0,
         "boss_hp": boss_hp,
         # Every strip on track, nearest first; "crossed" ones are behind or under the allies.
         "strips": [

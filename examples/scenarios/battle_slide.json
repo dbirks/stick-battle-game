@@ -1,0 +1,44 @@
+{
+  "schema": "battle-1",
+  "name": "battle_slide",
+  "description": "ADR-0021 slide arithmetic: the strip spawns at tick 0, z=54000 and moves 90/tick, so its first front-row crossing is tick 599 (54000/90-1). At age 599 with period 200, p=199, half=100 and v=1, hence offset=-1000+2*1000/100=-980. The first two allies are at x=2775 and 3225: both are statically in panel 0 (boundary 3333), but panel_index(x-offset)=panel_index(x+980) puts both in panel 1. The div-2 panel therefore removes the second of those two crossers (3->2), and the third ally crosses later in the frozen panel 1 with seen=2, so div-2 keeps it and the final count is 2. The far slow holder prevents generated waves from adding strips or events.",
+  "seed": 22,
+  "fixture": {
+    "allies": 3,
+    "squad_x": 3000,
+    "waves": [
+      {
+        "events": [
+          {"t": 0, "kind": "group", "count": 1, "x": 9000, "speed": 1},
+          {"t": 0, "kind": "strip", "slide": [1000, 200], "panels": [["add", 5], ["div", 2], ["add", 5]]}
+        ]
+      }
+    ]
+  },
+  "steps": [
+    {
+      "action": null,
+      "ticks": 600,
+      "expect": {
+        "allies": 2,
+        "events": {"gate": 1, "gate_loss": 1},
+        "event_checks": [
+          {"type": "gate", "where": {"team": 0}, "count": 1,
+           "every": {"panel": 1, "op": "div", "n": 2, "added": 0, "removed": [2]}}
+        ]
+      }
+    },
+    {
+      "action": null,
+      "ticks": 100,
+      "expect": {
+        "allies": 2,
+        "events": {"gate": 1, "gate_loss": 0},
+        "event_checks": [
+          {"type": "gate", "where": {"team": 0}, "count": 1,
+           "every": {"panel": 1, "op": "div", "n": 2, "seen": 2, "added": 0, "removed": []}}
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,54 @@
+{
+  "schema": "battle-1",
+  "name": "battle_golden",
+  "description": "ADR-0021 golden arithmetic: the giant (1) plus three far grunts (200+200+199) fill MAX_ALIVE_ENEMIES=600. With the tick-0 spawn order, the giant catches the strip when 110*t>=16090, first at t=147; it claims golden panel 0, but living=600 leaves no cap room, so its mul 3 adds 0 (1->1). The 40 allies' rifle fire needs 1000/10=100 hits to kill that single giant before contact, causing no melee losses. The strip reaches the allies at tick 599; eight front-row allies cross in panel 0 and are shattered (added=0, removed=[]). The four remaining rows of eight cross at 604,609,614,619, also shattered, so all 40 allies remain and there are exactly five ally gate events. The far grunts never enter rifle range and keep the wave open.",
+  "seed": 24,
+  "fixture": {
+    "allies": 40,
+    "squad_x": 1500,
+    "waves": [
+      {
+        "events": [
+          {"t": 0, "kind": "group", "count": 1, "x": 1500, "speed": 200, "enemy": "giant"},
+          {"t": 0, "kind": "group", "count": 200, "x": 9000, "speed": 1},
+          {"t": 0, "kind": "group", "count": 200, "x": 9000, "speed": 1},
+          {"t": 0, "kind": "group", "count": 199, "x": 9000, "speed": 1},
+          {"t": 0, "kind": "strip", "panels": [{"op": "mul", "n": 3, "golden": true}, ["add", 1]]}
+        ]
+      }
+    ]
+  },
+  "steps": [
+    {
+      "action": null,
+      "ticks": 600,
+      "expect": {
+        "allies": 40,
+        "events": {"gate_claim": 1, "gate": 2, "hit": 100, "kill": 1, "melee_hit": 0, "gate_loss": 0},
+        "event_checks": [
+          {"type": "gate_claim", "where": {"team": 1}, "count": 1, "every": {"panel": 0}},
+          {"type": "gate", "where": {"team": 1}, "count": 1,
+           "every": {"tick": 147, "panel": 0, "op": "mul", "n": 3, "cap": 1, "added": 0, "removed": []}},
+          {"type": "gate", "where": {"team": 0}, "count": 1,
+           "every": {"tick": 599, "panel": 0, "op": "mul", "n": 3, "shattered": true, "added": 0, "removed": [], "before": 40, "after": 40}}
+        ]
+      }
+    },
+    {
+      "action": null,
+      "ticks": 100,
+      "expect": {
+        "allies": 40,
+        "events": {"gate": 4, "hit": 0, "kill": 0, "melee_hit": 0, "gate_loss": 0},
+        "event_checks": [
+          {"type": "gate", "where": {"team": 0}, "count": 4,
+           "every": {"panel": 0, "op": "mul", "n": 3, "shattered": true, "added": 0, "removed": [], "before": 40, "after": 40}},
+          {"type": "gate", "where": {"team": 0, "seen": 8}, "count": 1, "every": {"tick": 604}},
+          {"type": "gate", "where": {"team": 0, "seen": 16}, "count": 1, "every": {"tick": 609}},
+          {"type": "gate", "where": {"team": 0, "seen": 24}, "count": 1, "every": {"tick": 614}},
+          {"type": "gate", "where": {"team": 0, "seen": 32}, "count": 1, "every": {"tick": 619}}
+        ]
+      }
+    }
+  ]
+}

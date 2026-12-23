@@ -74,6 +74,23 @@ def test_group_kind_and_hp_total() -> None:
     assert x_m == [3.5, 5.0, 6.0, 5.0]
 
 
+def test_gunner_shells_and_frenzy_truth() -> None:
+    st = _state()
+    st["groups"][0]["kind"] = 4
+    st["shells"] = [[9, 2500, 12000, 30, 10]]
+    st["blitz"] = True
+    st["frenzy_ticks"] = 12
+    t = truth(st)
+    assert t["groups"][0]["kind"] == "gunner"
+    assert t["shells"] == {
+        "count": 1,
+        "items": [{"id": 9, "x_m": 2.5, "z_m": 12.0, "fuse": 30, "owner": 10}],
+    }
+    assert t["frenzy"] is True
+    assert truth(_state())["shells"]["count"] == 0
+    assert truth(_state())["frenzy"] is False
+
+
 def test_boss_hp_partial() -> None:
     t = truth(_state())
     # The boss group is from wave 2: max hp is 3000 * (100 + 15 * 1) / 100 = 3450 (ADR-0020).

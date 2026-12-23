@@ -475,7 +475,7 @@ def _bad_files() -> list[tuple[str, Any]]:
         ("bad-op", {**base, "fixture": {"waves": [{"events": [
             {"t": 0, "kind": "strip", "panels": [["bogus", 2], ["add", 2]]}]}]}}),
         ("group-speed-over-max", {**base, "fixture": {"waves": [{"events": [
-            {"t": 0, "kind": "group", "count": 5, "x": 5000, "speed": 151}]}]}}),
+            {"t": 0, "kind": "group", "count": 5, "x": 5000, "speed": 321}]}]}}),
         ("event-t-negative", {**base, "fixture": {"waves": [{"events": [
             {"t": -1, "kind": "group", "count": 5, "x": 5000, "speed": 80}]}]}}),
         ("steps-not-a-list", {**base, "steps": {}}),
@@ -511,6 +511,42 @@ def test_loader_accepts_v2_group_and_pickup_events(tmp_path: Path) -> None:
     events = scenario.fixture["waves"][0]["events"]
     assert events[0]["enemy"] == "brute"
     assert events[1] == {"t": 1, "kind": "pickup", "x": 5000, "weapon": "rapid"}
+
+
+def test_loader_accepts_blitz_options(tmp_path: Path) -> None:
+    raw = _base()
+    raw["fixture"] = {"blitz": True, "march_speed": 120, "allies": 5, "waves": [{"events": [
+        {"t": 0, "kind": "group", "count": 4, "x": 5000, "speed": 320, "enemy": "gunner"},
+        {"t": 0, "kind": "strip", "slide": [1000, 200], "panels": [
+            {"op": "mul", "n": 3, "alt": ["div", 2], "flip": 50, "flip_offset": 10},
+            {"op": "add", "n": 2, "golden": True},
+        ]},
+    ]}]}
+    scenario = load_scenario(_write(tmp_path, raw))
+    events = scenario.fixture["waves"][0]["events"]
+    assert scenario.fixture["blitz"] is True
+    assert scenario.fixture["march_speed"] == 120
+    assert events[0]["enemy"] == "gunner"
+    assert events[1]["slide"] == [1000, 200]
+    assert events[1]["panels"][0]["alt"] == ["div", 2]
+    assert events[1]["panels"][1]["golden"] is True
+
+
+def test_loader_rejects_bad_blitz_options(tmp_path: Path) -> None:
+    fixtures = [
+        {"blitz": 1},
+        {"waves": [{"events": [{"t": 0, "kind": "strip", "slide": [2001, 200],
+                                "panels": [["add", 1], ["add", 1]]}]}]},
+        {"waves": [{"events": [{"t": 0, "kind": "strip", "panels": [
+            {"op": "mul", "n": 3, "flip": 50}, ["add", 1]]}]}]},
+        {"waves": [{"events": [{"t": 0, "kind": "group", "count": 5, "x": 5000,
+                                "speed": 320, "enemy": "gunner"}]}]},
+    ]
+    for fixture in fixtures:
+        raw = _base()
+        raw["fixture"] = fixture
+        with pytest.raises(ScenarioError):
+            load_scenario(_write(tmp_path, raw))
 
 
 def test_loader_rejects_missing_file(tmp_path: Path) -> None:
@@ -589,3 +625,59 @@ def test_invariant_reconciles_ally_losses_with_ally_kill_events() -> None:
     assert not any("ally_losses" in v for v in tracker.check(_state(ally_losses=0), []))
     violations = tracker.check(_state(ally_losses=1), [])
     assert any("ally_losses=1 != ally kill events seen=0" in v for v in violations), violations
+
+
+def test_blitz_shell_rows_and_events() -> None:
+    group = _group(50, [_enemy(51, hp=240, kind=4)], kind=4)
+    state = _state(groups=[group], shells=[[7, 5000, 22000, 30, 51]],
+                   blitz=True, streak=3, frenzy_ticks=240)
+    events = [
+        {"type": "shell_aim", "id": 7},
+        {"type": "shell_launch", "id": 7},
+        {"type": "shell_burst", "id": 7, "hits": 0},
+    ]
+    assert InvariantTracker().check(state, events) == []
+    bad = _state(shells=[[7, 5000, 0, 31, 51], [6, 5000, 0, 0, 51]],
+                 streak=4, frenzy_ticks=241)
+    violations = InvariantTracker().check(bad, [
+        {"type": "shell_launch", "id": 99},
+        {"type": "shell_burst", "id": 99, "hits": -1},
+    ])
+    assert any("strictly increasing" in v for v in violations)
+    assert any("fuse" in v for v in violations)
+    assert any("streak" in v for v in violations)
+    assert any("frenzy_ticks" in v for v in violations)
+    assert any("not aimed earlier" in v for v in violations)
+    assert any("non-negative" in v for v in violations)
+
+
+def test_shattered_golden_gate_and_single_claim() -> None:
+    strip = {"id": 6, "z": 1000, "wave": 0, "ally_crossed": True,
+             "ally_seen": [2, 0], "enemy_seen": [0, 0],
+             "panels": [[0, 5000, "mul", 3, {"golden": True, "claimed": 1}],
+                        [5000, 10000, "add", 1]]}
+    event = _gate(op="none", n=3, added=0, before=2, after=2, shattered=True)
+    assert InvariantTracker().check(_state(strips=[strip]), [event]) == []
+    claimed = dict(strip)
+    claimed["panels"] = [[0, 5000, "mul", 3, {"golden": True, "claimed": 0}],
+                         [5000, 10000, "add", 1]]
+    claim = {"type": "gate_claim", "strip": 6, "panel": 0, "team": 1}
+    violations = InvariantTracker().check(_state(strips=[claimed]), [claim])
+    assert any("both teams" in v for v in violations), violations
+
+
+def test_frenzy_requires_streak_reset() -> None:
+    event = {"type": "frenzy", "ticks": 240}
+    violations = InvariantTracker().check(
+        _state(blitz=True, streak=1, frenzy_ticks=239), [event])
+    assert any("streak reset" in v for v in violations), violations
+    assert InvariantTracker().check(
+        _state(blitz=True, streak=0, frenzy_ticks=239), [event]) == []
+
+
+def test_event_checks_match_fields() -> None:
+    from harness.battle_scenario import evaluate_expect
+    expect = {"event_checks": [{"type": "gate", "where": {"team": 0},
+                                "count": 1, "every": {"op": "mul", "n": 3}}]}
+    assert evaluate_expect(expect, _state(), [_gate(n=3)]) == []
+    assert evaluate_expect(expect, _state(), [_gate(op="div")])

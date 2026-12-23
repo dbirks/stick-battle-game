@@ -1,0 +1,49 @@
+{
+  "schema": "battle-1",
+  "name": "battle_flip",
+  "description": "ADR-0021 flip arithmetic: the strip reaches the front row at tick 599. With flip=600 and offset=0, phase (599/600)%2=0 selects mul 3; the live phase becomes div 2 at tick 600. The first three allies cross at 599 and each gains 3-1=2 clones: 5+3*2=11. After that re-slot, back-row soldier 4 crosses at tick 601 and soldier 5 at 602, each gaining 2: 11+2+2=15. Allies use ally_cross_tick=599 rather than the later live phase, so all three ally gate events carry panel 0, op=mul, n=3 (never div 2). The far slow holder keeps the fixture wave open and prevents generated strips.",
+  "seed": 23,
+  "fixture": {
+    "allies": 5,
+    "squad_x": 1500,
+    "waves": [
+      {
+        "events": [
+          {"t": 0, "kind": "group", "count": 1, "x": 9000, "speed": 1},
+          {"t": 0, "kind": "strip", "panels": [
+            {"op": "mul", "n": 3, "alt": ["div", 2], "flip": 600, "flip_offset": 0},
+            ["add", 1]
+          ]}
+        ]
+      }
+    ]
+  },
+  "steps": [
+    {
+      "action": null,
+      "ticks": 600,
+      "expect": {
+        "allies": 11,
+        "events": {"gate": 1, "gate_loss": 0},
+        "event_checks": [
+          {"type": "gate", "where": {"team": 0, "seen": 0}, "count": 1,
+           "every": {"tick": 599, "panel": 0, "op": "mul", "n": 3, "added": 6, "removed": []}}
+        ]
+      }
+    },
+    {
+      "action": null,
+      "ticks": 100,
+      "expect": {
+        "allies": 15,
+        "events": {"gate": 2, "gate_loss": 0},
+        "event_checks": [
+          {"type": "gate", "where": {"team": 0, "seen": 3}, "count": 1,
+           "every": {"tick": 601, "panel": 0, "op": "mul", "n": 3, "added": 2, "removed": []}},
+          {"type": "gate", "where": {"team": 0, "seen": 4}, "count": 1,
+           "every": {"tick": 602, "panel": 0, "op": "mul", "n": 3, "added": 2, "removed": []}}
+        ]
+      }
+    }
+  ]
+}

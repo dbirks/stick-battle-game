@@ -1,0 +1,47 @@
+{
+  "schema": "battle-1",
+  "name": "battle_gunner",
+  "description": "ADR-0021 gunner arithmetic: four gunners spawn at z=70000 and move 300/tick, so they stand at z=22000 after 160 ticks (tick 159). The 159-tick first step ends before standing and has no shell events. At stand-off, soldier owners 10,9,8,7 first satisfy (tick + 7*owner) % 180 == 0 at ticks 290,297,304,311; their 30-tick fuses launch at 320,327,334,341. Shell 49 starts at z=22900 and needs ceil(22900/260)=89 flight ticks after launch, bursting at tick 409. The five allies have three columns; the two left-column allies are 450 from x=4100 (inside BLAST_R=480), so that burst has exactly 2 hits and kills those two, leaving 3. The next three old shells burst at 412/419/426 after the squad moves left. Three surviving gunners (owners 10,9,7) then aim at 470/477/491, launch 30 ticks later, and all six remaining shells burst by tick 606; moving to target_x=0 puts every ally outside their blast lanes, so all six later bursts have 0 hits and 3 allies remain.",
+  "seed": 21,
+  "fixture": {
+    "allies": 5,
+    "squad_x": 5000,
+    "waves": [
+      {
+        "events": [
+          {"t": 0, "kind": "group", "count": 4, "x": 5000, "speed": 300, "enemy": "gunner"},
+          {"t": 0, "kind": "group", "count": 1, "x": 9000, "speed": 1}
+        ]
+      }
+    ]
+  },
+  "steps": [
+    {
+      "action": null,
+      "ticks": 159,
+      "expect": {"allies": 5, "events": {"shell_aim": 0, "shell_launch": 0, "shell_burst": 0}}
+    },
+    {
+      "action": null,
+      "ticks": 251,
+      "expect": {
+        "allies": 3,
+        "events": {"shell_aim": 4, "shell_launch": 4, "shell_burst": 1},
+        "event_checks": [
+          {"type": "shell_burst", "where": {"id": 49}, "count": 1, "every": {"hits": 2}}
+        ]
+      }
+    },
+    {
+      "action": {"kind": "move", "target_x": 0.0},
+      "ticks": 200,
+      "expect": {
+        "allies": 3,
+        "events": {"shell_aim": 3, "shell_launch": 3, "shell_burst": 6},
+        "event_checks": [
+          {"type": "shell_burst", "count": 6, "every": {"hits": 0}}
+        ]
+      }
+    }
+  ]
+}
