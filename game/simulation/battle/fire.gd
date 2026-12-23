@@ -20,12 +20,13 @@ static func update(state: BattleState) -> void:
 		state.weapon_ticks -= 1
 		if state.weapon_ticks == 0:
 			state.weapon = BattleRules.RIFLE
-	# ADR-0021: FRENZY counts down here; while it lasts the army fires faster and harder.
+	# ADR-0021: the army fires (buffed while FRENZY lasts), then FRENZY counts down, so the
+	# trigger tick and the next FRENZY_TICKS - 1 ticks are all buffed (FRENZY_TICKS in all).
+	_fire_allies(state)
 	if state.frenzy_ticks > 0:
 		state.frenzy_ticks -= 1
 		if state.frenzy_ticks == 0:
 			state.emit("frenzy_end")
-	_fire_allies(state)
 	if state.bullets.is_empty():
 		return
 	var shots: Shots = state.bullets

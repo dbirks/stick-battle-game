@@ -203,8 +203,9 @@ static func _generate(state: BattleState) -> Array:
 			bad = ["div", 2]
 		else:
 			bad = ["div", 3 if w >= 4 else 2]
-		if blitz and w >= 4 and panel_count == 3 and state.rng.next() % 3 == 0:
+		if blitz and w >= 4 and panel_count == 3 and state.rng.next() % 3 == 0 and si != flip_si and si != golden_si:
 			# ADR-0021: two bad panels, never two divisions: the second good panel becomes a sub.
+			# Never on the flip or golden strip, whose good panel can turn bad or be stolen.
 			panels[1] = ["sub", 3 + w + army / BattleRules.SUB_ARMY_DIV]
 		panels.insert(state.rng.next() % panel_count, bad)
 		if si == flip_si:

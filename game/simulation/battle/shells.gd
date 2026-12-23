@@ -17,8 +17,15 @@ static func _advance(state: BattleState) -> void:
 	var removed: bool = false
 	var fuse: PackedInt32Array = s.fuse
 	var zs: PackedInt32Array = s.z
+	var alive: Dictionary = _living_gunners(state)
 	for i: int in n:
 		keep[i] = 1
+		if fuse[i] > 0 and not alive.has(s.owner[i]):
+			# Killing a gunner while it aims cancels its shell: hunting pays.
+			state.emit("shell_cancel", {"id": s.id[i]})
+			keep[i] = 0
+			removed = true
+			continue
 		if fuse[i] > 0:
 			fuse[i] -= 1
 			if fuse[i] == 0:
@@ -35,6 +42,16 @@ static func _advance(state: BattleState) -> void:
 	s.z = zs
 	if removed:
 		s.compact(keep)
+
+static func _living_gunners(state: BattleState) -> Dictionary:
+	var out: Dictionary = {}
+	for g: EnemyGroup in state.groups:
+		if g.kind != BattleRules.GUNNER:
+			continue
+		for i: int in g.soldiers.size():
+			if g.soldiers.hp[i] > 0:
+				out[g.soldiers.id[i]] = true
+	return out
 
 ## Every ally within BLAST_R in x and BLAST_DEPTH behind the front line loses SHELL_DMG.
 static func _burst(state: BattleState, x: int) -> int:
@@ -65,8 +82,9 @@ static func _aim(state: BattleState) -> void:
 		for i: int in t.size():
 			if state.shells.size() >= BattleRules.MAX_SHELLS:
 				return
-			if (tick + t.id[i] * 7) % BattleRules.GUNNER_INTERVAL != 0:
-				continue
+			if t.hp[i] <= 0 or (tick + t.id[i] * 7) % BattleRules.GUNNER_INTERVAL != 0:
+				continue  # a gunner killed this tick (hp <= 0 until remove_dead) never aims
+			# The shell is lobbed at where the army is now; that lane then stays fixed.
 			var sid: int = state.new_id()
-			state.shells.add(sid, t.x[i], t.z[i], BattleRules.SHELL_FUSE, t.id[i])
-			state.emit("shell_aim", {"id": sid, "x": t.x[i], "z": t.z[i], "owner": t.id[i]})
+			state.shells.add(sid, state.squad_x, t.z[i], BattleRules.SHELL_FUSE, t.id[i])
+			state.emit("shell_aim", {"id": sid, "x": state.squad_x, "z": t.z[i], "owner": t.id[i], "from_x": t.x[i]})

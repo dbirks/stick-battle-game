@@ -80,6 +80,15 @@ The Neon review also found a v4 regression, and I measured it at `36721a6` (seed
 
 New canonical keys appear only when not default, so non-blitz fixtures without the new options keep their behaviour. Their hashes may still change through the global constants above. Hashes are compared between repeat runs, not pinned.
 
+### Implementation review fixes (2026-12-23, [review](../evidence/plan-v5-impl-review-neon.md))
+- Dead gunners never aim. Killing a gunner that is still aiming cancels its shell (`shell_cancel`).
+- **Gunner posts:** gunners hold a post `GUNNER_OFFSET` (2200) to their own side of the squad, instead of drifting into the rifles, and lob each shell at `squad_x` at aim time. You keep moving to dodge, and step aside to hunt.
+- A stolen golden panel neither credits nor resets the streak.
+- Sabotage is judged on a group's losses summed over all its rows on a strip. Before, a 40-grunt group losing half its soldiers on a `÷2` panel never counted.
+- **FRENZY:** fire is buffed for exactly `FRENZY_TICKS` ticks; the countdown now runs after firing.
+- **Evasion:** a cornered group hugs its own wall instead of crossing the army.
+- **Two-bad strips:** never the flip or golden strip, so no strip can turn all-bad. Fixture add/sub n may reach 1000, since a generated sub grows with the army.
+
 ## Alternatives (from the review)
 - **Blind "?" mystery gates:** rejected as slot-machine luck with hidden forced losses. Flip gates are readable instead.
 - **Shell immunity during FRENZY:** rejected; it flips gunners between unfair and irrelevant.

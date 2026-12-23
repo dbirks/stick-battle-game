@@ -17,6 +17,9 @@ var slide_amp: int = 0
 var slide_period: int = 0
 var ally_cross_tick: int = -1
 var sabotaged: bool = false  # blitz: a sabotage was credited for this strip
+## blitz: group id -> [size at its first crossing of this strip, soldiers it has lost to sub/div here],
+## so sabotage is judged over all of a group's rows, not one tick of crossers.
+var sab_track: Dictionary = {}
 
 func _init(p_id: int, p_z: int, p_wave: int) -> void:
 	id = p_id
@@ -109,4 +112,11 @@ func canonical() -> Dictionary:
 			out["slide"] = [slide_amp, slide_period]
 	if sabotaged:
 		out["sabotaged"] = true
+	if not sab_track.is_empty():
+		var track_rows: Array = []
+		var keys: Array = sab_track.keys()
+		keys.sort()
+		for k: Variant in keys:
+			track_rows.append([int(k), int(sab_track[k][0]), int(sab_track[k][1])])
+		out["sab_track"] = track_rows
 	return out

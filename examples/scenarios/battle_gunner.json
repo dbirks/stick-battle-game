@@ -1,7 +1,7 @@
 {
   "schema": "battle-1",
   "name": "battle_gunner",
-  "description": "ADR-0021 gunner arithmetic: four gunners spawn at z=70000 and move 300/tick, so they stand at z=22000 after 160 ticks (tick 159). The 159-tick first step ends before standing and has no shell events. At stand-off, soldier owners 10,9,8,7 first satisfy (tick + 7*owner) % 180 == 0 at ticks 290,297,304,311; their 30-tick fuses launch at 320,327,334,341. Shell 49 starts at z=22900 and needs ceil(22900/260)=89 flight ticks after launch, bursting at tick 409. The five allies have three columns; the two left-column allies are 450 from x=4100 (inside BLAST_R=480), so that burst has exactly 2 hits and kills those two, leaving 3. The next three old shells burst at 412/419/426 after the squad moves left. Three surviving gunners (owners 10,9,7) then aim at 470/477/491, launch 30 ticks later, and all six remaining shells burst by tick 606; moving to target_x=0 puts every ally outside their blast lanes, so all six later bursts have 0 hits and 3 allies remain.",
+  "description": "ADR-0021 gunner arithmetic (gunners hold a post GUNNER_OFFSET to their side and lob at squad_x). Four gunners spawn at z=70000 moving 300/tick and stand at z=22000 from tick 159; the first step (ticks 0-158) has no shell events. Owners 10,9,8,7 first satisfy (tick + 7*owner) % 180 == 0 at ticks 290,297,304,311. Ticks 159-290: exactly one aim (tick 290), whose lane is squad_x = 5000 (the squad has not moved). From tick 291 the squad moves right at SQUAD_SPEED 185: squad_x(t) = 5000 + 185*(t-290) until it clamps at 9550 (half-width 450 for 5 allies, 3 columns), so the aims at 297/304/311 get lanes 6295/7590/8885. Fuses launch them 30 ticks later; shells from the row at z=22900 (owner 10) burst after ceil(22900/260)=89 flight ticks, the others after ceil(22000/260)=85: bursts at 409/412/419/426, all inside ticks 291-430. The army then stands at columns x=9100/9550/10000: lanes 5000/6295/7590 are more than BLAST_R=480 away (0 hits), lane 8885 is 215 from the 9100 column, whose 2 soldiers (rows z=0 and -450, inside BLAST_DEPTH 900) take SHELL_DMG 30 = ALLY_HP and die: 5-2=3 allies. The next aims are at tick 470+, after the last step. A far slow grunt holds the wave open.",
   "seed": 21,
   "fixture": {
     "allies": 5,
@@ -9,8 +9,21 @@
     "waves": [
       {
         "events": [
-          {"t": 0, "kind": "group", "count": 4, "x": 5000, "speed": 300, "enemy": "gunner"},
-          {"t": 0, "kind": "group", "count": 1, "x": 9000, "speed": 1}
+          {
+            "t": 0,
+            "kind": "group",
+            "count": 4,
+            "x": 5000,
+            "speed": 300,
+            "enemy": "gunner"
+          },
+          {
+            "t": 0,
+            "kind": "group",
+            "count": 1,
+            "x": 9000,
+            "speed": 1
+          }
         ]
       }
     ]
@@ -19,27 +32,70 @@
     {
       "action": null,
       "ticks": 159,
-      "expect": {"allies": 5, "events": {"shell_aim": 0, "shell_launch": 0, "shell_burst": 0}}
+      "expect": {
+        "allies": 5,
+        "events": {
+          "shell_aim": 0,
+          "shell_launch": 0,
+          "shell_burst": 0
+        }
+      }
     },
     {
       "action": null,
-      "ticks": 251,
+      "ticks": 132,
       "expect": {
-        "allies": 3,
-        "events": {"shell_aim": 4, "shell_launch": 4, "shell_burst": 1},
+        "allies": 5,
+        "events": {
+          "shell_aim": 1,
+          "shell_launch": 0,
+          "shell_burst": 0
+        },
         "event_checks": [
-          {"type": "shell_burst", "where": {"id": 49}, "count": 1, "every": {"hits": 2}}
+          {
+            "type": "shell_aim",
+            "count": 1,
+            "every": {
+              "x": 5000
+            }
+          }
         ]
       }
     },
     {
-      "action": {"kind": "move", "target_x": 0.0},
-      "ticks": 200,
+      "action": {
+        "kind": "move",
+        "target_x": 1.0
+      },
+      "ticks": 140,
       "expect": {
         "allies": 3,
-        "events": {"shell_aim": 3, "shell_launch": 3, "shell_burst": 6},
+        "events": {
+          "shell_aim": 3,
+          "shell_launch": 4,
+          "shell_burst": 4
+        },
         "event_checks": [
-          {"type": "shell_burst", "count": 6, "every": {"hits": 0}}
+          {
+            "type": "shell_burst",
+            "where": {
+              "x": 5000
+            },
+            "count": 1,
+            "every": {
+              "hits": 0
+            }
+          },
+          {
+            "type": "shell_burst",
+            "where": {
+              "x": 8885
+            },
+            "count": 1,
+            "every": {
+              "hits": 2
+            }
+          }
         ]
       }
     }

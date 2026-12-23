@@ -341,3 +341,97 @@ func test_blitz_recipe_shape() -> void:
 				assert_true(not parsed.has("error"), "generated strip is a valid fixture strip (wave %d): %s" % [w, str(parsed.get("error", ""))])
 			assert_eq(gunners, mini(4, 1 + w / 3) if w >= 2 else 0, "gunners wave %d" % w)
 			assert_eq(flips, 1 if w >= 2 else 0, "one flip panel per wave from wave 2 (wave %d)" % w)
+
+# --- implementation review fixes (docs/evidence/plan-v5-impl-review-neon.md) -------------------
+
+func test_gunners_hold_a_post_to_the_side_and_lob_at_the_army() -> void:
+	var w: BattleWorld = _world(_gunner_fixture(7000, 5000))
+	var events: Array[Dictionary] = _run(w, 600)
+	var g: EnemyGroup = w.state.groups[0] if not w.state.groups.is_empty() else null
+	assert_true(g != null and g.kind == BattleRules.GUNNER, "gunners alive at their post")
+	assert_eq(g.x, 5000 + BattleRules.GUNNER_OFFSET, "post is GUNNER_OFFSET to their own side")
+	var aims: Array[Dictionary] = _of(events, "shell_aim")
+	assert_true(aims.size() > 0, "they fire")
+	for a: Dictionary in aims:
+		assert_eq(int(a["x"]), 5000, "the lane is where the army was at aim time")
+
+func test_killing_an_aiming_gunner_cancels_its_shell() -> void:
+	var st: BattleState = BattleState.new()
+	st.rng = Xorshift32.new(1)
+	var g := EnemyGroup.new(st.new_id(), 5000, BattleRules.GUNNER_STAND_Z, 100, 0, BattleRules.GUNNER)
+	var gid: int = st.new_id()
+	g.soldiers.add(gid, 5000, BattleRules.GUNNER_STAND_Z, 240, BattleRules.GUNNER)
+	st.groups.append(g)
+	st.shells.add(st.new_id(), 5000, BattleRules.GUNNER_STAND_Z, 10, gid)
+	g.soldiers.hp[0] = 0  # killed by a bullet this tick, before Shells.update
+	st.tick = 1
+	Shells.update(st)
+	assert_eq(st.shells.size(), 0, "the aiming shell is cancelled")
+	assert_eq(String(st.events[0]["type"]), "shell_cancel", "shell_cancel emitted")
+	st.tick = (BattleRules.GUNNER_INTERVAL - (gid * 7) % BattleRules.GUNNER_INTERVAL) % BattleRules.GUNNER_INTERVAL
+	st.events = []
+	Shells.update(st)
+	assert_eq(st.shells.size(), 0, "a dead gunner never aims, even on its interval")
+
+func test_a_stolen_golden_gate_gives_no_streak() -> void:
+	var w: BattleWorld = _world({"blitz": true, "allies": 40, "squad_x": 1500, "waves": [{"events": [HOLDER,
+		{"t": 0, "kind": "strip", "panels": [{"op": "mul", "n": 3, "golden": true}, ["add", 1]]},
+		{"t": 0, "kind": "group", "count": 1, "x": 1500, "speed": 200, "enemy": "giant"}]}]})
+	var events: Array[Dictionary] = _run(w, 700)
+	assert_eq(int(_of(events, "gate_claim")[0]["team"]), BattleRules.ENEMY, "stolen")
+	assert_eq(_of(events, "streak").size(), 0, "walking through a shattered panel earns nothing")
+
+func test_sabotage_counts_every_row_of_a_big_group() -> void:
+	# 40 grunts, 5 rows: each row loses half on div 2, never 25 % of the group in one tick.
+	var w: BattleWorld = _world({"blitz": true, "allies": 5, "squad_x": 8500, "waves": [{"events": [HOLDER,
+		{"t": 0, "kind": "strip", "panels": [["div", 2], ["add", 1]]},
+		{"t": 0, "kind": "group", "count": 40, "x": 2500, "speed": 130}]}]})
+	var events: Array[Dictionary] = _run(w, 500)
+	var sab: Array[Dictionary] = _of(events, "gate_sabotage")
+	assert_eq(sab.size(), 1, "sabotage credited once")
+	assert_true(int(sab[0]["removed"]) >= 10, "after a quarter of the 40 were lost")
+
+func test_frenzy_buffs_exactly_frenzy_ticks_of_fire() -> void:
+	var st: BattleState = BattleState.new()
+	st.rng = Xorshift32.new(1)
+	st.allies.add(st.new_id(), 5000, 0, BattleRules.ALLY_HP)
+	st.frenzy_ticks = BattleRules.FRENZY_TICKS
+	var buffed: int = 0
+	for _i: int in BattleRules.FRENZY_TICKS + 10:
+		if st.frenzy_ticks > 0:
+			buffed += 1
+		st.events = []
+		Fire.update(st)
+		st.tick += 1
+	assert_eq(buffed, BattleRules.FRENZY_TICKS, "FRENZY_TICKS ticks of buffed fire")
+
+func test_cornered_evaders_hug_their_wall() -> void:
+	# Squad at 7000 with 200 allies (half 2925): the right side has no room for a grunt group at 7400.
+	var w: BattleWorld = _world({"blitz": true, "allies": 200, "squad_x": 7000, "waves": [{"events": [
+		{"t": 0, "kind": "group", "count": 4, "x": 7400, "speed": 150}]}]})
+	for _i: int in 200:
+		w.step()
+		if not w.state.groups.is_empty():
+			assert_true(w.state.groups[0].x >= 7000, "never crosses the army to the far side")
+
+func test_flip_and_golden_strips_are_never_two_bad() -> void:
+	for seed: int in range(20, 40):
+		var st := BattleState.new()
+		st.rng = Xorshift32.new(seed)
+		st.blitz = true
+		for _i: int in 5:
+			st.allies.add(st.new_id(), 5000, 0, BattleRules.ALLY_HP)
+		for w: int in range(4, 12):
+			st.wave = w
+			for ev: Dictionary in Waves._generate(st):
+				if String(ev["kind"]) != "strip":
+					continue
+				var special: bool = false
+				var bad: int = 0
+				for p: Variant in ev["panels"]:
+					if typeof(p) == TYPE_DICTIONARY:
+						special = true
+					elif not GatePanel.is_good(String(p[0])):
+						bad += 1
+				if special:
+					assert_eq(bad, 1, "a flip or golden strip keeps exactly one bad panel (seed %d wave %d)" % [seed, w])

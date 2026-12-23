@@ -87,7 +87,10 @@ static func _resolve_allies(state: BattleState, strip: GateStrip) -> void:
 		crossers, panels_of, strip.ally_seen, false)
 	if judged >= 0:
 		var act: Array = strip.active_op(judged, BattleRules.ALLY, state.tick)
-		if GatePanel.is_good(String(act[0])):
+		var jp: GatePanel = strip.panels[judged]
+		if jp.golden and jp.claimed_team != BattleRules.ALLY:
+			pass  # a golden panel the enemy stole is dead: neither credit nor reset
+		elif GatePanel.is_good(String(act[0])):
 			credit_streak(state)
 		elif state.frenzy_ticks == 0 and state.streak > 0:
 			state.streak = 0
@@ -147,6 +150,8 @@ static func _resolve_group(state: BattleState, strip: GateStrip, group: EnemyGro
 	if crossers.is_empty():
 		return false
 	t.gate = gates
+	if state.blitz and not strip.sab_track.has(group.id):
+		strip.sab_track[group.id] = [n, 0]
 	_apply_panels(state, strip, t, BattleRules.ENEMY, group.id, group.kind,
 		crossers, panels_of, strip.enemy_seen, true)
 	if t.is_empty():
@@ -272,12 +277,15 @@ static func _apply_panels(state: BattleState, strip: GateStrip, t: Troops, team:
 		if shattered:
 			gate_event["shattered"] = true
 		state.emit("gate", gate_event)
-		# ADR-0021 sabotage: an enemy group loses >= 25 % of itself to a bad panel (once per strip).
-		if enemy and state.blitz and not strip.sabotaged and (op == "sub" or op == "div") \
-				and before > 0 and removed_ids.size() * 4 >= before:
-			strip.sabotaged = true
-			state.emit("gate_sabotage", {"strip": strip.id, "group": group_id, "removed": removed_ids.size()})
-			credit_streak(state)
+		# ADR-0021 sabotage: an enemy group has lost >= 25 % of its size at first contact to this
+		# strip's bad panels, summed over all its rows (once per strip).
+		if enemy and state.blitz and (op == "sub" or op == "div") and strip.sab_track.has(group_id):
+			var track: Array = strip.sab_track[group_id]
+			track[1] = int(track[1]) + removed_ids.size()
+			if not strip.sabotaged and int(track[0]) > 0 and int(track[1]) * 4 >= int(track[0]):
+				strip.sabotaged = true
+				state.emit("gate_sabotage", {"strip": strip.id, "group": group_id, "removed": int(track[1])})
+				credit_streak(state)
 	if enemy:
 		strip.enemy_seen = seen
 	else:

@@ -182,7 +182,9 @@ static func _op_error(p: Variant) -> String:
 	if typeof(p) != TYPE_ARRAY or (p as Array).size() != 2 or not (p[0] in BattleRules.OPS) or not _is_int(p[1]):
 		return "panel must be [op, n] with op in add/sub/mul/div"
 	var n: int = int(p[1])
-	if n < 1 or n > 100 or ((p[0] == "mul" or p[0] == "div") and n < 2):
+	# add/sub reach past 100 with big armies (ADR-0020 sub grows with the army); mul/div stay small.
+	var n_max: int = 100 if (p[0] == "mul" or p[0] == "div") else 1000
+	if n < 1 or n > n_max or ((p[0] == "mul" or p[0] == "div") and n < 2):
 		return "panel n out of range"
 	return ""
 

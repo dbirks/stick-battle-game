@@ -43,11 +43,13 @@ static func move_squad(state: BattleState) -> void:
 static func march_groups(state: BattleState) -> void:
 	for g: EnemyGroup in state.groups:
 		if g.kind == BattleRules.GUNNER:
-			# ADR-0021: gunners march to GUNNER_STAND_Z, never engage, and drift toward the squad there.
+			# ADR-0021: gunners march to GUNNER_STAND_Z, never engage, and there drift toward a post
+			# GUNNER_OFFSET to their own side of the squad (the x clamp keeps them on the track).
 			if g.z > BattleRules.GUNNER_STAND_Z:
 				g.z = maxi(g.z - g.speed, BattleRules.GUNNER_STAND_Z)
 			else:
-				g.x += clampi(state.squad_x - g.x, -BattleRules.GUNNER_DRIFT, BattleRules.GUNNER_DRIFT)
+				var post: int = state.squad_x + (BattleRules.GUNNER_OFFSET if g.x >= state.squad_x else -BattleRules.GUNNER_OFFSET)
+				g.x += clampi(post - g.x, -BattleRules.GUNNER_DRIFT, BattleRules.GUNNER_DRIFT)
 			_clamp_group_x(g)
 			continue
 		if state.blitz and not g.engaged and g.z <= BattleRules.TRACK_START_Z and g.z > BattleRules.TRACK_STOP_Z:
@@ -78,11 +80,13 @@ static func _evade(state: BattleState, g: EnemyGroup) -> void:
 	var left: int = state.squad_x - clear
 	var right_ok: bool = right <= BattleRules.TRACK_W - g_half
 	var left_ok: bool = left >= g_half
+	# Own side only: a group whose side runs out of track hugs that wall rather than
+	# marching across the army's whole fire zone (implementation review 2026-12-23).
 	var target: int
 	if dx >= 0:
-		target = right if right_ok or not left_ok else left
+		target = right if right_ok else BattleRules.TRACK_W - g_half
 	else:
-		target = left if left_ok or not right_ok else right
+		target = left if left_ok else g_half
 	g.x += clampi(target - g.x, -ts, ts)
 
 static func _clamp_group_x(g: EnemyGroup) -> void:

@@ -76,7 +76,8 @@ const MUL3_WAVE := 4  # x3 panels appear from this wave (0-based); before it eve
 
 ## ADR-0021 blitz rules. Gunners and their shells.
 const GUNNER_STAND_Z := 22000  # a gunner group stops here and never engages
-const GUNNER_DRIFT := 20  # max x step per tick toward squad_x while standing
+const GUNNER_DRIFT := 20  # max x step per tick toward its post while standing
+const GUNNER_OFFSET := 2200  # a standing gunner's post: squad_x +/- this, on its own side (review: don't walk into the rifles)
 const GUNNER_INTERVAL := 180  # a standing gunner aims when (tick + id * 7) % GUNNER_INTERVAL == 0
 const MAX_SHELLS := 8
 const SHELL_FUSE := 30  # aiming ticks: the lane is shown, the shell has not launched
