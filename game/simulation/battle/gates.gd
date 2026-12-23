@@ -69,19 +69,58 @@ static func _resolve_allies(state: BattleState, strip: GateStrip) -> void:
 	var gates: PackedInt32Array = t.gate
 	var crossers: Array[int] = []
 	var panels_of: Array[int] = []
+	var first: bool = not strip.ally_crossed
 	for i: int in n:
 		if strip.z <= zs[i] and gates[i] < sid:
+			if first and crossers.is_empty():
+				# ADR-0021: the first ally crossing freezes the slide offset and the allies' flip phase.
+				strip.ally_cross_tick = state.tick
 			gates[i] = sid
 			crossers.append(i)
-			panels_of.append(strip.panel_index(t.x[i]))
+			panels_of.append(strip.panel_index_at(t.x[i], state.tick))
 	if crossers.is_empty():
 		return
 	t.gate = gates
 	strip.ally_crossed = true
+	var judged: int = _judge_panel(state, strip, panels_of) if first and state.blitz else -1
 	_apply_panels(state, strip, t, BattleRules.ALLY, -1, BattleRules.GRUNT,
 		crossers, panels_of, strip.ally_seen, false)
+	if judged >= 0:
+		var act: Array = strip.active_op(judged, BattleRules.ALLY, state.tick)
+		if GatePanel.is_good(String(act[0])):
+			credit_streak(state)
+		elif state.frenzy_ticks == 0 and state.streak > 0:
+			state.streak = 0
+			state.emit("streak", {"streak": 0})
 	if t.is_empty():
 		state.set_defeat()
+
+## ADR-0021: the panel holding the most first-tick ally crossers; a tie goes to the panel under
+## squad_x when it is one of the tied panels, otherwise to the lowest index.
+static func _judge_panel(state: BattleState, strip: GateStrip, panels_of: Array[int]) -> int:
+	var counts := PackedInt32Array()
+	counts.resize(strip.panels.size())
+	for p: int in panels_of:
+		counts[p] += 1
+	var best: int = 0
+	for j: int in counts.size():
+		if counts[j] > counts[best]:
+			best = j
+	var under: int = strip.panel_index_at(state.squad_x, state.tick)
+	if counts[under] == counts[best]:
+		return under
+	return best
+
+## ADR-0021: one step toward FRENZY (a good gate or a sabotage). Paused during FRENZY.
+static func credit_streak(state: BattleState) -> void:
+	if not state.blitz or state.frenzy_ticks > 0:
+		return
+	state.streak += 1
+	state.emit("streak", {"streak": state.streak})
+	if state.streak >= BattleRules.FRENZY_STREAK:
+		state.streak = 0
+		state.frenzy_ticks = BattleRules.FRENZY_TICKS
+		state.emit("frenzy", {"ticks": BattleRules.FRENZY_TICKS})
 
 ## Returns true when the group was destroyed (removed from state.groups).
 static func _resolve_group(state: BattleState, strip: GateStrip, group: EnemyGroup) -> bool:
@@ -104,7 +143,7 @@ static func _resolve_group(state: BattleState, strip: GateStrip, group: EnemyGro
 		if zs[i] <= strip.z and gates[i] > sid:
 			gates[i] = sid
 			crossers.append(i)
-			panels_of.append(strip.panel_index(t.x[i]))
+			panels_of.append(strip.panel_index_at(t.x[i], state.tick))
 	if crossers.is_empty():
 		return false
 	t.gate = gates
@@ -142,13 +181,24 @@ static func _apply_panels(state: BattleState, strip: GateStrip, t: Troops, team:
 			cap = BattleRules.ARMY_CAP
 		var room: int = maxi(0, cap - before)
 		var panel: GatePanel = strip.panels[p]
-		var n: int = panel.n
+		var act: Array = strip.active_op(p, team, state.tick)
+		var op: String = String(act[0])
+		var n: int = int(act[1])
+		var shattered: bool = false
+		if panel.golden:
+			# ADR-0021: the first team across claims a golden panel; for the other team it is shattered.
+			if panel.claimed_team == -1:
+				panel.claimed_team = team
+				state.emit("gate_claim", {"strip": strip.id, "panel": p, "team": team})
+			elif panel.claimed_team != team:
+				shattered = true
+				op = "none"
 		var removed_idx: Array[int] = []
-		if panel.op == "sub":
+		if op == "sub":
 			for j: int in pc.size():
 				if seen_before + j < n:
 					removed_idx.append(pc[j])
-		elif panel.op == "div" and n > 0:
+		elif op == "div" and n > 0:
 			for j: int in pc.size():
 				if (seen_before + j) % n != 0:
 					removed_idx.append(pc[j])
@@ -192,7 +242,7 @@ static func _apply_panels(state: BattleState, strip: GateStrip, t: Troops, team:
 			crossers = kept_crossers
 			panels_of = kept_panels
 		var added: int = 0
-		if panel.op == "mul":
+		if op == "mul":
 			var room_left: int = room
 			for idx: int in pc:
 				var clones: int = mini(n - 1, room_left)
@@ -204,7 +254,7 @@ static func _apply_panels(state: BattleState, strip: GateStrip, t: Troops, team:
 					t.add(state.new_id(), cx, cz, hp, kind, strip.id)
 				added += clones
 				room_left -= clones
-		elif panel.op == "add":
+		elif op == "add":
 			if seen_before == 0 and room > 0:
 				added = mini(n, room)
 				var first: int = pc[0]
@@ -214,11 +264,20 @@ static func _apply_panels(state: BattleState, strip: GateStrip, t: Troops, team:
 					t.add(state.new_id(), ax, az, hp, kind, strip.id)
 		seen[p] = seen_before + pc.size()
 		var after: int = before + added - removed_ids.size()
-		state.emit("gate", {
+		var gate_event: Dictionary = {
 			"strip": strip.id, "team": team, "group": group_id, "panel": p,
-			"op": panel.op, "n": n, "seen": seen_before, "crossers": pc_ids,
+			"op": String(act[0]), "n": n, "seen": seen_before, "crossers": pc_ids,
 			"added": added, "removed": removed_ids, "before": before, "after": after, "cap": cap,
-		})
+		}
+		if shattered:
+			gate_event["shattered"] = true
+		state.emit("gate", gate_event)
+		# ADR-0021 sabotage: an enemy group loses >= 25 % of itself to a bad panel (once per strip).
+		if enemy and state.blitz and not strip.sabotaged and (op == "sub" or op == "div") \
+				and before > 0 and removed_ids.size() * 4 >= before:
+			strip.sabotaged = true
+			state.emit("gate_sabotage", {"strip": strip.id, "group": group_id, "removed": removed_ids.size()})
+			credit_streak(state)
 	if enemy:
 		strip.enemy_seen = seen
 	else:

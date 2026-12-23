@@ -34,4 +34,5 @@ Record choices such as engine/version/renderer, deterministic simulation and tic
 - [0018 – View-only game-feel overhaul, opaque cel-rim shaders, and procedural PCM audio](0018-game-feel-polish-and-audio.md) — Accepted; verified at `8db5d7d`.
 - [0019 – Faster pacing: per-game march speed and a tighter generated-wave schedule](0019-faster-pacing-march-speed.md) — Accepted.
 - [0020 – Difficulty follows the wave and the player's army](0020-difficulty-follows-army.md) — Accepted.
+- [0021 – Blitz rules: escalating pace, enemies that chase and shoot, living gates, FRENZY](0021-blitz-rules.md) — Proposed.
 - [ADR template](template.md).

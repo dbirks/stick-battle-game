@@ -14,6 +14,15 @@ const TRACK_LENGTH: float = 270.0
 const TRACK_CENTER_Z: float = -100.0
 const FOLLOW_AMOUNT: float = 0.30
 const SHAKE_LIMIT: float = 0.10
+const SPEED_LINE_COUNT: int = 48
+const SPEED_LINE_NEAR_Z: float = 24.0
+const SPEED_LINE_FAR_Z: float = -180.0
+const SPEED_LINE_SPAN: float = 204.0
+const SPEED_LINE_TRANSFORM_FLOATS: int = 12
+const FRENZY_MOOD_BLEND: float = 0.08
+
+var speed_line_intensity: float = 0.0
+var frenzy_mood: float = 0.0
 
 var _world: BattleWorld
 var _camera: Camera3D
@@ -25,6 +34,11 @@ var _sun: DirectionalLight3D
 var _camera_x: float = 0.0
 var _cam_vx: float = 0.0
 var _scroll: float = 0.0
+var _scroll_units: int = 0
+var _last_tick: int = 0
+var _speed_lines: MultiMeshInstance3D
+var _speed_line_material: StandardMaterial3D
+var _speed_line_buffer: PackedFloat32Array = PackedFloat32Array()
 var _shake_frames: int = 0
 var _shake_amplitude: float = 0.0
 var _shake_phase: float = 0.0
@@ -39,7 +53,8 @@ func _ready() -> void:
 
 func bind(world: BattleWorld) -> void:
 	_world = world
-	_scroll = _tick_scroll()
+	_reset_scroll()
+	frenzy_mood = 0.0
 	_cam_vx = 0.0
 	_fov_punch = 0.0
 	_fov_bonus = _target_fov_bonus()
@@ -49,19 +64,25 @@ func bind(world: BattleWorld) -> void:
 		_update_camera()
 		_update_ground()
 		_scenery.refresh(_world.state.tick)
+		_update_speed_lines()
+		_update_frenzy_mood()
 		_update_mood()
 		return
 	_build_environment()
 	_build_ground()
 	_build_scenery()
+	_build_speed_lines()
 	_camera_x = _desired_camera_x()
 	_build_camera()
 	_update_ground()
+	_update_speed_lines()
+	_update_frenzy_mood()
 	_update_mood()
 
 
 func on_restart() -> void:
-	_scroll = 0.0
+	_reset_scroll()
+	frenzy_mood = 0.0
 	_shake_frames = 0
 	_shake_amplitude = 0.0
 	_shake_phase = 0.0
@@ -70,9 +91,10 @@ func on_restart() -> void:
 	_camera_x = _desired_camera_x()
 	_fov_bonus = _target_fov_bonus()
 	if _world != null:
-		_scroll = _tick_scroll()
 		_scenery.refresh(_world.state.tick)
-		_update_mood()
+	_update_speed_lines()
+	_update_frenzy_mood()
+	_update_mood()
 	_update_ground()
 	_update_camera()
 
@@ -80,7 +102,8 @@ func on_restart() -> void:
 func refresh(events: Array[Dictionary]) -> void:
 	if _world == null:
 		return
-	_scroll = _tick_scroll()
+	_advance_scroll()
+	_update_speed_lines()
 	_update_ground()
 	_scenery.refresh(_world.state.tick)
 	var new_x: float = lerpf(_camera_x, _desired_camera_x(), 0.12)
@@ -107,6 +130,7 @@ func refresh(events: Array[Dictionary]) -> void:
 			if bool(event.get("taken", false)):
 				_fov_punch = minf(3.2, _fov_punch + FOV_PUNCH)
 	_fov_bonus = lerpf(_fov_bonus, _target_fov_bonus(), 0.12)
+	_update_frenzy_mood()
 	_update_mood()
 	_update_camera()
 
@@ -155,6 +179,11 @@ func _update_mood() -> void:
 		top = Color("#3d82d6")
 		horizon = Color("#f5d8b2")
 		sun_color = Color("#ffe0a8")
+	var frenzy_weight: float = frenzy_mood * 0.85
+	if frenzy_weight > 0.0:
+		top = top.lerp(Color("#8a3d18"), frenzy_weight)
+		horizon = horizon.lerp(Color("#ffb13b"), frenzy_weight)
+		sun_color = sun_color.lerp(Color("#ffd36a"), frenzy_weight)
 	var blend: float = 0.08
 	_sky_material.sky_top_color = _sky_material.sky_top_color.lerp(top, blend)
 	_sky_material.sky_horizon_color = _sky_material.sky_horizon_color.lerp(horizon, blend)
@@ -163,10 +192,83 @@ func _update_mood() -> void:
 	_sun.light_color = _sun.light_color.lerp(sun_color, blend)
 
 
-func _tick_scroll() -> float:
+func _reset_scroll() -> void:
+	_scroll_units = 0
+	_scroll = 0.0
+	_last_tick = 0
+	if _world != null:
+		_last_tick = _world.state.tick
+
+
+func _advance_scroll() -> void:
 	if _world == null:
-		return 0.0
-	return float(_world.state.tick) * float(_world.state.march_speed) / 1000.0
+		return
+	var tick: int = _world.state.tick
+	if tick < _last_tick:
+		_reset_scroll()
+		return
+	var elapsed: int = tick - _last_tick
+	if elapsed > 0:
+		_scroll_units += elapsed * _world.state.march_speed
+		_last_tick = tick
+	_scroll = float(_scroll_units) / 1000.0
+
+
+func _update_frenzy_mood() -> void:
+	var target: float = 0.0
+	if _world != null and _world.state.frenzy_ticks > 0:
+		target = 1.0
+	frenzy_mood = clampf(lerpf(frenzy_mood, target, FRENZY_MOOD_BLEND), 0.0, 1.0)
+
+
+func _update_speed_lines() -> void:
+	var target: float = 0.0
+	if _world != null:
+		target = clampf((float(_world.state.march_speed) - 150.0) / 100.0, 0.0, 1.0)
+		if _world.state.frenzy_ticks > 0:
+			target = clampf(target + 0.6, 0.0, 1.0)
+	speed_line_intensity = target
+	if _speed_lines == null or _speed_line_material == null:
+		return
+	_speed_lines.visible = speed_line_intensity > 0.0
+	_speed_lines.multimesh.visible_instance_count = int(ceil(SPEED_LINE_COUNT * speed_line_intensity))
+	_speed_line_material.albedo_color = Color(1.0, 0.93, 0.72, 0.30 + 0.70 * speed_line_intensity)
+	for i: int in range(SPEED_LINE_COUNT):
+		var side: float = -1.0 if i % 2 == 0 else 1.0
+		var row: int = i / 2
+		var band: int = row % 3
+		var x: float = side * 5.18
+		var y: float = 0.055
+		if band == 1:
+			x = side * (5.8 + float((row * 7) % 5) * 0.35)
+			y = 2.0 + float((row * 3) % 4) * 0.65
+		elif band == 2:
+			x = side * (6.5 + float((row * 5) % 4) * 0.5)
+			y = 4.5 + float((row * 7) % 3) * 0.8
+		var base_z: float = SPEED_LINE_NEAR_Z - float(row) * 8.7 - float((i * 13) % 11) * 1.7
+		var z: float = fposmod(base_z + _scroll - SPEED_LINE_FAR_Z, SPEED_LINE_SPAN) + SPEED_LINE_FAR_Z
+		var length: float = 1.2 + float((i * 17) % 5) * 0.55
+		var offset: int = i * SPEED_LINE_TRANSFORM_FLOATS
+		# Edge streaks lie on the road; air streaks face the camera. Both stay off the middle lane.
+		_speed_line_buffer[offset + 0] = 1.0
+		_speed_line_buffer[offset + 1] = 0.0
+		_speed_line_buffer[offset + 2] = 0.0
+		_speed_line_buffer[offset + 3] = x
+		_speed_line_buffer[offset + 4] = 0.0
+		_speed_line_buffer[offset + 7] = y
+		_speed_line_buffer[offset + 8] = 0.0
+		_speed_line_buffer[offset + 11] = z
+		if band == 0:
+			_speed_line_buffer[offset + 5] = 0.0
+			_speed_line_buffer[offset + 6] = -1.0
+			_speed_line_buffer[offset + 9] = length
+			_speed_line_buffer[offset + 10] = 0.0
+		else:
+			_speed_line_buffer[offset + 5] = length
+			_speed_line_buffer[offset + 6] = 0.0
+			_speed_line_buffer[offset + 9] = 0.0
+			_speed_line_buffer[offset + 10] = 1.0
+	_speed_lines.multimesh.buffer = _speed_line_buffer
 
 
 func _update_ground() -> void:
@@ -265,6 +367,32 @@ func _build_ground() -> void:
 func _build_scenery() -> void:
 	_scenery = ArenaScenery.new()
 	_scenery.setup(self)
+
+
+func _build_speed_lines() -> void:
+	var quad: QuadMesh = QuadMesh.new()
+	quad.size = Vector2(0.05, 1.0)
+	_speed_line_material = StandardMaterial3D.new()
+	_speed_line_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	_speed_line_material.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	_speed_line_material.blend_mode = BaseMaterial3D.BLEND_MODE_ADD
+	_speed_line_material.cull_mode = BaseMaterial3D.CULL_DISABLED
+	_speed_line_material.depth_draw_mode = BaseMaterial3D.DEPTH_DRAW_DISABLED
+	_speed_line_material.albedo_color = Color(1.0, 0.93, 0.72, 0.30)
+	var multimesh: MultiMesh = MultiMesh.new()
+	multimesh.transform_format = MultiMesh.TRANSFORM_3D
+	multimesh.mesh = quad
+	multimesh.instance_count = SPEED_LINE_COUNT
+	multimesh.visible_instance_count = 0
+	multimesh.custom_aabb = AABB(Vector3(-12.0, -1.0, -190.0), Vector3(24.0, 12.0, 230.0))
+	_speed_lines = MultiMeshInstance3D.new()
+	_speed_lines.name = "SpeedLines"
+	_speed_lines.multimesh = multimesh
+	_speed_lines.material_override = _speed_line_material
+	_speed_lines.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	add_child(_speed_lines)
+	_speed_line_buffer.resize(SPEED_LINE_COUNT * SPEED_LINE_TRANSFORM_FLOATS)
+	_update_speed_lines()
 
 
 func _build_camera() -> void:

@@ -28,11 +28,12 @@ static func slot_offset(i: int, n: int, size: int = 1) -> Vector2i:
 	return Vector2i(off_x, row * spacing)
 
 static func move_squad(state: BattleState) -> void:
+	var speed: int = BattleRules.FRENZY_SQUAD_SPEED if state.frenzy_ticks > 0 else BattleRules.SQUAD_SPEED
 	if state.target_x != -1:
 		if state.target_x > state.squad_x:
-			state.squad_x += mini(BattleRules.SQUAD_SPEED, state.target_x - state.squad_x)
+			state.squad_x += mini(speed, state.target_x - state.squad_x)
 		elif state.target_x < state.squad_x:
-			state.squad_x -= mini(BattleRules.SQUAD_SPEED, state.squad_x - state.target_x)
+			state.squad_x -= mini(speed, state.squad_x - state.target_x)
 	var half_w: int = (cols_for(state.allies.size()) - 1) * BattleRules.HALF_SPACING
 	if 2 * half_w > BattleRules.TRACK_W:
 		state.squad_x = BattleRules.TRACK_W / 2
@@ -41,8 +42,17 @@ static func move_squad(state: BattleState) -> void:
 
 static func march_groups(state: BattleState) -> void:
 	for g: EnemyGroup in state.groups:
-		var g_half: int = (cols_for(g.soldiers.size()) - 1) * BattleRules.HALF_SPACING * BattleRules.KIND_SIZE[g.kind]
-		g.x = BattleRules.TRACK_W / 2 if 2 * g_half > BattleRules.TRACK_W else clampi(g.x, g_half, BattleRules.TRACK_W - g_half)
+		if g.kind == BattleRules.GUNNER:
+			# ADR-0021: gunners march to GUNNER_STAND_Z, never engage, and drift toward the squad there.
+			if g.z > BattleRules.GUNNER_STAND_Z:
+				g.z = maxi(g.z - g.speed, BattleRules.GUNNER_STAND_Z)
+			else:
+				g.x += clampi(state.squad_x - g.x, -BattleRules.GUNNER_DRIFT, BattleRules.GUNNER_DRIFT)
+			_clamp_group_x(g)
+			continue
+		if state.blitz and not g.engaged and g.z <= BattleRules.TRACK_START_Z and g.z > BattleRules.TRACK_STOP_Z:
+			_evade(state, g)
+		_clamp_group_x(g)
 		if g.engaged:
 			continue
 		g.z -= g.speed
@@ -50,6 +60,34 @@ static func march_groups(state: BattleState) -> void:
 			g.z = BattleRules.CONTACT_Z
 			g.engaged = true
 			state.emit("engage", {"group": g.id})
+
+## ADR-0021 evasion: a group inside the army's fire lanes (closer in x than the two half-widths
+## plus EVADE_MARGIN) slides out toward the nearer side that has room, at most KIND_TRACK_SPEED
+## per tick. Standing still lets enemies through; chasing and herding them is the play.
+static func _evade(state: BattleState, g: EnemyGroup) -> void:
+	var ts: int = BattleRules.KIND_TRACK_SPEED[g.kind]
+	if ts <= 0:
+		return
+	var a_half: int = (cols_for(state.allies.size()) - 1) * BattleRules.HALF_SPACING
+	var g_half: int = (cols_for(g.soldiers.size()) - 1) * BattleRules.HALF_SPACING * BattleRules.KIND_SIZE[g.kind]
+	var clear: int = a_half + g_half + BattleRules.EVADE_MARGIN
+	var dx: int = g.x - state.squad_x
+	if absi(dx) >= clear:
+		return
+	var right: int = state.squad_x + clear
+	var left: int = state.squad_x - clear
+	var right_ok: bool = right <= BattleRules.TRACK_W - g_half
+	var left_ok: bool = left >= g_half
+	var target: int
+	if dx >= 0:
+		target = right if right_ok or not left_ok else left
+	else:
+		target = left if left_ok or not right_ok else right
+	g.x += clampi(target - g.x, -ts, ts)
+
+static func _clamp_group_x(g: EnemyGroup) -> void:
+	var g_half: int = (cols_for(g.soldiers.size()) - 1) * BattleRules.HALF_SPACING * BattleRules.KIND_SIZE[g.kind]
+	g.x = BattleRules.TRACK_W / 2 if 2 * g_half > BattleRules.TRACK_W else clampi(g.x, g_half, BattleRules.TRACK_W - g_half)
 
 ## Every mutation keeps each army in slot order (remove_dead and gate losses keep order, gate gains
 ## append), so re-slotting is a renumbering by index with no sort. Hot path: no per-soldier calls.

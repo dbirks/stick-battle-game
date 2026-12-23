@@ -20,6 +20,11 @@ static func update(state: BattleState) -> void:
 		state.weapon_ticks -= 1
 		if state.weapon_ticks == 0:
 			state.weapon = BattleRules.RIFLE
+	# ADR-0021: FRENZY counts down here; while it lasts the army fires faster and harder.
+	if state.frenzy_ticks > 0:
+		state.frenzy_ticks -= 1
+		if state.frenzy_ticks == 0:
+			state.emit("frenzy_end")
 	_fire_allies(state)
 	if state.bullets.is_empty():
 		return
@@ -229,6 +234,9 @@ static func _fire_allies(state: BattleState) -> void:
 	var count: int = BattleRules.WEAPON_BULLETS[weapon]
 	var spread_dx: int = BattleRules.WEAPON_SPREAD_DX[weapon]
 	var dmg: int = BattleRules.WEAPON_DAMAGE[weapon]
+	if state.frenzy_ticks > 0:
+		interval = maxi(1, interval * 3 / 4)
+		dmg = dmg * 3 / 2
 	var tick: int = state.tick
 	# Valid armies rely on contract slot/id order: loop the ally columns directly.
 	if _ids_ordered(ids):

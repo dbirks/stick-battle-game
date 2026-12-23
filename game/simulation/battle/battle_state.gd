@@ -19,6 +19,12 @@ var pickups: Array[Pickup] = []
 var weapon: int = BattleRules.RIFLE
 ## ADR-0019: z decrease per tick of strips and pickups. GATE_SPEED for fixtures, GEN_MARCH_SPEED otherwise.
 var march_speed: int = BattleRules.GATE_SPEED
+## ADR-0021: blitz rules (generated games, or a fixture with "blitz": true): march ramp,
+## relative enemy speed, evasion, streak and FRENZY.
+var blitz: bool = false
+var streak: int = 0  # consecutive good gates (and sabotages) toward FRENZY; blitz only
+var frenzy_ticks: int = 0  # ticks of FRENZY left; blitz only
+var shells: ShellList = ShellList.new()  # gunner shells (ADR-0021)
 var weapon_ticks: int = 0  # ticks left on a pickup weapon; at 0 the army has the rifle
 var kills: int = 0
 var ally_losses: int = 0
@@ -139,4 +145,11 @@ func canonical() -> Dictionary:
 	# ADR-0019: only a non-default march speed is serialised, so fixture hashes are unchanged.
 	if march_speed != BattleRules.GATE_SPEED:
 		out["march_speed"] = march_speed
+	# ADR-0021: new keys only when not default, so plain fixtures keep their shape.
+	if blitz:
+		out["blitz"] = true
+		out["streak"] = streak
+		out["frenzy_ticks"] = frenzy_ticks
+	if not shells.is_empty():
+		out["shells"] = shells.rows()
 	return out

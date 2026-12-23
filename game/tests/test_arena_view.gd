@@ -17,6 +17,88 @@ func _make_view() -> Dictionary:
 	return {"viewport": viewport, "arena": arena, "world": world}
 
 
+func test_scroll_is_continuous_across_march_speed_change() -> void:
+	var fixture: Dictionary = _make_view()
+	var viewport: SubViewport = fixture["viewport"] as SubViewport
+	var arena: ArenaView = fixture["arena"] as ArenaView
+	var world: BattleWorld = fixture["world"] as BattleWorld
+	world.state.march_speed = 150
+	arena.bind(world)
+	world.state.tick = 60
+	arena.refresh([])
+	assert_eq(arena._scroll_units, 9000, "60 ticks at 150 accumulate 9000 scroll units")
+	var before: float = arena._scroll
+	world.state.march_speed = 250
+	arena.refresh([])
+	assert_eq(arena._scroll, before, "changing speed without a tick does not jump the road")
+	world.state.tick = 100
+	arena.refresh([])
+	assert_eq(arena._scroll_units, 19000, "40 ticks at 250 add exactly 10000 units")
+	assert_true(is_equal_approx(arena._scroll - before, 10.0), "scroll grows by ticks * speed / 1000")
+	arena.on_restart()
+	assert_eq(arena._scroll_units, 0, "restart resets cumulative scroll")
+	assert_eq(arena._scroll, 0.0, "restart clears the shader scroll")
+	world.state.tick = 20
+	arena.refresh([])
+	assert_eq(arena._scroll_units, 0, "a backwards tick reset cannot create negative scroll")
+	viewport.queue_free()
+
+
+func test_speed_line_intensity_and_visibility() -> void:
+	var fixture: Dictionary = _make_view()
+	var viewport: SubViewport = fixture["viewport"] as SubViewport
+	var arena: ArenaView = fixture["arena"] as ArenaView
+	var world: BattleWorld = fixture["world"] as BattleWorld
+	var lines: MultiMeshInstance3D = arena.get_node("SpeedLines") as MultiMeshInstance3D
+	assert_true(lines != null, "speed lines use one MultiMesh instance")
+	world.state.march_speed = 150
+	world.state.frenzy_ticks = 0
+	arena.refresh([])
+	assert_true(is_equal_approx(arena.speed_line_intensity, 0.0), "150 without frenzy is invisible")
+	if lines != null:
+		assert_true(not lines.visible, "zero intensity hides the speed-line node")
+		assert_eq(lines.multimesh.visible_instance_count, 0, "zero intensity shows no streaks")
+	world.state.march_speed = 250
+	arena.refresh([])
+	assert_true(is_equal_approx(arena.speed_line_intensity, 1.0), "250 reaches full base intensity")
+	if lines != null:
+		assert_true(lines.visible, "positive intensity shows speed lines")
+		assert_eq(lines.multimesh.visible_instance_count, 48, "full intensity uses the capped pool")
+	world.state.frenzy_ticks = 120
+	arena.refresh([])
+	assert_true(is_equal_approx(arena.speed_line_intensity, 1.0), "250 with frenzy clamps to full intensity")
+	world.state.march_speed = 150
+	arena.refresh([])
+	assert_true(is_equal_approx(arena.speed_line_intensity, 0.6), "frenzy adds 0.6 intensity")
+	viewport.queue_free()
+
+
+func test_frenzy_mood_rises_and_eases_back() -> void:
+	var fixture: Dictionary = _make_view()
+	var viewport: SubViewport = fixture["viewport"] as SubViewport
+	var arena: ArenaView = fixture["arena"] as ArenaView
+	var world: BattleWorld = fixture["world"] as BattleWorld
+	var world_environment: WorldEnvironment = arena.get_node("BattleEnvironment") as WorldEnvironment
+	if world_environment == null:
+		viewport.queue_free()
+		return
+	var sky_material: ProceduralSkyMaterial = world_environment.environment.sky.sky_material as ProceduralSkyMaterial
+	var morning_horizon: Color = sky_material.sky_horizon_color
+	world.state.march_speed = 250
+	world.state.frenzy_ticks = 120
+	for i: int in range(45):
+		arena.refresh([])
+	var risen: float = arena.frenzy_mood
+	assert_true(risen > 0.5, "frenzy mood rises while the timer is active")
+	assert_true(sky_material.sky_horizon_color != morning_horizon, "frenzy warms the sky and fog")
+	world.state.frenzy_ticks = 0
+	for i: int in range(120):
+		arena.refresh([])
+	assert_true(arena.frenzy_mood < risen, "frenzy mood falls after the timer ends")
+	assert_true(arena.frenzy_mood < 0.01, "frenzy mood eases back to the normal mood")
+	viewport.queue_free()
+
+
 func test_portrait_framing_and_current_camera() -> void:
 	var fixture: Dictionary = _make_view()
 	var viewport: SubViewport = fixture["viewport"] as SubViewport

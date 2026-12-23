@@ -15,9 +15,9 @@ Shared contract for every worker on the 3D battle (ADR-0009, plan in docs/plan-3
 |---|---|---|
 | `TRACK_W` | 10000 | track x range `[0, TRACK_W]` (1000 units = 1 m in the view) |
 | `SPACING` / `HALF_SPACING` | 450 / 225 | distance between formation slots |
-| `MAX_COLS` | 18 | widest formation |
-| `SQUAD_SPEED` | 140 | max ally squad-center x move per tick |
-| `SOLDIER_SPEED` | 200 | max soldier move per tick on each axis toward its target |
+| `MAX_COLS` | 14 | widest formation (ADR-0021; was 18) |
+| `SQUAD_SPEED` | 185 | max ally squad-center x move per tick (ADR-0021; was 140); `FRENZY_SQUAD_SPEED` 250 during FRENZY |
+| `SOLDIER_SPEED` | 250 | max soldier move per tick on each axis toward its target (ADR-0021; was 200) |
 | `ARMY_CAP` | 1000 | most allies; gate results are capped here (v2; ADR-0015) |
 | `GROUP_CAP` | 200 | most soldiers in one enemy group |
 | `START_ALLIES` | 5 | allies after reset (unless the fixture says otherwise) |
@@ -39,24 +39,24 @@ Shared contract for every worker on the 3D battle (ADR-0009, plan in docs/plan-3
 | `FIRE_RANGE` | 45000 | bullets also die after travelling this far |
 | `BULLET_SPEED` | 1200 | bullet z increase per tick |
 | `HIT_RADIUS` | 300 | bullet hits when `abs(dx) <= HIT_RADIUS + KIND_RADIUS[kind]` and the enemy's z is in `[z_before - ENEMY_MAX_SPEED, z_after]`. It must exceed `HALF_SPACING`: at 220, formations of different column parity are offset by exactly 225, and every bullet missed (fixed 2026-12-20). |
-| `ENEMY_MAX_SPEED` | 150 | fastest enemy group |
+| `ENEMY_MAX_SPEED` | 320 | fastest enemy group (ADR-0021; was 150) |
 | `ALLY_HP` / `ALLY_DAMAGE` / `ALLY_ATTACK_INTERVAL` | 30 / 10 / 30 | melee stats |
 | `ENEMY_HP` / `ENEMY_DAMAGE` / `ENEMY_ATTACK_INTERVAL` | 30 / 10 / 33 | grunt stats (= `KIND_*[GRUNT]`) |
-| `WAVE_GAP` | 50 | ticks between a wave being cleared and the next wave starting |
+| `WAVE_GAP` | 30 | ticks between a wave being cleared and the next wave starting (ADR-0021; was 50) |
 | `GROUP_LEAD` | 100 | extra start delay for generated groups in waves 0 and 1 (see "Waves") |
 | `MAX_ALIVE_ENEMIES` | 600 | most enemies alive at once; due groups wait while a spawn would exceed it ([ADR-0013](../adr/0013-alive-enemy-cap.md)) |
 
-Enemy kinds (ADR-0016), arrays indexed by kind `GRUNT 0, BRUTE 1, GIANT 2, BOSS 3`:
+Enemy kinds (ADR-0016, ADR-0021), arrays indexed by kind `GRUNT 0, BRUTE 1, GIANT 2, BOSS 3, GUNNER 4`:
 
-| Array | grunt | brute | giant | boss | Meaning |
-|---|---|---|---|---|---|
-| `KIND_HP` | 30 | 300 | 1000 | 3000 | base hit points (rifle bullets to kill in waves 0-1: 3, 30, 100, 300); scaled per wave by `HP_GROWTH_PCT` (ADR-0020) |
-| `KIND_DAMAGE` | 10 | 30 | 60 | 100 | melee damage |
-| `KIND_INTERVAL` | 33 | 45 | 60 | 60 | melee attack interval |
-| `KIND_SIZE` | 1 | 2 | 3 | 4 | formation spacing multiplier and view scale |
-| `KIND_RADIUS` | 0 | 300 | 600 | 900 | extra bullet hit radius |
-| `KIND_SPEED` | - | 130 | 110 | 100 | speed of generated big groups |
-| `KIND_GROUP_CAP` | 200 | 48 | 12 | 4 | most soldiers in one group of this kind (fixtures and gate growth), so the group fits on the track |
+| Array | grunt | brute | giant | boss | gunner | Meaning |
+|---|---|---|---|---|---|---|
+| `KIND_HP` | 30 | 300 | 1000 | 3000 | 240 | base hit points (rifle bullets to kill in waves 0-1: 3, 30, 100, 300); scaled per wave by `HP_GROWTH_PCT` (ADR-0020) |
+| `KIND_DAMAGE` | 10 | 30 | 60 | 100 | 10 | melee damage |
+| `KIND_INTERVAL` | 33 | 45 | 60 | 60 | 45 | melee attack interval |
+| `KIND_SIZE` | 1 | 2 | 3 | 4 | 2 | formation spacing multiplier and view scale |
+| `KIND_RADIUS` | 0 | 300 | 600 | 900 | 300 | extra bullet hit radius |
+| `KIND_SPEED` | - | 130 | 110 | 100 | 140 | speed of generated big groups |
+| `KIND_GROUP_CAP` | 200 | 48 | 12 | 4 | 4 | most soldiers in one group of this kind (fixtures and gate growth), so the group fits on the track |
 
 Weapons (ADR-0016), indexed `RIFLE 0, RAPID 1, SPREAD 2, HEAVY 3`:
 
@@ -172,12 +172,14 @@ For each engaged group, in id order:
 2. `Formation.move_squad`: move `squad_x` toward `target_x`, then clamp.
 3. `Waves.update`: emit due events, which spawn groups and strips.
 4. `Formation.march_groups`: clamp every group's center x to its formation half-width, as for the squad. Then, for each group that is not engaged, `z -= speed`. When `z <= CONTACT_Z`, set `z = CONTACT_Z` and `engaged = true`, and emit `engage`.
+4b. (ADR-0021) A gunner group marches to `GUNNER_STAND_Z` (clamped there), never engages, and once standing drifts toward `squad_x` by at most `GUNNER_DRIFT` per tick before its x clamp. In a blitz game, an unengaged non-gunner group with `TRACK_STOP_Z < z <= TRACK_START_Z` evades first. Let `clear = army_half + group_half + EVADE_MARGIN`. If `|x - squad_x| < clear`, the group moves x by at most `KIND_TRACK_SPEED[kind]` toward `squad_x ± clear` on its own side (`dx >= 0` is the right side), or toward the other side when its own side would leave the track.
 5. `Gates.update`: move strips, resolve per-soldier crossings, despawn swept strips.
 5b. `Pickups.update`: move pickups and resolve the ones that reached the army.
 6. `Formation.assign_slots`: re-slot and set `tx`, `tz` for everyone.
 7. `Melee.update`: pair, override targets for paired soldiers, attack.
 8. `Formation.move_soldiers`: move each soldier toward `(tx, tz)` by at most `SOLDIER_SPEED` per axis.
-9. `Fire.update`: fire, move bullets, hit, despawn.
+9. `Fire.update`: count down `weapon_ticks`, then `frenzy_ticks` (emits `frenzy_end` at 0); fire, move bullets, hit, despawn.
+9b. `Shells.update` (ADR-0021): advance shells in id order (fuse down, emitting `shell_launch` at 0; else fly and burst), then standing gunners aim. Damage only lowers hp.
 10. `BattleState.remove_dead`: the only place soldiers leave because of damage.
     - Every soldier with `hp <= 0` is removed exactly once and emits `kill` (`{"id", "team"}`).
     - Enemy kills add to `kills`, ally deaths add to `ally_losses`, and empty groups emit `group_destroyed`.
@@ -341,3 +343,36 @@ Battle observation (what the player can see; normalized and rounded to 4 decimal
 | `game/dev/harness_server.gd`, `game/simulation/poc_world.gd` (only `parse_fixture`), `harness/tests/test_godot_native.py` | worker `bridge` |
 
 Commands: `make test-gd`, or one file with `.tools/godot/4.7.2/godot --headless --path game -s res://tests/run_tests.gd -- --filter=<substring>`. The view preview: `xvfb-run -a -s '-screen 0 1280x1024x24' .tools/godot/4.7.2/godot --path game --resolution 540x960 res://dev/view_preview.tscn -- --shot=<abs path under artifacts/> --ticks=<n>`.
+
+## Blitz (ADR-0021)
+
+[ADR-0021](../adr/0021-blitz-rules.md) is the source for every rule below; the code is in `shells.gd`, `gates.gd`, `gate_strip.gd`, `gate_panel.gd`, `formation.gd`, `fire.gd` and `waves.gd`.
+
+- **`state.blitz`:** true for a generated game (no fixture `waves`), or a fixture `"blitz": true`. Blitz turns on the march ramp, relative enemy speed, evasion, streak, sabotage and FRENZY. Canonical adds `blitz`, `streak` and `frenzy_ticks` only when blitz.
+- **Gunners and shells:** the constants are `GUNNER_STAND_Z` 22000, `GUNNER_DRIFT` 20, `GUNNER_INTERVAL` 180, `MAX_SHELLS` 8, `SHELL_FUSE` 30, `SHELL_SPEED` 260, `BLAST_R` 480, `BLAST_DEPTH` 900 and `SHELL_DMG` 30.
+  - `state.shells` (`ShellList`) has rows `[id, x, z, fuse, owner]`. They appear in canonical `shells` only when non-empty.
+  - **Aim:** a standing gunner (groups in order, soldiers in index order) aims when `(tick + id * 7) % GUNNER_INTERVAL == 0` and fewer than `MAX_SHELLS` exist. It takes a new id and emits `shell_aim` `{id, x, z, owner}`.
+  - **Launch and flight:** the fuse counts down and emits `shell_launch` `{id}` at 0. A launched shell moves `-SHELL_SPEED` per tick.
+  - **Burst:** at `z <= ALLY_FRONT_Z` the shell bursts. Every ally with `abs(x - shell.x) <= BLAST_R` and `z >= ALLY_FRONT_Z - BLAST_DEPTH` loses `SHELL_DMG`. It emits `shell_burst` `{id, x, hits}` and is removed.
+- **Strip options:** a strip event may carry `"slide": [amp 0..2000, period 20..600]`. A panel may be an object:
+  - `{"op", "n", "alt": [op, n], "flip": 10..600, "flip_offset": 0..1200}` for a flip panel;
+  - `{"op", "n", "golden": true}` for a golden panel.
+
+  `GateStrip` keeps `spawn_tick`, `slide_amp`, `slide_period`, `ally_cross_tick` and `sabotaged`. Canonical adds `spawn_tick`, `ally_cross_tick` and `slide` when the strip has slide or a flip panel, and `sabotaged` when true. A panel row gains a trailing object only when it is a flip or golden panel.
+  - **Slide:** `offset_at(tick)` uses `age = (ally_cross_tick if >= 0 else tick) - spawn_tick`, `p = age % period`, `half = period / 2`, `v = min(p < half ? p : period - p, half)`, and gives `offset = -amp + 2 * amp * v / half`. Crossings use `panel_index(x - offset)`.
+  - **Flip:** the op in force is `op` when `((age + flip_offset) / flip) % 2 == 0`, otherwise `alt`. Allies use `ally_cross_tick`, set on the tick of a strip's first ally crossing; enemies use the current tick. `gate` events carry the op and n actually applied.
+  - **Golden:** the first team to cross claims the panel and emits `gate_claim` `{strip, panel, team}`. For the other team it applies nothing: the `gate` event has `"shattered": true`, `added` 0 and no removals.
+- **Streak and FRENZY (blitz):**
+  - **Judging:** on the tick of a strip's first ally crossing, the panel with the most crossers decides. A tie goes to `panel_index_at(squad_x)` if it is among the tied panels, otherwise to the lowest index.
+  - **Good op (add or mul):** while `frenzy_ticks == 0`, `streak += 1` and `streak` `{streak}` is emitted. At `FRENZY_STREAK` (4), the streak resets to 0, `frenzy_ticks = FRENZY_TICKS` (240), and `frenzy` `{ticks}` is emitted.
+  - **Bad op:** resets the streak, emitting `streak` `{streak: 0}` only if it was above 0.
+  - **Sabotage:** an enemy group losing `removed * 4 >= before` to a sub or div panel (once per strip) emits `gate_sabotage` `{strip, group, removed}` and credits the streak.
+  - **During FRENZY:** the fire interval is `max(1, interval * 3 / 4)`, bullet damage is `dmg * 3 / 2`, and the squad moves at `FRENZY_SQUAD_SPEED`. The trigger tick is the first FRENZY tick, so `frenzy_end` comes `FRENZY_TICKS - 1` ticks after `frenzy`.
+- **Generated blitz waves:**
+  - **March:** at each generated wave start, `march_speed = min(MARCH_START 150 + MARCH_RAMP 10 * w, MARCH_MAX 250)`.
+  - **Group speed:** `min(march_speed + KIND_REL_SPEED[kind], ENEMY_MAX_SPEED)`; grunts draw `30 + rng % 26` instead.
+  - **Strips:** `3 + min(3, w / 2)` strips, every `max(52, 84 - 3w)` ticks. Gunners from wave 2 (`min(4, 1 + w / 3)` at t 80).
+  - **Bad panels:** from wave 4, a 1-in-3 chance that the second good panel becomes `sub`.
+  - **Flip and golden:** from wave 2, one flip panel per wave; golden with a 1-in-2 chance on the next strip.
+  - **Slide:** from wave 3, a 1-in-2 chance per strip.
+  - The authoritative draw order is `Waves._generate`.

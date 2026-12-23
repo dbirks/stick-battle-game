@@ -17,7 +17,7 @@ func _make_group(state: BattleState, group_id: int, count: int, z: int, reverse_
 
 func test_cols_for() -> void:
 	var counts: Array[int] = [0, 1, 2, 5, 20, 300]
-	var expected: Array[int] = [1, 1, 2, 3, 6, 18]
+	var expected: Array[int] = [1, 1, 2, 3, 6, BattleRules.MAX_COLS]  # 300 hits the cap (ADR-0021: 14)
 	for i: int in counts.size():
 		assert_eq(Formation.cols_for(counts[i]), expected[i], "cols for n=%d" % counts[i])
 
@@ -40,7 +40,7 @@ func test_squad_speed_and_track_clamp() -> void:
 	state.squad_x = 5000
 	state.target_x = 5300
 	Formation.move_squad(state)
-	assert_eq(state.squad_x, 5140, "squad moves at most SQUAD_SPEED")
+	assert_eq(state.squad_x, 5000 + BattleRules.SQUAD_SPEED, "squad moves at most SQUAD_SPEED")
 	state.target_x = 5000
 	Formation.move_squad(state)
 	assert_eq(state.squad_x, 5000, "squad moves back without overshoot")
@@ -153,10 +153,10 @@ func test_move_soldiers_converges_without_overshoot() -> void:
 	g.soldiers.tz[enemy] = 400
 	state.groups.append(g)
 	Formation.move_soldiers(state)
-	assert_eq(state.allies.x[ally], 200, "ally x moves by SOLDIER_SPEED")
-	assert_eq(state.allies.z[ally], 800, "ally z moves by SOLDIER_SPEED")
-	assert_eq(g.soldiers.x[enemy], 800, "enemy x moves by SOLDIER_SPEED")
-	assert_eq(g.soldiers.z[enemy], 200, "enemy z moves by SOLDIER_SPEED")
+	assert_eq(state.allies.x[ally], BattleRules.SOLDIER_SPEED, "ally x moves by SOLDIER_SPEED")
+	assert_eq(state.allies.z[ally], 1000 - BattleRules.SOLDIER_SPEED, "ally z moves by SOLDIER_SPEED")
+	assert_eq(g.soldiers.x[enemy], 1000 - BattleRules.SOLDIER_SPEED, "enemy x moves by SOLDIER_SPEED")
+	assert_eq(g.soldiers.z[enemy], BattleRules.SOLDIER_SPEED, "enemy z moves by SOLDIER_SPEED")
 	for i: int in 5:
 		Formation.move_soldiers(state)
 		assert_true(state.allies.x[ally] >= 0 and state.allies.x[ally] <= 250, "ally x does not overshoot")

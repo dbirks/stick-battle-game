@@ -16,6 +16,8 @@ func reset(seed: int, fixture: Dictionary = {}) -> void:
 	# ADR-0019: a generated game (no fixture waves) marches faster; fixtures keep GATE_SPEED.
 	var default_march: int = BattleRules.GATE_SPEED if fixture.has("waves") else BattleRules.GEN_MARCH_SPEED
 	state.march_speed = int(fixture.get("march_speed", default_march))
+	# ADR-0021: generated games play by the blitz rules; a fixture opts in with "blitz": true.
+	state.blitz = bool(fixture.get("blitz", not fixture.has("waves")))
 	var count: int = int(fixture.get("allies", BattleRules.START_ALLIES))
 	for i: int in count:
 		state.allies.add(state.new_id(), state.squad_x, BattleRules.ALLY_FRONT_Z, BattleRules.ALLY_HP)
@@ -41,6 +43,7 @@ func step() -> Array[Dictionary]:
 	Melee.update(state)
 	Formation.move_soldiers(state)
 	Fire.update(state)
+	Shells.update(state)
 	state.remove_dead()
 	Waves.check_clear(state)
 	state.tick += 1
@@ -59,7 +62,7 @@ static func parse_fixture(value: Variant) -> Dictionary:
 	var src: Dictionary = value
 	var out: Dictionary = {}
 	for key: Variant in src.keys():
-		if not (key in ["allies", "squad_x", "waves", "march_speed"]):
+		if not (key in ["allies", "squad_x", "waves", "march_speed", "blitz"]):
 			return {"error": "unknown fixture key %s" % str(key)}
 	if src.has("allies"):
 		if not _is_int(src["allies"]) or int(src["allies"]) < 1 or int(src["allies"]) > BattleRules.ARMY_CAP:
@@ -73,6 +76,10 @@ static func parse_fixture(value: Variant) -> Dictionary:
 		if not _is_int(src["march_speed"]) or int(src["march_speed"]) < 30 or int(src["march_speed"]) > 300:
 			return {"error": "march_speed must be an integer from 30 to 300"}
 		out["march_speed"] = int(src["march_speed"])
+	if src.has("blitz"):
+		if typeof(src["blitz"]) != TYPE_BOOL:
+			return {"error": "blitz must be true or false"}
+		out["blitz"] = bool(src["blitz"])
 	if src.has("waves"):
 		if typeof(src["waves"]) != TYPE_ARRAY or (src["waves"] as Array).size() > 50:
 			return {"error": "waves must be an array of at most 50 waves"}
@@ -118,16 +125,66 @@ static func _parse_wave(w: Variant) -> Dictionary:
 				return {"error": "strip needs 2 or 3 panels"}
 			var clean: Array = []
 			for p: Variant in panels:
-				if typeof(p) != TYPE_ARRAY or (p as Array).size() != 2 or not (p[0] in BattleRules.OPS) or not _is_int(p[1]):
-					return {"error": "panel must be [op, n] with op in add/sub/mul/div"}
-				var n: int = int(p[1])
-				if n < 1 or n > 100 or ((p[0] == "mul" or p[0] == "div") and n < 2):
-					return {"error": "panel n out of range"}
-				clean.append([String(p[0]), n])
-			events.append({"t": int(e["t"]), "kind": "strip", "panels": clean})
+				var parsed_panel: Variant = _parse_panel(p)
+				if typeof(parsed_panel) == TYPE_STRING:
+					return {"error": parsed_panel}
+				clean.append(parsed_panel)
+			var strip_ev: Dictionary = {"t": int(e["t"]), "kind": "strip", "panels": clean}
+			if e.has("slide"):
+				var sl: Variant = e["slide"]
+				if typeof(sl) != TYPE_ARRAY or (sl as Array).size() != 2 or not _is_int(sl[0]) or not _is_int(sl[1]) \
+						or int(sl[0]) < 0 or int(sl[0]) > 2000 or int(sl[1]) < 20 or int(sl[1]) > 600:
+					return {"error": "slide must be [amp 0..2000, period 20..600]"}
+				strip_ev["slide"] = [int(sl[0]), int(sl[1])]
+			events.append(strip_ev)
 		else:
 			return {"error": "event kind must be group, strip or pickup"}
 	return {"wave": {"events": events}}
+
+## [op, n], or {"op", "n", optional "alt": [op, n] with "flip" 10..600 and "flip_offset" 0..1200,
+## optional "golden": true} (ADR-0021). Returns the clean panel, or an error String.
+static func _parse_panel(p: Variant) -> Variant:
+	if typeof(p) == TYPE_ARRAY:
+		var err: String = _op_error(p)
+		if err != "":
+			return err
+		return [String(p[0]), int(p[1])]
+	if typeof(p) != TYPE_DICTIONARY:
+		return "panel must be [op, n] or an object"
+	var d: Dictionary = p
+	for key: Variant in d.keys():
+		if not (key in ["op", "n", "alt", "flip", "flip_offset", "golden"]):
+			return "unknown panel key %s" % str(key)
+	var base_err: String = _op_error([d.get("op"), d.get("n")])
+	if base_err != "":
+		return base_err
+	var out: Dictionary = {"op": String(d["op"]), "n": int(d["n"])}
+	if d.has("flip") or d.has("alt"):
+		if not d.has("flip") or not d.has("alt") or not _is_int(d["flip"]) or int(d["flip"]) < 10 or int(d["flip"]) > 600:
+			return "a flip panel needs alt [op, n] and flip 10..600"
+		var alt_err: String = _op_error(d["alt"])
+		if alt_err != "":
+			return alt_err
+		var off: Variant = d.get("flip_offset", 0)
+		if not _is_int(off) or int(off) < 0 or int(off) > 1200:
+			return "flip_offset must be 0..1200"
+		out["alt"] = [String(d["alt"][0]), int(d["alt"][1])]
+		out["flip"] = int(d["flip"])
+		out["flip_offset"] = int(off)
+	if d.has("golden"):
+		if typeof(d["golden"]) != TYPE_BOOL:
+			return "golden must be true or false"
+		if d["golden"]:
+			out["golden"] = true
+	return out
+
+static func _op_error(p: Variant) -> String:
+	if typeof(p) != TYPE_ARRAY or (p as Array).size() != 2 or not (p[0] in BattleRules.OPS) or not _is_int(p[1]):
+		return "panel must be [op, n] with op in add/sub/mul/div"
+	var n: int = int(p[1])
+	if n < 1 or n > 100 or ((p[0] == "mul" or p[0] == "div") and n < 2):
+		return "panel n out of range"
+	return ""
 
 static func _is_int(v: Variant) -> bool:
 	return (typeof(v) == TYPE_INT) or (typeof(v) == TYPE_FLOAT and float(v) == floorf(float(v)) and absf(float(v)) < 1e9)

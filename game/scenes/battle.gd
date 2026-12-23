@@ -139,18 +139,40 @@ func observation() -> Dictionary:
 	var cols: int = Formation.cols_for(s.allies.size())
 	var groups: Array = []
 	for g: EnemyGroup in s.groups:
-		groups.append({"id": g.id, "count": g.soldiers.size(), "x": _norm(g.x, BattleRules.TRACK_W), "z": _norm(g.z, BattleRules.SPAWN_Z), "engaged": g.engaged})
+		groups.append({"id": g.id, "count": g.soldiers.size(), "x": _norm(g.x, BattleRules.TRACK_W), "z": _norm(g.z, BattleRules.SPAWN_Z),
+			"engaged": g.engaged, "kind": BattleRules.KIND_NAMES[g.kind]})
 	var strips: Array = []
 	for st: GateStrip in s.strips:
+		# ADR-0021: what the player sees now: slid boundaries, the op showing on a flip panel, golden state.
+		var offset: int = st.offset_at(s.tick)
 		var panels: Array = []
-		for p: GatePanel in st.panels:
-			panels.append({"x0": _norm(p.x0, BattleRules.TRACK_W), "x1": _norm(p.x1, BattleRules.TRACK_W), "op": p.op, "n": p.n})
-		strips.append({"id": st.id, "z": _norm(st.z, BattleRules.SPAWN_Z), "panels": panels, "ally_crossed": st.ally_crossed})
+		var k: int = st.panels.size()
+		for j: int in k:
+			var p: GatePanel = st.panels[j]
+			var x0: int = p.x0 + (offset if j > 0 else 0)
+			var x1: int = p.x1 + (offset if j < k - 1 else 0)
+			var act: Array = st.active_op(j, BattleRules.ALLY, s.tick)
+			var row: Dictionary = {"x0": _norm(clampi(x0, 0, BattleRules.TRACK_W), BattleRules.TRACK_W),
+				"x1": _norm(clampi(x1, 0, BattleRules.TRACK_W), BattleRules.TRACK_W), "op": String(act[0]), "n": int(act[1])}
+			if p.flip_period > 0:
+				row["flip"] = true
+			if p.golden:
+				row["golden"] = true
+				row["claimed"] = p.claimed_team
+			panels.append(row)
+		var strip_row: Dictionary = {"id": st.id, "z": _norm(st.z, BattleRules.SPAWN_Z), "panels": panels, "ally_crossed": st.ally_crossed}
+		if st.slide_amp > 0:
+			strip_row["sliding"] = true
+		strips.append(strip_row)
+	var shells: Array = []
+	for i: int in s.shells.size():
+		shells.append({"x": _norm(s.shells.x[i], BattleRules.TRACK_W), "z": _norm(s.shells.z[i], BattleRules.SPAWN_Z), "fuse": s.shells.fuse[i]})
 	return {
 		"tick": s.tick, "viewport": [int(size.x), int(size.y)], "phase": s.phase, "wave": s.wave,
 		"kills": s.kills, "ally_losses": s.ally_losses, "over": s.phase == "defeat",
 		"allies": {"count": s.allies.size(), "x": _norm(s.squad_x, BattleRules.TRACK_W), "half_width": _norm((cols - 1) * BattleRules.HALF_SPACING, BattleRules.TRACK_W)},
-		"groups": groups, "strips": strips,
+		"groups": groups, "strips": strips, "shells": shells,
+		"streak": s.streak, "frenzy_ticks": s.frenzy_ticks,
 	}
 
 

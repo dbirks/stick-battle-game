@@ -18,6 +18,9 @@ static func _start_wave(state: BattleState) -> void:
 	if not state.fixture_waves.is_empty():
 		wave_def = state.fixture_waves.pop_front()
 	else:
+		if state.blitz:
+			# ADR-0021: each generated wave of a blitz game marches faster.
+			state.march_speed = mini(BattleRules.MARCH_START + BattleRules.MARCH_RAMP * state.wave, BattleRules.MARCH_MAX)
 		wave_def = {"events": _generate(state)}
 	var new_pending: Array[Dictionary] = []
 	for ev: Variant in wave_def["events"]:
@@ -68,7 +71,7 @@ static func _emit_due(state: BattleState) -> void:
 					i += 1
 					continue
 				state.pending.remove_at(i)
-				_spawn_strip(state, ev["panels"] as Array)
+				_spawn_strip(state, ev["panels"] as Array, ev.get("slide", []) as Array)
 			"pickup":
 				state.pending.remove_at(i)
 				_spawn_pickup(state, ev)
@@ -96,9 +99,13 @@ static func _spawn_group(state: BattleState, ev: Dictionary) -> void:
 			BattleRules.kind_hp(kind, state.wave), kind)
 	state.emit("group_spawn", {"id": gid, "count": count, "x": x})
 
-static func _spawn_strip(state: BattleState, panels: Array) -> void:
+static func _spawn_strip(state: BattleState, panels: Array, slide: Array = []) -> void:
 	var sid: int = state.new_id()
 	var strip: GateStrip = GateStrip.make(sid, BattleRules.STRIP_SPAWN_Z, state.wave, panels)
+	strip.spawn_tick = state.tick
+	if slide.size() == 2:
+		strip.slide_amp = int(slide[0])
+		strip.slide_period = int(slide[1])
 	state.strips.append(strip)
 	Gates.on_strip_spawned(state, strip)
 	state.emit("strip_spawn", {"id": sid})
@@ -123,9 +130,13 @@ static func check_clear(state: BattleState) -> void:
 	state.gap_remaining = BattleRules.WAVE_GAP
 
 ## Generated wave w (0-based). RNG draws deliberately follow the contract recipe order.
+## ADR-0021 (blitz): enemy speed is relative to the march, more and faster strips, gunners,
+## two-bad strips, flip, golden and sliding gates.
 static func _generate(state: BattleState) -> Array:
 	var w: int = state.wave
 	var army: int = state.allies.size()
+	var blitz: bool = state.blitz
+	var march: int = state.march_speed
 	var budget: int = 8 + 6 * w + 3 * w * w + state.rng.next() % 4 + army * (1 + w) / BattleRules.ARMY_BUDGET_DIV
 	var group_count: int = maxi(1 + state.rng.next() % mini(3, 1 + w / 2),
 		(budget + BattleRules.GROUP_CAP - 1) / BattleRules.GROUP_CAP)
@@ -135,24 +146,42 @@ static func _generate(state: BattleState) -> Array:
 	var lead: int = BattleRules.GROUP_LEAD if w < 2 else 0
 	for gi: int in range(group_count):
 		var x: int = 1500 + state.rng.next() % 7001
-		var speed: int = 130 + state.rng.next() % 21  # ADR-0019 (was 110 + % 41)
+		var speed: int
+		if blitz:
+			speed = mini(march + BattleRules.KIND_REL_SPEED[BattleRules.GRUNT] + state.rng.next() % 26, BattleRules.ENEMY_MAX_SPEED)
+		else:
+			speed = 130 + state.rng.next() % 21  # ADR-0019 (was 110 + % 41)
 		var t: int = lead + gi * (40 + state.rng.next() % 41)  # ADR-0019 (was 60 + % 61)
 		var count: int = base + (1 if gi < extra else 0)
 		events.append({"t": t, "kind": "group", "count": count, "x": x, "speed": speed, "enemy": "grunt"})
 	if w >= 2:
 		var brute_x: int = 1500 + state.rng.next() % 7001
 		events.append({"t": 60, "kind": "group", "count": mini(12, w - 1),
-			"x": brute_x, "speed": BattleRules.KIND_SPEED[BattleRules.BRUTE], "enemy": "brute"})
+			"x": brute_x, "speed": _kind_speed(BattleRules.BRUTE, march, blitz), "enemy": "brute"})
 	if w >= 5:
 		var giant_x: int = 1500 + state.rng.next() % 7001
 		events.append({"t": 100, "kind": "group", "count": mini(6, (w - 2) / 3),
-			"x": giant_x, "speed": BattleRules.KIND_SPEED[BattleRules.GIANT], "enemy": "giant"})
+			"x": giant_x, "speed": _kind_speed(BattleRules.GIANT, march, blitz), "enemy": "giant"})
 	if w % 5 == 4:
 		events.append({"t": 140, "kind": "group", "count": 1, "x": 5000,
-			"speed": BattleRules.KIND_SPEED[BattleRules.BOSS], "enemy": "boss"})
+			"speed": _kind_speed(BattleRules.BOSS, march, blitz), "enemy": "boss"})
+	if blitz and w >= 2:
+		var gunner_x: int = 1500 + state.rng.next() % 7001
+		events.append({"t": 80, "kind": "group", "count": mini(BattleRules.KIND_GROUP_CAP[BattleRules.GUNNER], 1 + w / 3),
+			"x": gunner_x, "speed": _kind_speed(BattleRules.GUNNER, march, blitz), "enemy": "gunner"})
 	var strip_count: int = 2 + mini(2, w / 2)
+	var strip_gap: int = 80
+	var flip_si: int = -1
+	var golden_si: int = -1
+	if blitz:
+		strip_count = 3 + mini(3, w / 2)
+		strip_gap = maxi(52, 84 - 3 * w)
+		if w >= 2:
+			flip_si = state.rng.next() % strip_count
+			if state.rng.next() % 2 == 0:
+				golden_si = (flip_si + 1) % strip_count
 	for si: int in range(strip_count):
-		var t: int = 20 + si * 80  # ADR-0019 (was 30 + si * 150)
+		var t: int = 20 + si * strip_gap  # ADR-0019 (was 30 + si * 150); ADR-0021 blitz cadence
 		var panel_count: int = 2 if w < 2 else 3
 		var panels: Array = []
 		var has_mul: bool = false
@@ -174,10 +203,49 @@ static func _generate(state: BattleState) -> Array:
 			bad = ["div", 2]
 		else:
 			bad = ["div", 3 if w >= 4 else 2]
+		if blitz and w >= 4 and panel_count == 3 and state.rng.next() % 3 == 0:
+			# ADR-0021: two bad panels, never two divisions: the second good panel becomes a sub.
+			panels[1] = ["sub", 3 + w + army / BattleRules.SUB_ARMY_DIV]
 		panels.insert(state.rng.next() % panel_count, bad)
-		events.append({"t": t, "kind": "strip", "panels": panels})
+		if si == flip_si:
+			var period: int = maxi(60, 100 - 4 * w)
+			var j: int = _first_good(panels)
+			panels[j] = {"op": "mul" if w >= 3 else "add", "n": 3 if w >= 3 else 12 + 4 * w,
+				"alt": ["div", 2], "flip": period, "flip_offset": (state.rng.next() % 2) * period}
+		elif si == golden_si:
+			var j: int = _strongest_good(panels)
+			var op: String = String(panels[j][0])
+			panels[j] = {"op": op, "n": 3 if op == "mul" else int(panels[j][1]) * 3 / 2, "golden": true}
+		var ev: Dictionary = {"t": t, "kind": "strip", "panels": panels}
+		if blitz and w >= 3 and state.rng.next() % 2 == 0:
+			ev["slide"] = [mini(1300, 600 + 100 * (w - 3)), maxi(130, 200 - 8 * (w - 3))]
+		events.append(ev)
 	if w >= 1:
 		var weapon: String = String(BattleRules.WEAPON_NAMES[1 + state.rng.next() % 3])
 		var pickup_x: int = 1500 + state.rng.next() % 7001
 		events.append({"t": 60, "kind": "pickup", "x": pickup_x, "weapon": weapon})
 	return events
+
+static func _kind_speed(kind: int, march: int, blitz: bool) -> int:
+	if blitz:
+		return mini(march + BattleRules.KIND_REL_SPEED[kind], BattleRules.ENEMY_MAX_SPEED)
+	return BattleRules.KIND_SPEED[kind]
+
+static func _first_good(panels: Array) -> int:
+	for j: int in panels.size():
+		if typeof(panels[j]) == TYPE_ARRAY and GatePanel.is_good(String(panels[j][0])):
+			return j
+	return 0
+
+## The mul panel if any, else the largest add (first on ties).
+static func _strongest_good(panels: Array) -> int:
+	var best: int = -1
+	for j: int in panels.size():
+		if typeof(panels[j]) != TYPE_ARRAY:
+			continue
+		var op: String = String(panels[j][0])
+		if op == "mul":
+			return j
+		if op == "add" and (best < 0 or int(panels[j][1]) > int(panels[best][1])):
+			best = j
+	return maxi(best, 0)
