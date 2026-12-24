@@ -167,13 +167,28 @@ func observation() -> Dictionary:
 	var shells: Array = []
 	for i: int in s.shells.size():
 		shells.append({"x": _norm(s.shells.x[i], BattleRules.TRACK_W), "z": _norm(s.shells.z[i], BattleRules.SPAWN_Z), "fuse": s.shells.fuse[i]})
+	var fork_obs: Variant = null
+	if s.fork != null:
+		var routes: Array[String] = []
+		for route_id: int in s.fork.routes:
+			routes.append(BattleRules.ROUTE_NAMES[route_id])
+		fork_obs = {"z": _norm(s.fork.z, BattleRules.SPAWN_Z), "routes": routes}
 	return {
 		"tick": s.tick, "viewport": [int(size.x), int(size.y)], "phase": s.phase, "wave": s.wave,
 		"kills": s.kills, "ally_losses": s.ally_losses, "over": s.phase == "defeat",
 		"allies": {"count": s.allies.size(), "x": _norm(s.squad_x, BattleRules.TRACK_W), "half_width": _norm((cols - 1) * BattleRules.HALF_SPACING, BattleRules.TRACK_W)},
 		"groups": groups, "strips": strips, "shells": shells,
 		"streak": s.streak, "frenzy_ticks": s.frenzy_ticks,
+		"clashing": s.clashing(), "fork": fork_obs,
+		"route": _route_name(s.route), "wave_route": _route_name(s.wave_route),
+		"bounty": s.bounty_id != -1,
 	}
+
+
+func _route_name(route: int) -> Variant:
+	if route < 0:
+		return null
+	return BattleRules.ROUTE_NAMES[route]
 
 
 func _norm(v: int, d: int) -> float:

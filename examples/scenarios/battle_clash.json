@@ -1,0 +1,71 @@
+{
+  "schema": "battle-1",
+  "name": "battle_clash",
+  "description": "ADR-0022 clash and stopped-road arithmetic. Forty allies face ten grunts in one lane at x=0, so rifle lanes and melee do not add damage; a far slow grunt at x=9000 only holds the wave open. The ten-grunt front row starts at z=70000 and speed 300, so contact is tick 231: (70000-600)/300 requires 232 march steps, with the engage event on tick 231. Each clash tick adds 40*30=1200 centi-hp to the ally pool (12 hp) and 10*10=100 centi-hp to the enemy pool. The ally pool kills the ten 30-hp grunts on clash ticks 3,5,8,10,13,15,18,20,23,25, hence event ticks 233,235,238,240,243,245,248,250,253,255. The enemy pools total 1400 centi-hp = 14 hp, insufficient to kill a 30-hp ally, so allies stay 40 and the last group_destroyed is tick 255. A strip spawned at t=100, after the grunts have passed its spawn height, moves 90/tick for ticks 100..230, leaving z=54000-131*90=42210; it is frozen for the 25 clash ticks 231..255. It resumes at tick 256 and needs 42210/90=469 moves, so its first front-row crossing is tick 724 (25 ticks later than the uninterrupted tick 699). Two add-1 panels each apply once on that crossing: 40->41->42 allies.",
+  "seed": 31,
+  "fixture": {
+    "blitz": true,
+    "allies": 40,
+    "squad_x": 5000,
+    "waves": [
+      {
+        "events": [
+          {"t": 0, "kind": "group", "count": 10, "x": 0, "speed": 300},
+          {"t": 0, "kind": "group", "count": 1, "x": 9000, "speed": 1},
+          {"t": 100, "kind": "strip", "panels": [["add", 1], ["add", 1]]}
+        ]
+      }
+    ]
+  },
+  "steps": [
+    {
+      "action": null,
+      "ticks": 232,
+      "expect": {
+        "allies": 40,
+        "group_counts": [10, 1],
+        "kills": 0,
+        "events": {"engage": 1, "kill": 0, "gate": 0},
+        "event_checks": [
+          {"type": "engage", "count": 1, "every": {"tick": 231}}
+        ]
+      }
+    },
+    {
+      "action": null,
+      "ticks": 24,
+      "expect": {
+        "allies": 40,
+        "group_counts": [1],
+        "kills": 10,
+        "events": {"kill": 10, "group_destroyed": 1, "engage": 0, "merge": 0},
+        "event_checks": [
+          {"type": "kill", "where": {"tick": 233}, "count": 1},
+          {"type": "kill", "where": {"tick": 235}, "count": 1},
+          {"type": "kill", "where": {"tick": 238}, "count": 1},
+          {"type": "kill", "where": {"tick": 240}, "count": 1},
+          {"type": "kill", "where": {"tick": 243}, "count": 1},
+          {"type": "kill", "where": {"tick": 245}, "count": 1},
+          {"type": "kill", "where": {"tick": 248}, "count": 1},
+          {"type": "kill", "where": {"tick": 250}, "count": 1},
+          {"type": "kill", "where": {"tick": 253}, "count": 1},
+          {"type": "kill", "where": {"tick": 255}, "count": 1}
+        ]
+      }
+    },
+    {
+      "action": null,
+      "ticks": 469,
+      "expect": {
+        "allies": 42,
+        "group_counts": [1],
+        "kills": 10,
+        "events": {"gate": 2, "kill": 0},
+        "event_checks": [
+          {"type": "gate", "where": {"tick": 724}, "count": 2,
+           "every": {"op": "add", "n": 1, "added": 1}}
+        ]
+      }
+    }
+  ]
+}

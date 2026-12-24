@@ -66,6 +66,27 @@ def render_state(obs: BattleObservation, strip: StripObs | None = None) -> str:
         lines.append("Enemy groups: " + "; ".join(groups) + ".")
     else:
         lines.append("Enemy groups: none.")
+    if getattr(obs, "clashing", False):
+        lines.append("Road stopped: clash in progress.")
+    fork = getattr(obs, "fork", None)
+    if fork is not None:
+        if isinstance(fork, dict):
+            fork_z = float(fork["z"])
+            routes = tuple(fork["routes"])
+        else:
+            fork_z = float(fork.z)
+            routes = tuple(fork.routes)
+        lines.append(
+            f"Fork at z={fork_z:.4f}; routes: {', '.join(routes)}."
+        )
+    route = getattr(obs, "route", None)
+    wave_route = getattr(obs, "wave_route", None)
+    if route is not None:
+        lines.append(f"Picked route: {route}.")
+    if wave_route is not None:
+        lines.append(f"Current wave route: {wave_route}.")
+    if getattr(obs, "bounty", False):
+        lines.append("Bounty target alive.")
     return "\n".join(lines)
 
 

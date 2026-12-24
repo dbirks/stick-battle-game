@@ -1,0 +1,36 @@
+{
+  "schema": "battle-1",
+  "name": "battle_merge",
+  "description": "ADR-0022 merge arithmetic with both groups in the same lane at x=0, away from rifle and melee range. Five allies face a six-grunt group spawned at t=0 and a four-grunt group spawned at t=20, both speed 300. Each front row needs 232 march steps from z=70000 to CONTACT_Z=600, so the first engages at tick 231 and the second at tick 20+231=251. Before the merge, ticks 231..250 give the host 20 ally-pool ticks: 5*30*20=3000 centi-hp = 30 hp, killing exactly one grunt on tick 250. The enemy pool is 20*6*10=1200 centi-hp = 12 hp on the front ally, so no ally dies. At tick 251 the joiner arrives with four soldiers and merge {into,from,count:4} replaces engage; the host has 6-1+4=9 soldiers. The scenario ends on that tick, with one engage, one merge, one kill, and group_counts [9].",
+  "seed": 32,
+  "fixture": {
+    "blitz": true,
+    "allies": 5,
+    "squad_x": 5000,
+    "waves": [
+      {
+        "events": [
+          {"t": 0, "kind": "group", "count": 6, "x": 0, "speed": 300},
+          {"t": 20, "kind": "group", "count": 4, "x": 0, "speed": 300}
+        ]
+      }
+    ]
+  },
+  "steps": [
+    {
+      "action": null,
+      "ticks": 252,
+      "expect": {
+        "allies": 5,
+        "group_counts": [9],
+        "kills": 1,
+        "events": {"engage": 1, "merge": 1, "kill": 1, "group_destroyed": 0},
+        "event_checks": [
+          {"type": "engage", "count": 1, "every": {"tick": 231}},
+          {"type": "merge", "count": 1, "every": {"tick": 251, "count": 4}},
+          {"type": "kill", "count": 1, "every": {"tick": 250, "team": 1}}
+        ]
+      }
+    }
+  ]
+}

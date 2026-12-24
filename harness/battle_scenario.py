@@ -55,7 +55,7 @@ SCHEMA = "battle-1"
 # BattleRules constants the invariants need (docs/contracts/battle.md "Rules").
 ALLY_HP_MAX = 30
 KIND_HP = (30, 300, 1000, 3000, 240)
-HP_GROWTH_PCT = 15  # ADR-0020, BattleRules.HP_GROWTH_PCT
+HP_GROWTH_PCT = 10  # ADR-0022, BattleRules.HP_GROWTH_PCT
 ENEMY_MAX_SPEED = 320
 MAX_SHELLS = 8
 SHELL_FUSE = 30
@@ -71,7 +71,7 @@ MAX_FIXTURE_WAVES = 50
 
 _TOP_KEYS = ("schema", "name", "description", "seed", "fixture", "steps")
 _EXPECT_KEYS = ("allies", "group_counts", "phase", "wave", "kills", "streak",
-                "frenzy_ticks", "events", "event_checks")
+                "frenzy_ticks", "bounty", "events", "event_checks")
 
 
 class ScenarioError(Exception):
@@ -144,7 +144,7 @@ def _parse_fixture(raw: Any) -> dict[str, Any]:
     """Local mirror of BattleWorld.parse_fixture validation (game/simulation/battle)."""
     if not isinstance(raw, dict):
         _fail("fixture must be an object")
-    unknown = sorted(set(raw) - {"allies", "squad_x", "waves", "blitz", "march_speed"})
+    unknown = sorted(set(raw) - {"allies", "squad_x", "waves", "blitz", "forks", "march_speed"})
     if unknown:
         _fail(f"unknown fixture keys {unknown}")
     out: dict[str, Any] = {}
@@ -167,6 +167,10 @@ def _parse_fixture(raw: Any) -> dict[str, Any]:
         if not isinstance(raw["blitz"], bool):
             _fail("fixture blitz must be a boolean")
         out["blitz"] = raw["blitz"]
+    if "forks" in raw:
+        if not isinstance(raw["forks"], bool):
+            _fail("fixture forks must be a boolean")
+        out["forks"] = raw["forks"]
     if "waves" in raw:
         waves_raw = raw["waves"]
         if not isinstance(waves_raw, list) or len(waves_raw) > MAX_FIXTURE_WAVES:
@@ -338,6 +342,10 @@ def _parse_expect(where: str, raw: Any) -> dict[str, Any]:
             if not _is_int(raw[key]):
                 _fail(f"{where}: expect.{key} must be an integer, got {raw[key]!r}")
             out[key] = raw[key]
+    if "bounty" in raw:
+        if not isinstance(raw["bounty"], bool):
+            _fail(f"{where}: expect.bounty must be a boolean")
+        out["bounty"] = raw["bounty"]
     if "group_counts" in raw:
         counts = raw["group_counts"]
         if not isinstance(counts, list) or not all(_is_int(item) for item in counts):
@@ -411,6 +419,8 @@ class InvariantTracker:
         self._seen_totals: dict[tuple[Any, Any, Any], int] = {}
         self._last_after: dict[tuple[Any, Any, Any], int] = {}
         self._group_kinds: dict[int, int] = {}
+        self._soldier_kinds: dict[int, int] = {}
+        self._counted_group_ids: set[int] | None = None
         self._known_ids: set[int] = set()
         self._living_enemies: int | None = None
         self._next_id: int | None = None
@@ -436,6 +446,15 @@ class InvariantTracker:
             for row in group.get("soldiers", []):
                 if isinstance(row, list) and len(row) == 9 and _is_int(row[0]):
                     self._known_ids.add(row[0])
+                    if _is_int(row[7]):
+                        self._soldier_kinds[row[0]] = row[7]
+        for row in allies:
+            if isinstance(row, list) and len(row) == 9 and _is_int(row[0]) and _is_int(row[7]):
+                self._soldier_kinds[row[0]] = row[7]
+        if self._counted_group_ids is None:
+            self._counted_group_ids = {
+                group["id"] for group in groups if _is_int(group.get("id"))
+            }
         current_next = state.get("next_id")
         if _is_int(current_next):
             if self._next_id is not None:
@@ -456,6 +475,23 @@ class InvariantTracker:
             if event_type == "group_spawn":
                 if _is_int(event.get("count")):
                     living += event["count"]
+                if _is_int(event.get("id")):
+                    self._counted_group_ids.add(event["id"])
+            elif event_type == "group_destroyed":
+                if _is_int(event.get("group")):
+                    self._counted_group_ids.discard(event["group"])
+            elif event_type == "merge":
+                # A joiner already seen in an earlier state (or by group_spawn in this
+                # step) is already included in living. Only an unseen joiner needs adding;
+                # later kill events in the same tick then account for losses after the merge.
+                from_id = event.get("from")
+                count = event.get("count")
+                if not _is_int(count) or count < 0:
+                    violations.append(f"merge count must be a non-negative integer: {count!r}")
+                elif _is_int(from_id) and from_id not in self._counted_group_ids:
+                    living += count
+                if _is_int(from_id):
+                    self._counted_group_ids.discard(from_id)
             elif event_type == "kill":
                 kill_id = event["id"]
                 if kill_id in self._kill_ids:
@@ -471,7 +507,7 @@ class InvariantTracker:
                 key = (event.get("tick"), event["id"], event.get("team"))
                 gate_losses[key] = gate_losses.get(key, 0) + 1
             elif event_type == "gate":
-                self._check_gate(event, violations, living)
+                self._check_gate(event, violations, living, state.get("blitz") is True)
                 if event.get("team") == TEAM_ENEMY and _is_int(event.get("added")):
                     living += event["added"] - len(event.get("removed", []))
                 for soldier_id in event.get("removed", []):
@@ -530,6 +566,9 @@ class InvariantTracker:
                 f"living enemies replayed from events = {living} != state {actual_living}"
             )
         self._living_enemies = actual_living
+        self._counted_group_ids = {
+            group["id"] for group in groups if _is_int(group.get("id"))
+        }
 
         seen_ids: set[int] = set()
         if len(allies) > ARMY_CAP:
@@ -611,7 +650,8 @@ class InvariantTracker:
         else:
             self._golden_claims[key] = team
 
-    def _check_gate(self, event: dict[str, Any], violations: list[str], living: int) -> None:
+    def _check_gate(self, event: dict[str, Any], violations: list[str], living: int,
+                    blitz: bool = False) -> None:
         """Re-derive one per-soldier gate event without using simulation code.
 
         ``living`` is the number of living enemies at this event's moment, replayed
@@ -714,7 +754,16 @@ class InvariantTracker:
             if removed:
                 violations.append(f"gate {key} mul removed must be empty")
         elif op == "add":
-            expected_added = min(n, room) if seen == 0 else 0
+            gain = n
+            if blitz and event["team"] == TEAM_ENEMY and crossers:
+                # ADR-0022: the first crosser's kind determines the grunt-hp worth of
+                # recruits. The group-kind fallback also covers hand-built event fixtures.
+                kind = self._soldier_kinds.get(
+                    crossers[0], self._group_kinds.get(event.get("group"))
+                )
+                if _is_int(kind) and 0 <= kind < len(KIND_HP) and kind != 0:
+                    gain = n * KIND_HP[0] // KIND_HP[kind]
+            expected_added = min(gain, room) if seen == 0 else 0
             if added != expected_added:
                 violations.append(f"gate {key} add added {added} != expected {expected_added}")
             if removed:
@@ -782,6 +831,10 @@ def evaluate_expect(expect: dict[str, Any], state: dict[str, Any],
             actual = state[key]
             if actual != expect[key]:
                 failures.append(f"{key} {actual!r} != expected {expect[key]!r}")
+    if "bounty" in expect:
+        actual_bounty = state.get("bounty_id", -1) != -1
+        if actual_bounty != expect["bounty"]:
+            failures.append(f"bounty {actual_bounty!r} != expected {expect['bounty']!r}")
     for event_type, expected in expect.get("events", {}).items():
         actual = actual_counts.get(event_type, 0)
         if actual != expected:

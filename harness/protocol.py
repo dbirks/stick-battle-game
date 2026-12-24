@@ -220,6 +220,23 @@ class GroupObs:
     kind: str = "grunt"
 
 
+ROUTE_NAMES = ("safe", "rich", "armory", "ambush", "bounty")
+
+
+@dataclass(frozen=True)
+class ForkObs:
+    z: float
+    routes: tuple[str, ...]
+
+
+def _route(v: Any) -> str | None:
+    if v is None:
+        return None
+    if v not in ROUTE_NAMES:
+        raise ValueError(f"route {v!r}")
+    return str(v)
+
+
 @dataclass(frozen=True)
 class BattleObservation:
     """Player-visible battle observation (normalized). Never contains soldier-level state."""
@@ -239,6 +256,13 @@ class BattleObservation:
     shells: tuple[ShellObs, ...] = ()
     streak: int = 0
     frenzy_ticks: int = 0
+    # ADR-0022 Crossroads (player-visible): the road is stopped by a clash, the fork ahead
+    # (normalized z and route names, left to right), the picked and running routes, a bounty target.
+    clashing: bool = False
+    fork: ForkObs | None = None
+    route: str | None = None
+    wave_route: str | None = None
+    bounty: bool = False
 
     @staticmethod
     def parse(raw: Any) -> BattleObservation:
@@ -278,6 +302,13 @@ class BattleObservation:
                 ShellObs(x=_unit(s["x"]), z=_unit(s["z"]), fuse=_int(s["fuse"]))
                 for s in raw.get("shells", ())
             )
+            fork_raw = raw.get("fork")
+            fork = None
+            if fork_raw is not None:
+                routes = tuple(_route(r) or "" for r in fork_raw["routes"])
+                if not 2 <= len(routes) <= 3:
+                    raise ValueError(f"fork routes {routes!r}")
+                fork = ForkObs(z=float(fork_raw["z"]), routes=routes)
             phase = raw["phase"]
             if phase not in ("running", "defeat"):
                 raise ValueError(f"phase {phase!r}")
@@ -287,6 +318,9 @@ class BattleObservation:
                 ally_count=_int(a["count"]), ally_x=_unit(a["x"]), ally_half_width=float(a["half_width"]),
                 groups=groups, strips=strips, shells=shells,
                 streak=_int(raw.get("streak", 0)), frenzy_ticks=_int(raw.get("frenzy_ticks", 0)),
+                clashing=_bool(raw.get("clashing", False)), fork=fork,
+                route=_route(raw.get("route")), wave_route=_route(raw.get("wave_route")),
+                bounty=_bool(raw.get("bounty", False)),
             )
         except (KeyError, TypeError, ValueError) as e:
             raise ProtocolError("bad_response", f"malformed battle observation: {e!r}") from e

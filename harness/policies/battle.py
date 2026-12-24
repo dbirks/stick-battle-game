@@ -11,6 +11,7 @@ import json
 import os
 import random
 import time
+from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any, NamedTuple
 
@@ -196,6 +197,29 @@ def _dodge_target(obs: BattleObservation) -> float | None:
     return min(candidates, key=overlap_key)
 
 
+def scripted_route_index(army_count: int, routes: Sequence[str]) -> int:
+    """Choose a visible route by army size, keeping AMBUSH behind better options."""
+    if not routes:
+        raise ValueError("cannot choose a route from an empty fork")
+    if army_count < 60:
+        preferences = ("armory", "safe", "rich", "bounty")
+    elif army_count < 400:
+        preferences = ("rich", "bounty")
+    else:
+        preferences = ("bounty", "rich")
+    for name in preferences:
+        if name in routes:
+            return routes.index(name)
+    if army_count >= 250:
+        for index, name in enumerate(routes):
+            if name == "ambush":
+                return index
+    for index, name in enumerate(routes):
+        if name != "ambush":
+            return index
+    return 0
+
+
 # Short aliases useful to scenario code.
 scripted_aim = aim_action
 best_panel = scripted_panel_index
@@ -365,7 +389,21 @@ class ScriptedBattlePolicy(_BattlePolicy):
             target_x=clamp_formation_x(target_group.x, obs.ally_half_width)
         )
 
+    def _fork_decision(
+        self, obs: BattleObservation, fork_z: float, routes: Sequence[str]
+    ) -> BattleDecision:
+        index = scripted_route_index(obs.ally_count, routes)
+        target = clamp_formation_x((index + 0.5) / len(routes), obs.ally_half_width)
+        return BattleDecision(
+            MoveAction(target_x=target),
+            {
+                **self._base_info(), "reason": "fork", "choice": routes[index],
+                "route_index": index, "fork_z": fork_z,
+            },
+        )
+
     def decide(self, obs: BattleObservation) -> tuple[Action | None, dict[str, Any]]:
+        # Shells always win: a route or gate target must never starve a dodge.
         dodge_target = _dodge_target(obs)
         if dodge_target is not None:
             return BattleDecision(
@@ -374,7 +412,30 @@ class ScriptedBattlePolicy(_BattlePolicy):
             )
 
         strip = obs.next_strip()
-        if strip is not None and strip.z < GATE_DECISION_Z and strip.panels:
+        fork = getattr(obs, "fork", None)
+        fork_z: float | None = None
+        routes: Sequence[str] = ()
+        if fork is not None:
+            if isinstance(fork, dict):
+                fork_z = float(fork["z"])
+                routes = tuple(fork["routes"])
+            else:
+                fork_z = float(fork.z)
+                routes = tuple(fork.routes)
+
+        # A stopped road gives the army something to hunt. Still let a close gate
+        # win, since gates remain actionable while the road is stopped.
+        clashing = bool(getattr(obs, "clashing", False))
+        close_gate = strip is not None and strip.z < GATE_DECISION_Z and bool(strip.panels)
+        if clashing and not close_gate:
+            return BattleDecision(
+                self._hunt_action(obs), {**self._base_info(), "reason": "hunt"}
+            )
+
+        close_fork = fork_z is not None and fork_z < GATE_DECISION_Z and bool(routes)
+        if close_fork and (not close_gate or fork_z < strip.z):
+            return self._fork_decision(obs, fork_z, routes)
+        if close_gate:
             return self._gate_decision(obs, strip)
         if strip is None or strip.z > HUNT_GATE_Z:
             return BattleDecision(

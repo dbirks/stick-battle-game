@@ -15,6 +15,7 @@ from harness.policies.battle import (
     ScriptedBattlePolicy,
     aim_action,
     make_policy,
+    scripted_route_index,
 )
 from harness.protocol import (
     BattleObservation,
@@ -93,6 +94,21 @@ def test_scripted_gate_math_small_and_large_armies() -> None:
     }
     assert large_info["gate_choice"]["label"] == "x2"
     assert large_info["gate_choice"]["after"] == 40
+
+
+def test_scripted_route_preferences_and_fork_target() -> None:
+    assert scripted_route_index(59, ("safe", "armory")) == 1
+    assert scripted_route_index(100, ("bounty", "rich")) == 1
+    assert scripted_route_index(400, ("rich", "bounty")) == 1
+    assert scripted_route_index(249, ("ambush", "rich")) == 1
+    assert scripted_route_index(250, ("ambush", "safe")) == 0
+    policy = ScriptedBattlePolicy()
+    action, info = policy._fork_decision(
+        make_obs(ally_count=400, half_width=0.1), 0.5, ("rich", "bounty")
+    )
+    assert isinstance(action, MoveAction)
+    assert action.target_x == pytest.approx(0.75)
+    assert info["reason"] == "fork" and info["choice"] == "bounty"
 
 
 def test_scripted_dodges_a_shell_lane_over_the_army() -> None:

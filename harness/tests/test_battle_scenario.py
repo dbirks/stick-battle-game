@@ -515,7 +515,7 @@ def test_loader_accepts_v2_group_and_pickup_events(tmp_path: Path) -> None:
 
 def test_loader_accepts_blitz_options(tmp_path: Path) -> None:
     raw = _base()
-    raw["fixture"] = {"blitz": True, "march_speed": 120, "allies": 5, "waves": [{"events": [
+    raw["fixture"] = {"blitz": True, "forks": True, "march_speed": 120, "allies": 5, "waves": [{"events": [
         {"t": 0, "kind": "group", "count": 4, "x": 5000, "speed": 320, "enemy": "gunner"},
         {"t": 0, "kind": "strip", "slide": [1000, 200], "panels": [
             {"op": "mul", "n": 3, "alt": ["div", 2], "flip": 50, "flip_offset": 10},
@@ -525,6 +525,7 @@ def test_loader_accepts_blitz_options(tmp_path: Path) -> None:
     scenario = load_scenario(_write(tmp_path, raw))
     events = scenario.fixture["waves"][0]["events"]
     assert scenario.fixture["blitz"] is True
+    assert scenario.fixture["forks"] is True
     assert scenario.fixture["march_speed"] == 120
     assert events[0]["enemy"] == "gunner"
     assert events[1]["slide"] == [1000, 200]
@@ -535,6 +536,7 @@ def test_loader_accepts_blitz_options(tmp_path: Path) -> None:
 def test_loader_rejects_bad_blitz_options(tmp_path: Path) -> None:
     fixtures = [
         {"blitz": 1},
+        {"forks": 1},
         {"waves": [{"events": [{"t": 0, "kind": "strip", "slide": [2001, 200],
                                 "panels": [["add", 1], ["add", 1]]}]}]},
         {"waves": [{"events": [{"t": 0, "kind": "strip", "panels": [
@@ -673,6 +675,52 @@ def test_frenzy_requires_streak_reset() -> None:
     assert any("streak reset" in v for v in violations), violations
     assert InvariantTracker().check(
         _state(blitz=True, streak=0, frenzy_ticks=239), [event]) == []
+
+
+def test_blitz_big_enemy_add_gate_uses_grunt_hp_and_allows_zero() -> None:
+    event = _gate(team=1, group=50, strip=6, op="add", n=17, seen=0,
+                  crossers=[101], added=1, before=1, after=2, cap=48)
+    soldiers = [_enemy(101, hp=300, kind=1), _enemy(999, hp=300, kind=1)]
+    state = _state(groups=[_group(50, soldiers, kind=1)], blitz=True)
+    assert InvariantTracker().check(state, [event]) == []
+    plain_violations = InvariantTracker().check(_state(groups=[_group(50, soldiers, kind=1)]), [event])
+    assert any("add added" in violation for violation in plain_violations)
+
+    zero = _gate(team=1, group=51, strip=6, op="add", n=1, seen=0,
+                 crossers=[201], added=0, before=1, after=1, cap=4)
+    boss_state = _state(groups=[_group(51, [_enemy(201, hp=3000, kind=3)], kind=3)], blitz=True)
+    assert InvariantTracker().check(boss_state, [zero]) == []
+
+
+def test_merge_replays_host_growth_without_group_destroyed() -> None:
+    host = _group(50, [_enemy(101)], kind=0)
+    merged = _group(50, [_enemy(101 + i) for i in range(5)], kind=0)
+    event = {"type": "merge", "tick": 10, "into": 50, "from": 51, "count": 4}
+    # The joiner was not previously seen, so its four soldiers are added to living.
+    tracker = InvariantTracker()
+    assert tracker.check(_state(groups=[host]), []) == []
+    assert tracker.check(_state(groups=[merged]), [event]) == []
+    # If the joiner was already counted, the merge must not add its count twice.
+    joiner = _group(51, [_enemy(201 + i) for i in range(4)], kind=0)
+    initial = _state(groups=[host, joiner])
+    final = _state(groups=[_group(50, [_enemy(101)] + [_enemy(201 + i) for i in range(4)], kind=0)])
+    tracker = InvariantTracker()
+    assert tracker.check(initial, []) == []
+    assert tracker.check(final, [event]) == []
+
+
+def test_clash_kill_events_need_no_hit_event_and_bounty_adds_allies() -> None:
+    enemy = _group(50, [_enemy(101)], kind=0)
+    tracker = InvariantTracker()
+    assert tracker.check(_state(groups=[enemy], blitz=True), []) == []
+    kill = {"type": "kill", "tick": 10, "id": 101, "team": 1}
+    assert tracker.check(_state(groups=[], blitz=True, kills=1), [kill]) == []
+
+    tracker = InvariantTracker()
+    initial = _state()
+    assert tracker.check(initial, []) == []
+    recruits = [_ally(i + 1) for i in range(5)]
+    assert tracker.check(_state(allies=recruits), [{"type": "bounty", "tick": 10, "allies": 3}]) == []
 
 
 def test_event_checks_match_fields() -> None:
