@@ -69,8 +69,9 @@ const WEAPON_DAMAGE: Array[int] = [10, 10, 10, 40]
 const WEAPON_TICKS := 900  # a pickup's weapon lasts this long, then the army returns to the rifle
 const PICKUP_W := 2400  # pickup lane width in x
 ## ADR-0020: difficulty follows the wave and the player's army, so a capped army can't coast.
-const HP_GROWTH_PCT := 15  # enemy hp = KIND_HP * (100 + HP_GROWTH_PCT * max(wave - 1, 0)) / 100
+const HP_GROWTH_PCT := 10  # enemy hp = KIND_HP * (100 + HP_GROWTH_PCT * max(wave - 1, 0)) / 100
 const ARMY_BUDGET_DIV := 8  # generated grunt budget += allies * (1 + wave) / ARMY_BUDGET_DIV
+const ARMY_BUDGET_WAVES := 5  # ADR-0022: the army term stops growing after this wave (no wave-9 wall)
 const SUB_ARMY_DIV := 4  # a generated sub panel's n += allies / SUB_ARMY_DIV
 const MUL3_WAVE := 4  # x3 panels appear from this wave (0-based); before it every mul is x2
 
@@ -104,6 +105,25 @@ const KIND_TRACK_SPEED: Array[int] = [38, 22, 12, 0, 0]
 const FRENZY_STREAK := 4
 const FRENZY_TICKS := 240
 const FRENZY_SQUAD_SPEED := 250
+
+## ADR-0022 Crossroads (blitz only). Clash: while a group is engaged every soldier of both sides
+## pushes. Per tick each ally adds CLASH_ALLY centi-hp to the ally pool (x3/2 in FRENZY), each engaged
+## enemy soldier adds KIND_CLASH[kind]; pools kill the other side front-first (slot order).
+const CLASH_ALLY := 30
+const KIND_CLASH: Array[int] = [10, 50, 120, 400, 0]
+## Forks: once a forks game's wave has spawned every event, the fork for the next wave spawns at
+## STRIP_SPAWN_Z (spaced like a strip); the next wave starts only after the army has crossed it.
+const FORK_FROM_WAVE := 1  # the first wave that has a route (its fork spawns during wave FORK_FROM_WAVE - 1)
+const FORK_THREE_WAVE := 4  # three routes from this wave (0-based), two before
+const SAFE := 0
+const RICH := 1
+const ARMORY := 2
+const AMBUSH := 3
+const BOUNTY := 4
+const ROUTE_NAMES: Array[String] = ["safe", "rich", "armory", "ambush", "bounty"]
+const ROUTE_BUDGET_PCT: Array[int] = [65, 125, 75, 145, 70]
+const BOUNTY_ALLIES := 25  # a BOUNTY target pays max(BOUNTY_ALLIES, allies / 3) recruits and FRENZY
+const ARMORY_WEAPON_TICKS := 1800  # the ARMORY pickup lasts twice as long (carries into the next wave)
 
 static func kind_hp(kind: int, wave: int) -> int:
 	return KIND_HP[kind] * (100 + HP_GROWTH_PCT * maxi(wave - 1, 0)) / 100

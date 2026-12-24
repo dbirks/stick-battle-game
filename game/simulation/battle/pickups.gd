@@ -14,8 +14,9 @@ static func update(state: BattleState) -> void:
 		if i < cols:
 			front_x.append(xs[i])
 	var kept: Array[Pickup] = []
+	var road: int = state.road_speed()  # ADR-0022: 0 while clashing
 	for pickup: Pickup in state.pickups:
-		pickup.z -= state.march_speed
+		pickup.z -= road
 		if pickup.z > BattleRules.ALLY_FRONT_Z:
 			kept.append(pickup)
 			continue
@@ -26,6 +27,6 @@ static func update(state: BattleState) -> void:
 				break
 		if taken:
 			state.weapon = pickup.weapon
-			state.weapon_ticks = BattleRules.WEAPON_TICKS
+			state.weapon_ticks = pickup.ticks
 		state.emit("pickup", {"id": pickup.id, "weapon": pickup.weapon, "taken": taken})
 	state.pickups = kept

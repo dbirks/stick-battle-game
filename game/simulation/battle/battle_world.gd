@@ -18,6 +18,8 @@ func reset(seed: int, fixture: Dictionary = {}) -> void:
 	state.march_speed = int(fixture.get("march_speed", default_march))
 	# ADR-0021: generated games play by the blitz rules; a fixture opts in with "blitz": true.
 	state.blitz = bool(fixture.get("blitz", not fixture.has("waves")))
+	# ADR-0022: generated blitz games have route forks; a fixture opts in with "forks": true.
+	state.forks = state.blitz and bool(fixture.get("forks", not fixture.has("waves")))
 	var count: int = int(fixture.get("allies", BattleRules.START_ALLIES))
 	for i: int in count:
 		state.allies.add(state.new_id(), state.squad_x, BattleRules.ALLY_FRONT_Z, BattleRules.ALLY_HP)
@@ -41,6 +43,7 @@ func step() -> Array[Dictionary]:
 	Pickups.update(state)
 	Formation.assign_slots(state)
 	Melee.update(state)
+	Clash.update(state)
 	Formation.move_soldiers(state)
 	Fire.update(state)
 	Shells.update(state)
@@ -62,7 +65,7 @@ static func parse_fixture(value: Variant) -> Dictionary:
 	var src: Dictionary = value
 	var out: Dictionary = {}
 	for key: Variant in src.keys():
-		if not (key in ["allies", "squad_x", "waves", "march_speed", "blitz"]):
+		if not (key in ["allies", "squad_x", "waves", "march_speed", "blitz", "forks"]):
 			return {"error": "unknown fixture key %s" % str(key)}
 	if src.has("allies"):
 		if not _is_int(src["allies"]) or int(src["allies"]) < 1 or int(src["allies"]) > BattleRules.ARMY_CAP:
@@ -80,6 +83,10 @@ static func parse_fixture(value: Variant) -> Dictionary:
 		if typeof(src["blitz"]) != TYPE_BOOL:
 			return {"error": "blitz must be true or false"}
 		out["blitz"] = bool(src["blitz"])
+	if src.has("forks"):
+		if typeof(src["forks"]) != TYPE_BOOL:
+			return {"error": "forks must be true or false"}
+		out["forks"] = bool(src["forks"])
 	if src.has("waves"):
 		if typeof(src["waves"]) != TYPE_ARRAY or (src["waves"] as Array).size() > 50:
 			return {"error": "waves must be an array of at most 50 waves"}

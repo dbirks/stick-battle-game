@@ -41,6 +41,13 @@ static func move_squad(state: BattleState) -> void:
 		state.squad_x = clampi(state.squad_x, half_w, BattleRules.TRACK_W - half_w)
 
 static func march_groups(state: BattleState) -> void:
+	# ADR-0022: the earliest group already engaged hosts blitz merges (groups are in id order).
+	var host: EnemyGroup = null
+	for g: EnemyGroup in state.groups:
+		if g.engaged:
+			host = g
+			break
+	var joins: Array = []
 	for g: EnemyGroup in state.groups:
 		if g.kind == BattleRules.GUNNER:
 			# ADR-0021: gunners march to GUNNER_STAND_Z, never engage, and there drift toward a post
@@ -63,7 +70,27 @@ static func march_groups(state: BattleState) -> void:
 		if g.z <= BattleRules.CONTACT_Z:
 			g.z = BattleRules.CONTACT_Z
 			g.engaged = true
-			state.emit("engage", {"group": g.id})
+			if state.blitz and host != null:
+				# ADR-0022: a horde that reaches a clash joins it: one group, one count, one callout.
+				joins.append([host, g])
+			else:
+				if host == null:
+					host = g
+				state.emit("engage", {"group": g.id})
+	if joins.is_empty():
+		return
+	for pair: Array in joins:
+		Clash.merge(state, pair[0] as EnemyGroup, pair[1] as EnemyGroup)
+	var kept: Array[EnemyGroup] = []
+	for g: EnemyGroup in state.groups:
+		var gone: bool = false
+		for pair: Array in joins:
+			if pair[1] == g:
+				gone = true
+				break
+		if not gone:
+			kept.append(g)
+	state.groups = kept
 
 ## ADR-0021 evasion: a group inside the army's fire lanes (closer in x than the two half-widths
 ## plus EVADE_MARGIN) slides out toward the nearer side that has room, at most KIND_TRACK_SPEED

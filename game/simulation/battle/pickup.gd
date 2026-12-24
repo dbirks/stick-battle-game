@@ -6,6 +6,7 @@ var z: int
 var x0: int
 var x1: int
 var weapon: int
+var ticks: int = BattleRules.WEAPON_TICKS  # ADR-0022: ARMORY pickups last ARMORY_WEAPON_TICKS
 
 func _init(p_id: int, p_z: int, p_x: int, p_weapon: int) -> void:
 	id = p_id
@@ -15,4 +16,6 @@ func _init(p_id: int, p_z: int, p_x: int, p_weapon: int) -> void:
 	weapon = p_weapon
 
 func row() -> Array:
+	if ticks != BattleRules.WEAPON_TICKS:
+		return [id, z, x0, x1, weapon, ticks]
 	return [id, z, x0, x1, weapon]

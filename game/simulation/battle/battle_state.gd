@@ -25,6 +25,15 @@ var blitz: bool = false
 var streak: int = 0  # consecutive good gates (and sabotages) toward FRENZY; blitz only
 var frenzy_ticks: int = 0  # ticks of FRENZY left; blitz only
 var shells: ShellList = ShellList.new()  # gunner shells (ADR-0021)
+## ADR-0022 Crossroads (blitz only): clash pool remainders (centi-hp), the route fork on the road
+## (null when none) and the route of the current wave (-1 before the fork is crossed or without forks).
+var clash_ally_pool: int = 0
+var clash_enemy_pool: int = 0
+var forks: bool = false  # generated blitz games (or a fixture with "forks": true) have route forks
+var fork: RouteFork = null
+var route: int = -1  # picked at the last fork, consumed when the next wave starts
+var wave_route: int = -1  # the route of the running wave
+var bounty_id: int = -1  # soldier id of the BOUNTY boss of this wave, -1 if none
 var weapon_ticks: int = 0  # ticks left on a pickup weapon; at 0 the army has the rifle
 var kills: int = 0
 var ally_losses: int = 0
@@ -32,6 +41,19 @@ var fixture_waves: Array = []
 var pending: Array[Dictionary] = []
 var wave_group_ids: Array[int] = []
 var events: Array[Dictionary] = []
+
+## ADR-0022: the road stops while a blitz group is engaged (gunners never engage).
+func clashing() -> bool:
+	if not blitz:
+		return false
+	for g: EnemyGroup in groups:
+		if g.engaged:
+			return true
+	return false
+
+## Per-tick z step of strips, pickups and the fork: 0 while clashing (ADR-0022).
+func road_speed() -> int:
+	return 0 if clashing() else march_speed
 
 func new_id() -> int:
 	var id: int = next_id
@@ -79,8 +101,27 @@ func remove_dead() -> void:
 		clear_foes(allies, dead_ids)
 		for g: EnemyGroup in groups:
 			clear_foes(g.soldiers, dead_ids)
+	if bounty_id != -1 and dead_ids.has(bounty_id):
+		_pay_bounty()
 	if allies.is_empty():
 		set_defeat()
+
+## ADR-0022: the BOUNTY boss died; recruits join at the back of the army (gate = last strip crossed).
+func _pay_bounty() -> void:
+	bounty_id = -1
+	var n: int = mini(maxi(BattleRules.BOUNTY_ALLIES, allies.size() / 3), BattleRules.ARMY_CAP - allies.size())
+	if not allies.is_empty():
+		frenzy_ticks = BattleRules.FRENZY_TICKS
+		streak = 0
+		emit("frenzy", {"ticks": frenzy_ticks})
+	if allies.is_empty() or n <= 0:
+		emit("bounty", {"allies": 0})
+		return
+	var gate_id: int = allies.gate[allies.size() - 1]
+	var back_z: int = allies.z[allies.size() - 1]
+	for i: int in n:
+		allies.add(new_id(), squad_x, back_z, BattleRules.ALLY_HP, BattleRules.GRUNT, gate_id)
+	emit("bounty", {"allies": n})
 
 func _remove_dead_from(t: Troops, dead_ids: Dictionary) -> void:
 	if not t.any_dead():
@@ -152,4 +193,15 @@ func canonical() -> Dictionary:
 		out["frenzy_ticks"] = frenzy_ticks
 	if not shells.is_empty():
 		out["shells"] = shells.rows()
+	# ADR-0022: Crossroads keys only when not default.
+	if clash_ally_pool != 0 or clash_enemy_pool != 0:
+		out["clash_pool"] = [clash_ally_pool, clash_enemy_pool]
+	if forks:
+		out["forks"] = true
+		out["route"] = route
+		out["wave_route"] = wave_route
+	if fork != null:
+		out["fork"] = fork.row()
+	if bounty_id != -1:
+		out["bounty_id"] = bounty_id
 	return out

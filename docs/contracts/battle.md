@@ -378,3 +378,24 @@ Commands: `make test-gd`, or one file with `.tools/godot/4.7.2/godot --headless 
   - **Flip and golden:** from wave 2, one flip panel per wave; golden with a 1-in-2 chance on the next strip.
   - **Slide:** from wave 3, a 1-in-2 chance per strip.
   - The authoritative draw order is `Waves._generate`.
+
+## Crossroads (ADR-0022)
+
+[ADR-0022](../adr/0022-crossroads-clash-forks.md) is the source; code in `clash.gd`, `route_fork.gd`, `formation.gd`, `waves.gd`, `gates.gd`, `pickups.gd`, `battle_state.gd`. Blitz games only; plain fixtures are unchanged.
+
+- **Clash (tick step 7b, `Clash.update`, after Melee):** while any group is engaged, `clash_ally_pool += living allies * CLASH_ALLY` (30; x3/2 in FRENZY) and `clash_enemy_pool += sum over engaged living enemy soldiers of KIND_CLASH[kind]` ([10, 50, 120, 400, 0]), in centi-hp. The ally pool damages engaged groups in group order, each soldier in index (slot) order, `min(pool / 100, hp)` at a time; the enemy pool damages allies the same way. Remainders carry; an ally pool left over after every engaged enemy took damage is dropped; with no engaged group both pools reset to 0. Canonical `clash_pool: [ally, enemy]` only when either is non-zero.
+- **The road stops:** `state.clashing()` is true while a blitz group is engaged; `state.road_speed()` is 0 then, else `march_speed`. Strips and pickups move by `road_speed()`. `Waves.update` returns at once while clashing (no fork motion, gap countdown, spawning or `wave_tick`). Groups keep marching. **View: scroll the road and scenery by `road_speed()`, not `march_speed`.**
+- **Merge (step 4):** the earliest already-engaged group is the host. A blitz group that reaches `CONTACT_Z` while a host exists is engaged and merged into it at the end of step 4 (`Clash.merge`): soldiers appended with id, x, z, hp, cd, foe, kind, gate kept; the host takes the joiner's kind when its `KIND_SIZE` is larger; the host joins `wave_group_ids` if the joiner was in it; the joiner leaves `groups`. Emits `merge {into, from, count}` instead of `engage`. A group may hold mixed soldier kinds: draw each soldier by `soldiers.kind[i]`.
+- **Forks:** `state.forks` (generated blitz games, or fixture `"forks": true`). Once a wave has emitted all its events and no fork or picked route exists, and no strip is too close (`_strip_too_close`), a `RouteFork` spawns at `STRIP_SPAWN_Z` with 2 distinct routes (3 when `wave + 1 >= FORK_THREE_WAVE` 4), drawn by `rng`, emitting `fork_spawn {id, routes}`. The fork moves by `march_speed` inside `Waves.update`; at `z <= ALLY_FRONT_Z` the route at `route_index_at(squad_x)` (equal-width signs over the track) is taken: `state.route = routes[i]`, `route {id, route, index}`, fork removed. The next wave does not start while a fork is on the road. At wave start `wave_route = route`, `route = -1`. Canonical (forks games) adds `forks`, `route`, `wave_route`, and `fork: [id, z, routes]` while one exists.
+- **Routes** (`ROUTE_NAMES` safe, rich, armory, ambush, bounty), applied by `_generate` to the wave they start:
+  - budget x `ROUTE_BUDGET_PCT` [60, 125, 100, 150, 90] %;
+  - SAFE: one strip fewer, no regular gunner group; RICH: two more strips and always a golden panel;
+  - ARMORY: brutes doubled (and present from wave 0), plus a heavy or spread pickup at t 20;
+  - AMBUSH: an extra gunner group at t 40 (`min(4, 2 + w / 3)`), and the streak starts at `FRENZY_STREAK - 1`;
+  - BOUNTY: one bounty target at t 30, x 5000 (brute before wave 3, giant before wave 6, then boss), event flag `"bounty": true`. `state.bounty_id` is its soldier id; when it dies `remove_dead` adds `min(BOUNTY_ALLIES 40 + 4 * wave, ARMY_CAP - allies)` allies at the back (`squad_x`, last ally's z and gate) and emits `bounty {allies}`. Canonical `bounty_id` only when set.
+- **Balance (ADR-0022):** `HP_GROWTH_PCT` 10 (was 15); the army budget term is `army * (1 + min(w, ARMY_BUDGET_WAVES 5)) / 8`; base budget `6 + 6w + 3w²`; in blitz an enemy of a non-grunt kind crossing an add gate gains `n * 30 / KIND_HP[kind]` soldiers (a brute through +17 gains 1).
+
+## File ownership (v6 Crossroads)
+
+- Orchestrator: everything under `game/simulation/`, this contract, ADR-0022, `test_crossroads.gd`, `test_battle_world.gd`.
+- Workers: per their brief only.

@@ -64,7 +64,7 @@ static func update(state: BattleState) -> void:
 	var group_count: int = state.groups.size()
 	for gi: int in range(group_count):
 		var g: EnemyGroup = state.groups[gi]
-		var data: Array = _group_data(g.soldiers, zs, bn, g.kind, span)
+		var data: Array = _group_data(g.soldiers, zs, bn, g.hit_kind(), span)
 		bucket_indexes.append(data[0])
 		bounds.append(data[1])
 		hp_locals.append(g.soldiers.hp.duplicate())
@@ -477,7 +477,7 @@ static func _hit_ctx(groups: Array[EnemyGroup], bucket_indexes: Array[Dictionary
 		ids_all.append(t.id)
 		kinds_all.append(t.kind)
 		hps_all.append(hp_locals[gi])
-		rs.append(BattleRules.KIND_RADIUS[g.kind])
+		rs.append(BattleRules.KIND_RADIUS[g.hit_kind()])
 	return [gids, lists, minbs, boxes, zs_all, xs_all, ids_all, kinds_all, hps_all, rs]
 
 ## Returns (ctx slot << GROUP_SHIFT) | soldier index of the first living enemy in hit

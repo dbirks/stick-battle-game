@@ -26,8 +26,9 @@ static func on_strip_spawned(state: BattleState, strip: GateStrip) -> void:
 
 static func update(state: BattleState) -> void:
 	var kept: Array[GateStrip] = []
+	var road: int = state.road_speed()  # ADR-0022: 0 while clashing
 	for strip: GateStrip in state.strips:
-		strip.z -= state.march_speed
+		strip.z -= road
 		_resolve_strip(state, strip)
 		# Despawn: below DESPAWN_Z and past the deepest ally, so a deep army is fully swept.
 		if strip.z < BattleRules.DESPAWN_Z and _sweep_done(state, strip):
@@ -255,18 +256,27 @@ static func _apply_panels(state: BattleState, strip: GateStrip, t: Troops, team:
 					break  # the cap's room ran out; later crossers gain nothing
 				var cx: int = t.x[idx]
 				var cz: int = t.z[idx]
+				# ADR-0022: a merged group can mix kinds; a clone copies its crosser's kind.
+				var ck: int = t.kind[idx]
+				var chp: int = BattleRules.kind_hp(ck, state.wave) if enemy else hp
 				for c: int in clones:
-					t.add(state.new_id(), cx, cz, hp, kind, strip.id)
+					t.add(state.new_id(), cx, cz, chp, ck, strip.id)
 				added += clones
 				room_left -= clones
 		elif op == "add":
-			if seen_before == 0 and room > 0:
-				added = mini(n, room)
+			# ADR-0022 (blitz): big enemies gain grunt-hp worth of soldiers (a brute through +17 gains 1).
+			var gain: int = n
+			var ak: int = t.kind[pc[0]]
+			if enemy and state.blitz and ak != BattleRules.GRUNT:
+				gain = n * BattleRules.KIND_HP[BattleRules.GRUNT] / BattleRules.KIND_HP[ak]
+			if seen_before == 0 and room > 0 and gain > 0:
+				added = mini(gain, room)
 				var first: int = pc[0]
 				var ax: int = t.x[first]
 				var az: int = t.z[first]
+				var ahp: int = BattleRules.kind_hp(ak, state.wave) if enemy else hp
 				for a: int in added:
-					t.add(state.new_id(), ax, az, hp, kind, strip.id)
+					t.add(state.new_id(), ax, az, ahp, ak, strip.id)
 		seen[p] = seen_before + pc.size()
 		var after: int = before + added - removed_ids.size()
 		var gate_event: Dictionary = {

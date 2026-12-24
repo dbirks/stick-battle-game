@@ -4,14 +4,47 @@ class_name Waves extends RefCounted
 
 ## Tick-order step 3. Start a wave when the gap reaches zero, then emit due events.
 static func update(state: BattleState) -> void:
+	# ADR-0022: the road and the wave clock stop while a blitz group is engaged.
+	if state.clashing():
+		return
+	_move_fork(state)
 	if state.wave_tick == -1:
 		state.gap_remaining -= 1
 		if state.gap_remaining > 0:
 			return
 		state.gap_remaining = 0
+		if state.fork != null:
+			return  # the next wave waits for the army to take a route
 		_start_wave(state)
 	_emit_due(state)
+	if state.forks and state.pending.is_empty() and state.fork == null and state.route == -1 \
+			and state.wave + 1 >= BattleRules.FORK_FROM_WAVE and not _strip_too_close(state):
+		_spawn_fork(state)
 	state.wave_tick += 1
+
+## ADR-0022: the fork for the next wave, 2 routes (3 from FORK_THREE_WAVE), distinct, drawn in order.
+static func _spawn_fork(state: BattleState) -> void:
+	var k: int = 3 if state.wave + 1 >= BattleRules.FORK_THREE_WAVE else 2
+	var left: Array[int] = []
+	for r: int in BattleRules.ROUTE_NAMES.size():
+		left.append(r)
+	var routes: Array[int] = []
+	for _i: int in k:
+		routes.append(left.pop_at(state.rng.next() % left.size()))
+	state.fork = RouteFork.new(state.new_id(), BattleRules.STRIP_SPAWN_Z, routes)
+	state.emit("fork_spawn", {"id": state.fork.id, "routes": routes.duplicate()})
+
+## The fork moves with the road; when it reaches the army front the route under squad_x is taken.
+static func _move_fork(state: BattleState) -> void:
+	if state.fork == null:
+		return
+	state.fork.z -= state.march_speed
+	if state.fork.z > BattleRules.ALLY_FRONT_Z:
+		return
+	var i: int = state.fork.route_index_at(state.squad_x)
+	state.route = state.fork.routes[i]
+	state.emit("route", {"id": state.fork.id, "route": state.route, "index": i})
+	state.fork = null
 
 static func _start_wave(state: BattleState) -> void:
 	var wave_def: Dictionary
@@ -21,6 +54,14 @@ static func _start_wave(state: BattleState) -> void:
 		if state.blitz:
 			# ADR-0021: each generated wave of a blitz game marches faster.
 			state.march_speed = mini(BattleRules.MARCH_START + BattleRules.MARCH_RAMP * state.wave, BattleRules.MARCH_MAX)
+		# ADR-0022: the route picked at the last fork shapes this wave.
+		state.wave_route = state.route
+		state.route = -1
+		if state.wave_route == BattleRules.AMBUSH:
+			# ADR-0022 (review): the ambush road opens in a long FRENZY.
+			state.streak = 0
+			state.frenzy_ticks = BattleRules.FRENZY_TICKS * 3 / 2
+			state.emit("frenzy", {"ticks": state.frenzy_ticks})
 		wave_def = {"events": _generate(state)}
 	var new_pending: Array[Dictionary] = []
 	for ev: Variant in wave_def["events"]:
@@ -97,6 +138,8 @@ static func _spawn_group(state: BattleState, ev: Dictionary) -> void:
 		var off: Vector2i = Formation.slot_offset(i, count, size)
 		group.soldiers.add(state.new_id(), x + off.x, BattleRules.SPAWN_Z + off.y,
 			BattleRules.kind_hp(kind, state.wave), kind)
+	if bool(ev.get("bounty", false)):
+		state.bounty_id = group.soldiers.id[0]
 	state.emit("group_spawn", {"id": gid, "count": count, "x": x})
 
 static func _spawn_strip(state: BattleState, panels: Array, slide: Array = []) -> void:
@@ -114,6 +157,7 @@ static func _spawn_pickup(state: BattleState, ev: Dictionary) -> void:
 	var weapon: int = BattleRules.WEAPON_NAMES.find(String(ev["weapon"]))
 	var id: int = state.new_id()
 	var pickup: Pickup = Pickup.new(id, BattleRules.STRIP_SPAWN_Z, int(ev["x"]), weapon)
+	pickup.ticks = int(ev.get("ticks", BattleRules.WEAPON_TICKS))
 	state.pickups.append(pickup)
 	state.emit("pickup_spawn", {"id": id, "weapon": weapon})
 
@@ -137,7 +181,10 @@ static func _generate(state: BattleState) -> Array:
 	var army: int = state.allies.size()
 	var blitz: bool = state.blitz
 	var march: int = state.march_speed
-	var budget: int = 8 + 6 * w + 3 * w * w + state.rng.next() % 4 + army * (1 + w) / BattleRules.ARMY_BUDGET_DIV
+	var budget: int = 4 + 8 * w + 3 * w * w + state.rng.next() % 4 + army * (1 + mini(w, BattleRules.ARMY_BUDGET_WAVES)) / BattleRules.ARMY_BUDGET_DIV
+	var route: int = state.wave_route
+	if route >= 0:
+		budget = maxi(4, budget * BattleRules.ROUTE_BUDGET_PCT[route] / 100)
 	var group_count: int = maxi(1 + state.rng.next() % mini(3, 1 + w / 2),
 		(budget + BattleRules.GROUP_CAP - 1) / BattleRules.GROUP_CAP)
 	var events: Array = []
@@ -154,9 +201,10 @@ static func _generate(state: BattleState) -> Array:
 		var t: int = lead + gi * (40 + state.rng.next() % 41)  # ADR-0019 (was 60 + % 61)
 		var count: int = base + (1 if gi < extra else 0)
 		events.append({"t": t, "kind": "group", "count": count, "x": x, "speed": speed, "enemy": "grunt"})
-	if w >= 2:
+	if w >= 2 or route == BattleRules.ARMORY:
 		var brute_x: int = 1500 + state.rng.next() % 7001
-		events.append({"t": 60, "kind": "group", "count": mini(12, w - 1),
+		var brutes: int = maxi(1, w - 1) * (2 if route == BattleRules.ARMORY else 1)
+		events.append({"t": 60, "kind": "group", "count": mini(BattleRules.KIND_GROUP_CAP[BattleRules.BRUTE], brutes),
 			"x": brute_x, "speed": _kind_speed(BattleRules.BRUTE, march, blitz), "enemy": "brute"})
 	if w >= 5:
 		var giant_x: int = 1500 + state.rng.next() % 7001
@@ -165,7 +213,16 @@ static func _generate(state: BattleState) -> Array:
 	if w % 5 == 4:
 		events.append({"t": 140, "kind": "group", "count": 1, "x": 5000,
 			"speed": _kind_speed(BattleRules.BOSS, march, blitz), "enemy": "boss"})
-	if blitz and w >= 2:
+	if route == BattleRules.BOUNTY:
+		# ADR-0022: the bounty target leads the wave; killing it pays BOUNTY_ALLIES.
+		var target: int = BattleRules.BRUTE if w < 3 else (BattleRules.GIANT if w < 6 else BattleRules.BOSS)
+		events.append({"t": 30, "kind": "group", "count": 1, "x": 5000,
+			"speed": _kind_speed(target, march, blitz), "enemy": BattleRules.KIND_NAMES[target], "bounty": true})
+	if route == BattleRules.AMBUSH:
+		var ambush_x: int = 1500 + state.rng.next() % 7001
+		events.append({"t": 40, "kind": "group", "count": mini(BattleRules.KIND_GROUP_CAP[BattleRules.GUNNER], 2 + w / 3),
+			"x": ambush_x, "speed": _kind_speed(BattleRules.GUNNER, march, blitz), "enemy": "gunner"})
+	if blitz and w >= 2 and route != BattleRules.SAFE:
 		var gunner_x: int = 1500 + state.rng.next() % 7001
 		events.append({"t": 80, "kind": "group", "count": mini(BattleRules.KIND_GROUP_CAP[BattleRules.GUNNER], 1 + w / 3),
 			"x": gunner_x, "speed": _kind_speed(BattleRules.GUNNER, march, blitz), "enemy": "gunner"})
@@ -175,11 +232,17 @@ static func _generate(state: BattleState) -> Array:
 	var golden_si: int = -1
 	if blitz:
 		strip_count = 3 + mini(3, w / 2)
+		if route == BattleRules.SAFE:
+			strip_count -= 1
+		elif route == BattleRules.RICH:
+			strip_count += 1
 		strip_gap = maxi(52, 84 - 3 * w)
-		if w >= 2:
+		if w >= 2 and route != BattleRules.SAFE:
 			flip_si = state.rng.next() % strip_count
 			if state.rng.next() % 2 == 0:
 				golden_si = (flip_si + 1) % strip_count
+		if (route == BattleRules.RICH or route == BattleRules.AMBUSH) and golden_si == -1:
+			golden_si = strip_count - 1 if flip_si != strip_count - 1 else 0
 	for si: int in range(strip_count):
 		var t: int = 20 + si * strip_gap  # ADR-0019 (was 30 + si * 150); ADR-0021 blitz cadence
 		var panel_count: int = 2 if w < 2 else 3
@@ -187,7 +250,7 @@ static func _generate(state: BattleState) -> Array:
 		var has_mul: bool = false
 		for _pi: int in range(panel_count - 1):
 			var r: int = state.rng.next() % 10
-			if r < 6 or has_mul:
+			if r < 6 or has_mul or route == BattleRules.SAFE:
 				panels.append(["add", 3 + 2 * w + state.rng.next() % (8 + 2 * w)])
 			else:
 				var m3: int = state.rng.next() % 2  # drawn every time, so the RNG order doesn't depend on the wave
@@ -203,7 +266,9 @@ static func _generate(state: BattleState) -> Array:
 			bad = ["div", 2]
 		else:
 			bad = ["div", 3 if w >= 4 else 2]
-		if blitz and w >= 4 and panel_count == 3 and state.rng.next() % 3 == 0 and si != flip_si and si != golden_si:
+		if route == BattleRules.SAFE:
+			bad = ["sub", 2 + w]  # ADR-0022: the safe road's wrong pick only nicks the army
+		if blitz and w >= 4 and panel_count == 3 and route != BattleRules.SAFE and state.rng.next() % 3 == 0 and si != flip_si and si != golden_si:
 			# ADR-0021: two bad panels, never two divisions: the second good panel becomes a sub.
 			# Never on the flip or golden strip, whose good panel can turn bad or be stolen.
 			panels[1] = ["sub", 3 + w + army / BattleRules.SUB_ARMY_DIV]
@@ -218,9 +283,14 @@ static func _generate(state: BattleState) -> Array:
 			var op: String = String(panels[j][0])
 			panels[j] = {"op": op, "n": 3 if op == "mul" else int(panels[j][1]) * 3 / 2, "golden": true}
 		var ev: Dictionary = {"t": t, "kind": "strip", "panels": panels}
-		if blitz and w >= 3 and state.rng.next() % 2 == 0:
+		if blitz and route == BattleRules.RICH:
+			ev["slide"] = [mini(1300, 700 + 100 * w), maxi(130, 200 - 8 * w)]  # the rich road's gates move
+		elif blitz and w >= 3 and state.rng.next() % 2 == 0:
 			ev["slide"] = [mini(1300, 600 + 100 * (w - 3)), maxi(130, 200 - 8 * (w - 3))]
 		events.append(ev)
+	if route == BattleRules.ARMORY:
+		var armory_weapon: String = "heavy" if state.rng.next() % 2 == 0 else "spread"
+		events.append({"t": 20, "kind": "pickup", "x": 3500 + state.rng.next() % 3001, "weapon": armory_weapon, "ticks": BattleRules.ARMORY_WEAPON_TICKS})
 	if w >= 1:
 		var weapon: String = String(BattleRules.WEAPON_NAMES[1 + state.rng.next() % 3])
 		var pickup_x: int = 1500 + state.rng.next() % 7001

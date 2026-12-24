@@ -27,7 +27,7 @@ func _tick(st: BattleState) -> void:
 ## when a later arithmetic operation makes its value irrelevant (the first group's t).
 func _expected_wave(w: int, rng: Xorshift32, army: int) -> Array:
 	var events: Array = []
-	var budget: int = 8 + 6 * w + 3 * w * w + rng.next() % 4 + army * (1 + w) / BattleRules.ARMY_BUDGET_DIV
+	var budget: int = 4 + 8 * w + 3 * w * w + rng.next() % 4 + army * (1 + mini(w, BattleRules.ARMY_BUDGET_WAVES)) / BattleRules.ARMY_BUDGET_DIV
 	var group_count: int = maxi(1 + rng.next() % mini(3, 1 + w / 2),
 		(budget + BattleRules.GROUP_CAP - 1) / BattleRules.GROUP_CAP)
 	var base: int = budget / group_count

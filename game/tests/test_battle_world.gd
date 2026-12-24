@@ -11,7 +11,7 @@ func test_reset_shape() -> void:
 	var keys: Array = c.keys()
 	keys.sort()
 	# A generated game plays by the blitz rules (ADR-0021), which add blitz, streak and frenzy_ticks.
-	assert_eq(keys, ["allies", "ally_losses", "blitz", "bullets", "fixture_waves", "frenzy_ticks", "gap_remaining", "groups", "kills", "march_speed", "next_id", "pending", "phase", "pickups", "rng", "schema", "seed", "squad_x", "streak", "strips", "target_x", "tick", "wave", "wave_group_ids", "wave_tick", "weapon", "weapon_ticks"], "keys")
+	assert_eq(keys, ["allies", "ally_losses", "blitz", "bullets", "fixture_waves", "forks", "frenzy_ticks", "gap_remaining", "groups", "kills", "march_speed", "next_id", "pending", "phase", "pickups", "rng", "route", "schema", "seed", "squad_x", "streak", "strips", "target_x", "tick", "wave", "wave_group_ids", "wave_route", "wave_tick", "weapon", "weapon_ticks"], "keys")
 
 func test_same_seed_same_hash() -> void:
 	var a := BattleWorld.new()
@@ -114,8 +114,8 @@ func test_generated_waves_respect_group_cap_and_budget() -> void:
 					assert_true(int(e["count"]) >= 1 and int(e["count"]) <= BattleRules.GROUP_CAP, "wave %d group size %d within 1..GROUP_CAP" % [wave, e["count"]])
 					if String(e.get("enemy", "grunt")) == "grunt":
 						total += int(e["count"])
-			var low: int = 8 + 6 * wave + 3 * wave * wave \
-					+ world.state.allies.size() * (1 + wave) / BattleRules.ARMY_BUDGET_DIV
+			var low: int = 4 + 8 * wave + 3 * wave * wave \
+					+ world.state.allies.size() * (1 + mini(wave, BattleRules.ARMY_BUDGET_WAVES)) / BattleRules.ARMY_BUDGET_DIV
 			assert_true(total >= low and total <= low + 3, "wave %d total %d is the budget" % [wave, total])
 
 
