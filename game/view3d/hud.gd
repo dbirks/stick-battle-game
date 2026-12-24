@@ -1,6 +1,7 @@
 class_name Hud extends CanvasLayer
-## Top bar, gate feedback and start/result screens. Read-only: every displayed
-## number comes from the bound BattleState or the current frame's events.
+## Top bar, gate feedback, Crossroads clash/route feedback and start/result
+## screens. Read-only: every displayed number comes from the bound BattleState
+## or the current frame's events.
 
 signal start_pressed
 signal retry_pressed
@@ -50,6 +51,18 @@ const INCOMING_SECONDS: float = 0.55
 const INCOMING_INTERVAL_TICKS: int = 90
 const STREAK_PULSE_SECONDS: float = 0.30
 const STREAK_PIP_FONT_SIZE: int = 20
+const CLASH_METER_HEIGHT: float = 72.0
+const CLASH_BAR_HEIGHT: float = 26.0
+const CLASH_SLIDE_SPEED: float = 6.0
+const MERGE_WINDOW_TICKS: int = 36
+const MERGE_LINE_TICKS: int = 54
+const FORK_PROMPT_TICKS: int = 90
+const ROUTE_HINT_TICKS: int = 108
+const AUX_BANNER_HEIGHT: float = 36.0
+const ROUTE_HINTS: Array[String] = [
+	"fewer foes, soft gates", "moving gates, gold, more foes", "long big gun, brutes",
+	"gunners! opens in FRENZY", "slay the boss: recruits",
+]
 
 var _world: BattleWorld
 var top_bar: VBoxContainer
@@ -82,6 +95,21 @@ var frenzy_bar: ProgressBar
 var frenzy_banner: Label
 var speed_banner: Label
 var incoming_banner: Label
+var clash_meter_slot: Control
+var clash_meter: Control
+var clash_bar_bg: ColorRect
+var clash_left_fill: ColorRect
+var clash_right_fill: ColorRect
+var clash_split: ColorRect
+var clash_ally_label: Label
+var clash_enemy_label: Label
+var clash_vs_label: Label
+var merge_banner: Label
+var route_chip_row: HBoxContainer
+var next_route_chip: Label
+var wave_route_chip: Label
+var fork_prompt: Label
+var route_hint: Label
 ## BAITED uses the established callout lane, so it cannot overlap pickups/waves.
 var baited_banner: Label
 var confetti: Control
@@ -134,6 +162,14 @@ var _confetti_seed: int = 0
 var _confetti_bursts: int = 0
 var _result_signature: String = ""
 var _best_valid: bool = false
+var _clash_active: bool = false
+var _clash_slide: float = 0.0
+var _clash_ratio: float = 0.5
+var _merge_count: int = 0
+var _merge_window_start_tick: int = -1
+var _merge_until_tick: int = -1
+var _fork_until_tick: int = -1
+var _route_hint_until_tick: int = -1
 
 ## Three reusable labels keep toast churn off the per-frame path. GateToast is
 ## always the newest toast; GateToast2 and GateToast3 are older entries.
@@ -172,6 +208,9 @@ func refresh(events: Array[Dictionary]) -> void:
 	if _world == null:
 		return
 	var s: BattleState = _world.state
+	var was_clashing: bool = _clash_active
+	_clash_active = s.clashing()
+	_expire_crossroads_ticks(s.tick)
 	_expire_toasts()
 	_update_army_pop(s.allies.size())
 	wave_label.text = "Wave %d" % (s.wave + 1)
@@ -185,6 +224,8 @@ func refresh(events: Array[Dictionary]) -> void:
 		weapon_bar.value = clampf(float(s.weapon_ticks) / float(BattleRules.WEAPON_TICKS), 0.0, 1.0)
 	_update_boss_bar(s)
 	_update_blitz_state(s)
+	_update_clash_meter(s)
+	_update_route_chips(s)
 	_check_milestones(s.allies.size())
 	_apply_callout_events(events)
 	_apply_combo_events(events)
@@ -192,8 +233,11 @@ func refresh(events: Array[Dictionary]) -> void:
 	_apply_gate_events(events)
 	_apply_confetti_events(events)
 	_apply_screen_flash_events(events)
+	_apply_crossroads_events(events, was_clashing)
+	_update_route_chips(s)
 	if result_screen.visible:
 		_update_result()
+	_layout_safe_area()
 
 
 func _process(delta: float) -> void:
@@ -201,6 +245,9 @@ func _process(delta: float) -> void:
 	_animate_effects(delta)
 	_animate_blitz(delta)
 	_animate_celebrations(delta)
+	_animate_clash(delta)
+	_animate_crossroads(delta)
+	_layout_safe_area()
 	if _toast_count > 0:
 		for i: int in _toast_count:
 			_toast_remaining[i] = maxf(0.0, _toast_remaining[i] - delta)
@@ -236,6 +283,7 @@ func show_screen(screen: String) -> void:
 			streak_pips.visible = false
 		if frenzy_bar != null:
 			frenzy_bar.visible = false
+		_clear_crossroads_effects()
 	if screen == "start":
 		_clear_confetti()
 	if screen == "result":
@@ -247,6 +295,8 @@ func show_screen(screen: String) -> void:
 		milestone_label.visible = screen == "playing" and _milestone_remaining > 0.0
 	if screen == "playing" and _world != null:
 		_update_blitz_state(_world.state)
+		_update_route_chips(_world.state)
+	_layout_safe_area()
 
 
 func _build() -> void:
@@ -393,6 +443,23 @@ func _build() -> void:
 	weapon_row.add_child(weapon_bar)
 	top_bar.add_child(weapon_row)
 
+	route_chip_row = HBoxContainer.new()
+	route_chip_row.name = "RouteChips"
+	route_chip_row.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	route_chip_row.add_theme_constant_override("separation", 8)
+	route_chip_row.custom_minimum_size = Vector2(0, 26)
+	route_chip_row.visible = false
+	next_route_chip = _make_route_chip("NextRouteChip")
+	wave_route_chip = _make_route_chip("WaveRouteChip")
+	# Current-wave route sits under the wave counter; NEXT sits at the right.
+	route_chip_row.add_child(wave_route_chip)
+	var route_spacer: Control = Control.new()
+	route_spacer.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	route_spacer.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	route_chip_row.add_child(route_spacer)
+	route_chip_row.add_child(next_route_chip)
+	top_bar.add_child(route_chip_row)
+
 	gate_toast_stack = VBoxContainer.new()
 	gate_toast_stack.name = "GateToastStack"
 	gate_toast_stack.mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -415,6 +482,77 @@ func _build() -> void:
 		_toast_ticks.append(0)
 	gate_toast = _toast_labels[0]
 	top_bar.add_child(gate_toast_stack)
+
+	clash_meter_slot = Control.new()
+	clash_meter_slot.name = "ClashMeterSlot"
+	clash_meter_slot.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	clash_meter_slot.custom_minimum_size = Vector2(0, CLASH_METER_HEIGHT)
+	clash_meter_slot.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	clash_meter_slot.clip_contents = true
+	clash_meter_slot.visible = false
+	clash_meter = Control.new()
+	clash_meter.name = "ClashMeter"
+	clash_meter.set_anchors_preset(Control.PRESET_TOP_WIDE)
+	clash_meter.offset_left = 0.0
+	clash_meter.offset_right = 0.0
+	clash_meter.offset_top = 0.0
+	clash_meter.offset_bottom = CLASH_METER_HEIGHT
+	clash_meter.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	clash_meter_slot.add_child(clash_meter)
+	var clash_bg: ColorRect = ColorRect.new()
+	clash_bg.name = "ClashBackground"
+	clash_bg.set_anchors_preset(Control.PRESET_TOP_WIDE)
+	clash_bg.offset_bottom = 26.0 + CLASH_BAR_HEIGHT  # the merge line below floats on the scene
+	clash_bg.color = Color(0.025, 0.035, 0.07, 0.88)
+	clash_bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	clash_meter.add_child(clash_bg)
+	clash_bar_bg = ColorRect.new()
+	clash_bar_bg.name = "ClashBar"
+	clash_bar_bg.anchor_right = 1.0
+	clash_bar_bg.offset_left = 0.0
+	clash_bar_bg.offset_right = 0.0
+	clash_bar_bg.offset_top = 22.0
+	clash_bar_bg.offset_bottom = 22.0 + CLASH_BAR_HEIGHT
+	clash_bar_bg.color = Color("#101522")
+	clash_bar_bg.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	clash_meter.add_child(clash_bar_bg)
+	clash_left_fill = ColorRect.new()
+	clash_left_fill.name = "ClashAllyFill"
+	clash_left_fill.color = Color("#2f7dff")
+	clash_left_fill.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	clash_bar_bg.add_child(clash_left_fill)
+	clash_right_fill = ColorRect.new()
+	clash_right_fill.name = "ClashEnemyFill"
+	clash_right_fill.color = Color("#ff3b3b")
+	clash_right_fill.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	clash_bar_bg.add_child(clash_right_fill)
+	clash_split = ColorRect.new()
+	clash_split.name = "ClashSplit"
+	clash_split.color = Color("#fff4d6")
+	clash_split.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	clash_bar_bg.add_child(clash_split)
+	clash_ally_label = _make_top_label("ClashAllyLabel", "YOU 0")
+	clash_ally_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_LEFT
+	clash_ally_label.add_theme_font_size_override("font_size", 18)
+	clash_ally_label.add_theme_color_override("font_color", Color("#60a5fa"))
+	clash_meter.add_child(clash_ally_label)
+	clash_enemy_label = _make_top_label("ClashEnemyLabel", "0")
+	clash_enemy_label.horizontal_alignment = HORIZONTAL_ALIGNMENT_RIGHT
+	clash_enemy_label.add_theme_font_size_override("font_size", 18)
+	clash_enemy_label.add_theme_color_override("font_color", Color("#ff6b6b"))
+	clash_meter.add_child(clash_enemy_label)
+	clash_vs_label = _make_top_label("ClashVsLabel", "VS")
+	clash_vs_label.add_theme_font_size_override("font_size", 16)
+	clash_vs_label.add_theme_constant_override("outline_size", 4)
+	clash_meter.add_child(clash_vs_label)
+	merge_banner = _make_celebration_label("MergeBanner", "+0 JOIN THE FIGHT",
+			18, 4, Color("#ffd166"))
+	merge_banner.offset_left = 8.0
+	merge_banner.offset_right = -8.0
+	merge_banner.offset_top = 50.0
+	merge_banner.offset_bottom = CLASH_METER_HEIGHT
+	clash_meter.add_child(merge_banner)
+	top_bar.add_child(clash_meter_slot)
 
 	callout_banner = Label.new()
 	callout_banner.name = "CalloutBanner"
@@ -565,6 +703,11 @@ func _build() -> void:
 	incoming_banner = _make_celebration_label("IncomingBanner", "INCOMING!",
 			30, 6, Color("#facc15"))
 	add_child(incoming_banner)
+	fork_prompt = _make_celebration_label("ForkPrompt", "CHOOSE YOUR ROAD",
+			24, 5, Color("#55d6ff"))
+	add_child(fork_prompt)
+	route_hint = _make_celebration_label("RouteHint", "", 20, 4, Color.WHITE)
+	add_child(route_hint)
 
 	show_screen("playing")
 
@@ -890,6 +1033,30 @@ func _make_top_backing(backing_name: String) -> PanelContainer:
 	style.content_margin_bottom = 5.0
 	backing.add_theme_stylebox_override("panel", style)
 	return backing
+
+
+func _make_route_chip(node_name: String) -> Label:
+	var label: Label = _make_top_label(node_name, "")
+	label.add_theme_font_size_override("font_size", 16)
+	label.add_theme_constant_override("outline_size", 2)
+	label.custom_minimum_size = Vector2(0, 24)
+	var style: StyleBoxFlat = StyleBoxFlat.new()
+	style.bg_color = Color(0.025, 0.035, 0.07, 0.88)
+	style.border_color = Color("#ffd166")
+	style.border_width_left = 1
+	style.border_width_top = 1
+	style.border_width_right = 1
+	style.border_width_bottom = 1
+	style.corner_radius_top_left = 8
+	style.corner_radius_top_right = 8
+	style.corner_radius_bottom_left = 8
+	style.corner_radius_bottom_right = 8
+	style.content_margin_left = 8.0
+	style.content_margin_right = 8.0
+	style.content_margin_top = 2.0
+	style.content_margin_bottom = 2.0
+	label.add_theme_stylebox_override("normal", style)
+	return label
 
 
 func _make_bar_style(color: Color) -> StyleBoxFlat:
@@ -1288,6 +1455,126 @@ func _set_pip_row(streak: int, frenzy_ticks: int) -> void:
 			pip.modulate = Color("#ffd166") if lit else Color("#59617a")
 
 
+func _update_clash_meter(s: BattleState) -> void:
+	var enemies: int = 0
+	for group: EnemyGroup in s.groups:
+		if group.engaged:
+			enemies += group.soldiers.size()
+	var allies: int = s.allies.size()
+	var total: int = allies + enemies
+	_clash_ratio = 0.5 if total <= 0 else clampf(float(allies) / float(total), 0.0, 1.0)
+	if clash_ally_label != null:
+		clash_ally_label.text = "YOU %d" % allies
+	if clash_enemy_label != null:
+		clash_enemy_label.text = "%d" % enemies
+	var active: bool = s.clashing() and top_bar != null and top_bar.visible
+	if clash_meter_slot != null:
+		clash_meter_slot.visible = active or _clash_slide > 0.0
+		clash_meter.visible = clash_meter_slot.visible
+	_layout_clash_bar()
+
+
+func _layout_clash_bar() -> void:
+	if clash_bar_bg == null or clash_meter == null:
+		return
+	var width: float = clash_bar_bg.size.x
+	if width <= 0.0:
+		width = clash_meter.size.x
+	if width <= 0.0:
+		width = 500.0
+	var split_x: float = width * _clash_ratio
+	clash_left_fill.position = Vector2.ZERO
+	clash_left_fill.size = Vector2(split_x, CLASH_BAR_HEIGHT)
+	clash_right_fill.position = Vector2(split_x, 0.0)
+	clash_right_fill.size = Vector2(maxf(0.0, width - split_x), CLASH_BAR_HEIGHT)
+	clash_split.position = Vector2(clampf(split_x - 1.0, 0.0, maxf(0.0, width - 2.0)), 0.0)
+	clash_split.size = Vector2(2.0, CLASH_BAR_HEIGHT)
+	clash_ally_label.position = Vector2(8.0, 0.0)
+	clash_ally_label.size = Vector2(maxf(0.0, width * 0.45), 20.0)
+	clash_enemy_label.position = Vector2(width * 0.55, 0.0)
+	clash_enemy_label.size = Vector2(maxf(0.0, width * 0.45), 20.0)
+	clash_vs_label.size = Vector2(36.0, 28.0)
+	clash_vs_label.position = Vector2(clampf(split_x - 18.0, 0.0, maxf(0.0, width - 36.0)), 20.0)
+
+
+func _animate_clash(delta: float) -> void:
+	var target: float = 1.0 if _world != null and _world.state.clashing() \
+			and top_bar != null and top_bar.visible else 0.0
+	if _clash_slide < target:
+		_clash_slide = minf(1.0, _clash_slide + delta * CLASH_SLIDE_SPEED)
+	elif _clash_slide > target:
+		_clash_slide = maxf(0.0, _clash_slide - delta * CLASH_SLIDE_SPEED)
+	var active: bool = target > 0.0 or _clash_slide > 0.0
+	if clash_meter_slot != null:
+		clash_meter_slot.visible = active and top_bar != null and top_bar.visible
+		clash_meter.visible = clash_meter_slot.visible
+		clash_meter.offset_top = (1.0 - _clash_slide) * CLASH_METER_HEIGHT
+		clash_meter.offset_bottom = clash_meter.offset_top + CLASH_METER_HEIGHT
+		clash_meter.modulate = Color(1.0, 1.0, 1.0, _clash_slide)
+	if not active:
+		_clear_merge()
+
+
+func _animate_crossroads(_delta: float) -> void:
+	if _world != null:
+		_expire_crossroads_ticks(_world.state.tick)
+
+
+func _expire_crossroads_ticks(tick: int) -> void:
+	if _merge_until_tick >= 0 and tick >= _merge_until_tick:
+		_clear_merge()
+	if _fork_until_tick >= 0 and tick >= _fork_until_tick:
+		_clear_fork_prompt()
+	if _route_hint_until_tick >= 0 and tick >= _route_hint_until_tick:
+		_clear_route_hint()
+
+
+func _crossroads_tick() -> int:
+	return _world.state.tick if _world != null else 0
+
+
+func _update_route_chips(s: BattleState) -> void:
+	if next_route_chip == null or wave_route_chip == null or route_chip_row == null:
+		return
+	var playing: bool = top_bar != null and top_bar.visible
+	var show_next: bool = playing and s.route >= 0 and s.route < BattleRules.ROUTE_NAMES.size()
+	var show_wave: bool = playing and s.wave_route >= 0 and s.wave_route < BattleRules.ROUTE_NAMES.size()
+	next_route_chip.visible = show_next
+	wave_route_chip.visible = show_wave
+	if show_next:
+		next_route_chip.text = "NEXT: %s" % _route_label(s.route)
+	if show_wave:
+		wave_route_chip.text = _route_label(s.wave_route)
+	route_chip_row.visible = show_next or show_wave
+
+
+static func _route_label(route: int) -> String:
+	if route < 0 or route >= BattleRules.ROUTE_NAMES.size():
+		return "ROAD"
+	return BattleRules.ROUTE_NAMES[route].to_upper()
+
+
+static func _route_hint_text(route: int) -> String:
+	if route < 0 or route >= ROUTE_HINTS.size():
+		return ""
+	return ROUTE_HINTS[route]
+
+
+static func _route_color(route: int) -> Color:
+	match route:
+		BattleRules.SAFE:
+			return Color("#4ade80")
+		BattleRules.RICH:
+			return Color("#ffd166")
+		BattleRules.ARMORY:
+			return Color("#60a5fa")
+		BattleRules.AMBUSH:
+			return Color("#ff6b6b")
+		BattleRules.BOUNTY:
+			return Color("#fbbf24")
+	return Color.WHITE
+
+
 func _update_blitz_state(s: BattleState) -> void:
 	var show_blitz: bool = s.blitz and top_bar != null and top_bar.visible
 	if blitz_cluster != null:
@@ -1482,6 +1769,7 @@ func _clear_confetti() -> void:
 
 
 func _reset_effects() -> void:
+	_clear_crossroads_effects()
 	_army_pop_remaining = 0.0
 	_army_pop_peak = 1.0
 	if army_backing != null:
@@ -1597,6 +1885,114 @@ func _apply_callout_events(events: Array[Dictionary]) -> void:
 				_show_callout("WAVE %d" % (wave + 1), Color("#ffd166"))
 		elif event_type == "wave_cleared":
 			_show_callout("WAVE CLEAR!", Color("#4ade80"))
+
+
+func _apply_crossroads_events(events: Array[Dictionary], was_clashing: bool) -> void:
+	if _world == null:
+		return
+	var s: BattleState = _world.state
+	var clash_banner_shown: bool = false
+	for event: Dictionary in events:
+		var event_type: String = String(event.get("type", ""))
+		if event_type == "engage":
+			if s.blitz and not was_clashing and not clash_banner_shown:
+				_show_callout("HOLD THE LINE!", Color("#ff8a5b"))
+				clash_banner_shown = true
+		elif event_type == "merge":
+			# Merge is emitted only by the clash subsystem. Keep this small line
+			# out of the big callout lane, even when several merges arrive together.
+			_accumulate_merge(maxi(0, int(event.get("count", 0))),
+					int(event.get("tick", s.tick)))
+		elif event_type == "fork_spawn":
+			_show_fork_prompt()
+		elif event_type == "route":
+			_show_route(int(event.get("route", -1)))
+		elif event_type == "bounty":
+			_show_bounty(maxi(0, int(event.get("allies", 0))))
+
+
+func _accumulate_merge(count: int, event_tick: int) -> void:
+	if count <= 0 or merge_banner == null:
+		return
+	var now: int = event_tick
+	if now < 0:
+		now = _world.state.tick if _world != null else 0
+	if _merge_window_start_tick < 0 or now < _merge_window_start_tick \
+			or now - _merge_window_start_tick > MERGE_WINDOW_TICKS:
+		_merge_count = 0
+		_merge_window_start_tick = now
+	_merge_count += count
+	_merge_until_tick = now + MERGE_LINE_TICKS
+	merge_banner.text = "+%d JOIN THE FIGHT" % _merge_count
+	merge_banner.visible = true
+	merge_banner.modulate = Color.WHITE
+
+
+func _clear_merge() -> void:
+	_merge_count = 0
+	_merge_window_start_tick = -1
+	_merge_until_tick = -1
+	if merge_banner != null:
+		merge_banner.visible = false
+
+
+func _show_fork_prompt() -> void:
+	if fork_prompt == null:
+		return
+	_clear_route_hint()
+	fork_prompt.text = "CHOOSE YOUR ROAD"
+	fork_prompt.visible = true
+	fork_prompt.modulate = Color.WHITE
+	_fork_until_tick = _crossroads_tick() + FORK_PROMPT_TICKS
+
+
+func _clear_fork_prompt() -> void:
+	_fork_until_tick = -1
+	if fork_prompt != null:
+		fork_prompt.visible = false
+
+
+func _show_route(route: int) -> void:
+	var hint: String = _route_hint_text(route)
+	if hint.is_empty():
+		return
+	_clear_fork_prompt()
+	_show_callout("%s ROAD!" % _route_label(route), _route_color(route))
+	if route_hint != null:
+		route_hint.text = hint
+		route_hint.add_theme_color_override("font_color", _route_color(route))
+		route_hint.visible = true
+		route_hint.modulate = Color.WHITE
+	_route_hint_until_tick = _crossroads_tick() + ROUTE_HINT_TICKS
+
+
+func _clear_route_hint() -> void:
+	_route_hint_until_tick = -1
+	if route_hint != null:
+		route_hint.visible = false
+
+
+func _show_bounty(allies: int) -> void:
+	_clear_route_hint()
+	_show_callout("BOUNTY! +%d" % allies, Color("#ffd166"))
+
+
+func _clear_crossroads_effects() -> void:
+	_clash_slide = 0.0
+	_clash_active = false
+	if clash_meter_slot != null:
+		clash_meter_slot.visible = false
+	if clash_meter != null:
+		clash_meter.visible = false
+	_clear_merge()
+	_clear_fork_prompt()
+	_clear_route_hint()
+	if route_chip_row != null:
+		route_chip_row.visible = false
+	if next_route_chip != null:
+		next_route_chip.visible = false
+	if wave_route_chip != null:
+		wave_route_chip.visible = false
 
 
 func _apply_screen_flash_events(events: Array[Dictionary]) -> void:
@@ -1833,7 +2229,11 @@ func _layout_safe_area() -> void:
 	top_bar.offset_right = float(right - int(viewport_size.x))
 	top_bar.offset_top = float(top)
 	top_bar.offset_bottom = float(top) + TOP_BAR_HEIGHT
-	var message_top: float = float(top) + TOP_BAR_HEIGHT + 4.0
+	# The top bar grows only while route chips or the clash meter are visible.
+	# Keep the original lanes at their old positions when those rows are absent.
+	var content_height: float = top_bar.get_combined_minimum_size().y
+	var message_top: float = maxf(float(top) + TOP_BAR_HEIGHT + 4.0,
+			float(top) + content_height + 4.0)
 	if combo_label != null:
 		combo_label.offset_left = float(left)
 		combo_label.offset_right = float(right - int(viewport_size.x))
@@ -1844,24 +2244,33 @@ func _layout_safe_area() -> void:
 		callout_banner.offset_right = float(right - int(viewport_size.x))
 		callout_banner.offset_top = message_top + 124.0
 		callout_banner.offset_bottom = callout_banner.offset_top + 64.0
-	# WAVE/callout, SPEED UP, FRENZY and INCOMING each own a row. In
-	# particular SPEED UP sits directly under WAVE N, and INCOMING never needs
-	# to hide FRENZY. The result screen and RetryButton are not involved here.
-	for banner: Label in [frenzy_banner, speed_banner, incoming_banner]:
+	# Fork/route hints share the small auxiliary row. SPEED UP and every lower
+	# banner move down together when that row is occupied, so no lanes overlap.
+	var auxiliary_visible: bool = (fork_prompt != null and fork_prompt.visible) \
+			or (route_hint != null and route_hint.visible)
+	var auxiliary_shift: float = AUX_BANNER_HEIGHT if auxiliary_visible else 0.0
+	for banner: Label in [frenzy_banner, speed_banner, incoming_banner, fork_prompt, route_hint]:
 		if banner != null:
 			banner.offset_left = float(left)
 			banner.offset_right = float(right - int(viewport_size.x))
 	if speed_banner != null:
-		speed_banner.offset_top = message_top + 192.0
+		speed_banner.offset_top = message_top + 192.0 + auxiliary_shift
 		speed_banner.offset_bottom = speed_banner.offset_top + 32.0
 	if frenzy_banner != null:
-		frenzy_banner.offset_top = message_top + 228.0
+		frenzy_banner.offset_top = message_top + 228.0 + auxiliary_shift
 		frenzy_banner.offset_bottom = frenzy_banner.offset_top + 72.0
 	if incoming_banner != null:
-		incoming_banner.offset_top = message_top + 304.0
+		incoming_banner.offset_top = message_top + 304.0 + auxiliary_shift
 		incoming_banner.offset_bottom = incoming_banner.offset_top + 32.0
 	if milestone_label != null:
 		milestone_label.offset_left = float(left)
 		milestone_label.offset_right = float(right - int(viewport_size.x))
-		milestone_label.offset_top = message_top + 344.0
+		milestone_label.offset_top = message_top + 344.0 + auxiliary_shift
 		milestone_label.offset_bottom = milestone_label.offset_top + 100.0
+	if fork_prompt != null:
+		fork_prompt.offset_top = message_top + 192.0
+		fork_prompt.offset_bottom = fork_prompt.offset_top + 32.0
+	if route_hint != null:
+		route_hint.offset_top = message_top + 192.0
+		route_hint.offset_bottom = route_hint.offset_top + 32.0
+	_layout_clash_bar()

@@ -42,6 +42,14 @@ func _assert_hud_embedded_glyphs(font: FontFile, hud: Hud) -> void:
 		hud.frenzy_banner,
 		hud.speed_banner,
 		hud.incoming_banner,
+		hud.clash_ally_label,
+		hud.clash_enemy_label,
+		hud.clash_vs_label,
+		hud.merge_banner,
+		hud.next_route_chip,
+		hud.wave_route_chip,
+		hud.fork_prompt,
+		hud.route_hint,
 		hud.baited_banner,
 		hud.best_label,
 		hud.new_best_label,
@@ -751,6 +759,116 @@ func test_blitz_combo_uses_streak_events_not_gate_count() -> void:
 	hud.refresh([{"type": "streak", "streak": 0}])
 	assert_eq(hud.combo, 0, "bad gate streak resets combo")
 	assert_true(not hud.combo_label.visible, "reset hides combo banner")
+	hud.free()
+
+
+func _add_engaged_group(world: BattleWorld, group_id: int, count: int) -> EnemyGroup:
+	var group: EnemyGroup = EnemyGroup.new(group_id, 5000, BattleRules.CONTACT_Z, 150, 0)
+	group.engaged = true
+	for i: int in count:
+		group.soldiers.add(world.state.new_id(), 5000, BattleRules.CONTACT_Z,
+				BattleRules.ENEMY_HP)
+	world.state.groups.append(group)
+	return group
+
+
+func test_clash_meter_tracks_counts_ratio_and_slides() -> void:
+	var hud: Hud = Hud.new()
+	var world: BattleWorld = BattleWorld.new()
+	world.reset(1, {"allies": 40, "blitz": true, "waves": []})
+	hud.bind(world)
+	_add_engaged_group(world, 91, 20)
+	hud.refresh([{"type": "engage", "tick": 1, "group": 91}])
+	assert_eq(hud.callout_banner.text, "HOLD THE LINE!", "first clash has one big callout")
+	assert_true(hud.clash_meter_slot.visible, "clash meter slides in with the clash")
+	assert_eq(hud.clash_ally_label.text, "YOU 40", "ally side uses the live army count")
+	assert_eq(hud.clash_enemy_label.text, "20", "enemy side sums engaged groups")
+	assert_true(absf(hud._clash_ratio - 40.0 / 60.0) < 0.001,
+			"split point is allies / (allies + enemies)")
+	hud._process(0.2)
+	assert_eq(hud.clash_meter.offset_top, 0.0, "meter finishes its slide-in")
+	hud._process(0.2)
+	assert_eq(hud.clash_meter.offset_top, 0.0, "fully open meter does not oscillate")
+	world.state.groups.clear()
+	hud.refresh([])
+	hud._process(0.2)
+	assert_true(not hud.clash_meter_slot.visible, "meter slides out when the clash ends")
+	hud.free()
+
+
+func test_clash_callout_once_and_merge_accumulates() -> void:
+	var hud: Hud = Hud.new()
+	var world: BattleWorld = BattleWorld.new()
+	world.reset(1, {"allies": 40, "blitz": true, "waves": []})
+	hud.bind(world)
+	_add_engaged_group(world, 92, 10)
+	hud.refresh([{"type": "engage", "tick": 1, "group": 92}])
+	world.state.tick = 10
+	hud.refresh([{"type": "merge", "tick": 10, "into": 92, "from": 93, "count": 5}])
+	assert_eq(hud.merge_banner.text, "+5 JOIN THE FIGHT", "first merge gets a small line")
+	assert_eq(hud.callout_banner.text, "HOLD THE LINE!", "merge never replaces the big banner")
+	world.state.tick = 20
+	hud.refresh([{"type": "merge", "tick": 20, "into": 92, "from": 94, "count": 7}])
+	assert_eq(hud.merge_banner.text, "+12 JOIN THE FIGHT", "merges inside 0.6 s accumulate")
+	world.state.tick = 100
+	hud.refresh([{"type": "merge", "tick": 100, "into": 92, "from": 95, "count": 3}])
+	assert_eq(hud.merge_banner.text, "+3 JOIN THE FIGHT", "a later merge starts a new line")
+	hud.refresh([{"type": "engage", "tick": 101, "group": 96}])
+	assert_eq(hud.callout_banner.text, "HOLD THE LINE!", "later engagements do not banner again")
+	world.state.tick += 55
+	hud.refresh([])
+	assert_true(not hud.merge_banner.visible, "merge line expires after its simulation-tick lifetime")
+	hud.free()
+
+
+func test_fork_route_chips_hint_and_bounty() -> void:
+	var hud: Hud = Hud.new()
+	var world: BattleWorld = BattleWorld.new()
+	world.reset(1, {"allies": 40, "blitz": true, "waves": []})
+	hud.bind(world)
+	world.state.route = BattleRules.RICH
+	hud.refresh([{"type": "fork_spawn", "tick": 1, "id": 80, "routes": [0, 1]}])
+	assert_true(hud.fork_prompt.visible, "fork spawn shows the small prompt")
+	assert_eq(hud.fork_prompt.text, "CHOOSE YOUR ROAD", "fork prompt text")
+	assert_true(hud.next_route_chip.visible, "picked route shows NEXT chip")
+	assert_eq(hud.next_route_chip.text, "NEXT: RICH", "NEXT chip names the route")
+	world.state.tick = 91
+	hud.refresh([])
+	assert_true(not hud.fork_prompt.visible, "fork prompt lasts about 1.5 s")
+	world.state.route = -1
+	world.state.wave_route = BattleRules.RICH
+	hud.refresh([{"type": "route", "tick": 2, "id": 80, "route": BattleRules.RICH, "index": 1}])
+	assert_eq(hud.callout_banner.text, "RICH ROAD!", "route callout names the road")
+	assert_eq(hud.route_hint.text, "moving gates, gold, more foes", "route hint comes from the contract")
+	assert_true(hud.route_hint.visible, "route hint is visible")
+	assert_true(not hud.next_route_chip.visible, "consumed route leaves NEXT chip")
+	assert_true(hud.wave_route_chip.visible, "running wave shows its route chip")
+	assert_eq(hud.wave_route_chip.text, "RICH", "wave chip names the active route")
+	hud.refresh([{"type": "bounty", "tick": 3, "allies": 44}])
+	assert_eq(hud.callout_banner.text, "BOUNTY! +44", "bounty callout includes recruits")
+	assert_eq(hud.callout_banner.get_theme_color("font_color"), Color("#ffd166"),
+			"bounty callout is gold")
+	assert_true(not hud.route_hint.visible, "bounty does not leave a stale route hint")
+	hud.free()
+
+
+func test_every_route_hint_and_chip_uses_embedded_glyphs() -> void:
+	var font: FontFile = ThemeDB.fallback_font.duplicate() as FontFile
+	assert_true(font != null, "fallback font is available")
+	if font == null:
+		return
+	font.allow_system_fallback = false
+	var hud: Hud = Hud.new()
+	var world: BattleWorld = BattleWorld.new()
+	world.reset(1, {"allies": 40, "blitz": true, "waves": []})
+	hud.bind(world)
+	for route: int in BattleRules.ROUTE_NAMES.size():
+		hud.refresh([{"type": "route", "tick": route, "route": route, "index": 0}])
+		_assert_embedded_text(font, hud.callout_banner.text, "route callout")
+		_assert_embedded_text(font, hud.route_hint.text, "route hint")
+		_assert_embedded_text(font, Hud._route_label(route), "route chip")
+		assert_eq(hud.route_hint.text, Hud.ROUTE_HINTS[route], "contract hint for route %d" % route)
+	_assert_embedded_text(font, hud.clash_vs_label.text, "clash VS")
 	hud.free()
 
 

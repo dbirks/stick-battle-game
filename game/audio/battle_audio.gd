@@ -1,7 +1,8 @@
 class_name BattleAudio extends Node
 ## Procedural Web-safe SFX and war-drum music (ADR-0018, ADR-0021): synthesizes
-## the 22 SFX clips once at boot as 16-bit mono PCM AudioStreamWAV (zero
-## external files, no AudioStreamGenerator threads), plays them through a bounded
+## base SFX clips as 16-bit mono PCM AudioStreamWAV (zero external files, no
+## AudioStreamGenerator threads). Clips are built on demand and one per frame
+## afterward. All clips play through a bounded
 ## polyphonic pool with per-clip cooldowns and deterministic pitch jitter.
 ## The three music layers (drums/drive/brass) are built by an incremental
 ## job that fills, normalises and encodes them in 4096-sample slices per
@@ -11,6 +12,15 @@ class_name BattleAudio extends Node
 
 const SAMPLE_RATE := 22050
 const POOL_SIZE := 10
+const CLASH_PULSE_TICKS: int = 30
+const BASE_SOUNDS: Array[String] = [
+	"rifle", "rapid", "spread", "heavy", "hit", "gate_add", "gate_mul", "gate_bad",
+	"pickup", "engage", "boss_horn", "wave_clear", "defeat", "shell_aim", "shell_whistle",
+	"shell_boom", "streak_up", "frenzy_horn", "frenzy_down", "sabotage", "golden", "shatter",
+]
+const CROSSROADS_SOUNDS: Array[String] = [
+	"clash_start", "clash_pulse", "merge_whoosh", "fork_horn", "route_chime", "bounty_coins",
+]
 
 ## Per-clip cooldowns in msec, so 72 allies firing or 20 hits on one tick do
 ## not machine-gun the ear. Clips without an entry may play on every event.
@@ -74,6 +84,10 @@ var _last_play_ms: Dictionary = {}
 var _next_player: int = 0
 var _jitter_state: int = _JITTER_SEED
 var _last_good_ms: int = 0
+var _clash_was_active: bool = false
+var _clash_pulse_next_tick: int = -1
+var _base_build_index: int = 0
+var _crossroads_build_index: int = 0
 
 ## Test hooks: how often each clip played and the last one requested.
 var play_counts: Dictionary = {}
@@ -106,6 +120,7 @@ var _music_pending_start: bool = false
 
 func bind(world: BattleWorld) -> void:
 	_world = world
+	_reset_clash_state()
 	_ensure_built()
 	_start_music_job()
 
@@ -117,11 +132,25 @@ func on_restart() -> void:
 	combo = 0
 	_last_good_ms = 0
 	_stop_music()
+	_reset_clash_state()
 
 func refresh(events: Array[Dictionary]) -> void:
-	if _world == null or events.is_empty():
+	if _world == null:
 		return
 	_ensure_built()
+	var clash_before: bool = _clash_was_active
+	var clashing_now: bool = _world.state.clashing() and _world.state.phase == "running"
+	if clashing_now and not clash_before:
+		_clash_pulse_next_tick = _world.state.tick + CLASH_PULSE_TICKS
+	elif not clashing_now:
+		if clash_before:
+			_stop_clash_pulse()
+		_clash_pulse_next_tick = -1
+	_clash_was_active = clashing_now
+	if events.is_empty():
+		_maybe_pulse_clash()
+		return
+	var clash_start_played: bool = false
 	var shot_played: bool = false
 	var hit_played: bool = false
 	var gate_names: Array[String] = []  # ally gate clips seen, deduplicated
@@ -151,7 +180,25 @@ func refresh(events: Array[Dictionary]) -> void:
 				if bool(ev.get("taken", false)):
 					_play("pickup")
 			"engage":
+				# Keep the established drum hit for every engagement. The first
+				# blitz clash layers the crowd roar over that same drum hit. A
+				# rapid new clash bypasses the old cooldown so its drum is audible.
+				var first_clash: bool = _world.state.blitz and not clash_before \
+						and not clash_start_played
+				if first_clash:
+					_last_play_ms.erase("engage")
 				_play("engage")
+				if first_clash:
+					clash_start_played = true
+					_play("clash_start")
+			"merge":
+				_play("merge_whoosh")
+			"fork_spawn":
+				_play("fork_horn")
+			"route":
+				_play("route_chime")
+			"bounty":
+				_play("bounty_coins")
 			"group_spawn":
 				var group: EnemyGroup = _world.state.find_group(int(ev.get("id", -1)))
 				if group != null and group.kind == BattleRules.BOSS:
@@ -165,6 +212,7 @@ func refresh(events: Array[Dictionary]) -> void:
 				_play("wave_clear")
 			"defeat":
 				_stop_music()
+				_reset_clash_state()
 				_play("defeat")
 			# ADR-0021 blitz: gunner shells, streak blips, FRENZY, sabotage
 			# and golden-gate claims/shatters.
@@ -206,9 +254,68 @@ func refresh(events: Array[Dictionary]) -> void:
 		var pitch: float = _bump_combo()
 		if _play_if_ready(name, pitch):
 			break
+	_maybe_pulse_clash()
+
+func _reset_clash_state() -> void:
+	_clash_was_active = false
+	_clash_pulse_next_tick = -1
+	_stop_clash_pulse()
+
+
+func _stop_clash_pulse() -> void:
+	var pulse: AudioStreamWAV = _streams.get("clash_pulse") as AudioStreamWAV
+	if pulse == null:
+		return
+	for player: AudioStreamPlayer in _players:
+		if player.stream == pulse:
+			player.stop()
+
+
+func _maybe_pulse_clash() -> void:
+	if _world == null or not _world.state.clashing() or _world.state.phase != "running":
+		return
+	var now: int = _world.state.tick
+	if _clash_pulse_next_tick < 0:
+		_clash_pulse_next_tick = now + CLASH_PULSE_TICKS
+		return
+	if now < _clash_pulse_next_tick:
+		return
+	_play("clash_pulse")
+	_clash_pulse_next_tick = now + CLASH_PULSE_TICKS
+
+
+func _ensure_crossroads_sound(sound_name: String) -> void:
+	if not CROSSROADS_SOUNDS.has(sound_name) or _streams.has(sound_name):
+		return
+	match sound_name:
+		"clash_start":
+			_streams[sound_name] = _loud_linear(_synth_clash_start())
+		"clash_pulse":
+			_streams[sound_name] = _loud_linear(_synth_clash_pulse())
+		"merge_whoosh":
+			_streams[sound_name] = _loud_linear(_synth_merge_whoosh())
+		"fork_horn":
+			_streams[sound_name] = _loud_linear(_synth_fork_horn())
+		"route_chime":
+			_streams[sound_name] = _loud_linear(_synth_route_chime())
+		"bounty_coins":
+			_streams[sound_name] = _loud_linear(_synth_bounty_coins())
+
+
+func _ensure_crossroads_built() -> void:
+	for sound_name: String in CROSSROADS_SOUNDS:
+		_ensure_crossroads_sound(sound_name)
+
+
+func _ensure_all_sfx_built() -> void:
+	for sound_name: String in BASE_SOUNDS:
+		_ensure_base_sound(sound_name)
+	_ensure_crossroads_built()
+
 
 func available_sounds() -> Array[String]:
 	_ensure_built()
+	_ensure_all_sfx_built()
 	var out: Array[String] = []
 	for key: Variant in _streams.keys():
 		out.append(String(key))
@@ -217,40 +324,69 @@ func available_sounds() -> Array[String]:
 
 func stream_for(name: String) -> AudioStreamWAV:
 	_ensure_built()
+	_ensure_base_sound(name)
+	_ensure_crossroads_sound(name)
 	return _streams.get(name)
 
 func _ensure_built() -> void:
 	if _built:
 		return
 	_built = true
-	# SFX only: synthesising the music loops here too would cost ~130 ms native
-	# (a visible boot hitch on phones); the incremental job below builds them.
-	_streams = {
-		"rifle": _loud(_synth_rifle()),
-		"rapid": _loud(_synth_rapid()),
-		"spread": _loud(_synth_spread()),
-		"heavy": _loud(_synth_heavy()),
-		"hit": _loud(_synth_hit()),
-		"gate_add": _loud(_synth_gate_add()),
-		"gate_mul": _loud(_synth_gate_mul()),
-		"gate_bad": _loud(_synth_gate_bad()),
-		"pickup": _loud(_synth_pickup()),
-		"engage": _loud(_synth_engage()),
-		"boss_horn": _loud(_synth_boss_horn()),
-		"wave_clear": _loud(_synth_wave_clear()),
-		"defeat": _loud(_synth_defeat()),
-		"shell_aim": _loud(_synth_shell_aim()),
-		"shell_whistle": _loud(_synth_shell_whistle()),
-		"shell_boom": _loud(_synth_shell_boom()),
-		"streak_up": _loud(_synth_streak_up()),
-		"frenzy_horn": _loud(_synth_frenzy_horn()),
-		"frenzy_down": _loud(_synth_frenzy_down()),
-		"sabotage": _loud(_synth_sabotage()),
-		"golden": _loud(_synth_golden()),
-		"shatter": _loud(_synth_shatter()),
-	}
+	# Music and SFX are both built incrementally; individual events can request
+	# their clip immediately through _play_if_ready/stream_for.
+	_streams = {}
 	_ensure_players()
 	_ensure_master_limiter()
+
+
+func _ensure_base_sound(sound_name: String) -> void:
+	if not BASE_SOUNDS.has(sound_name) or _streams.has(sound_name):
+		return
+	match sound_name:
+		"rifle":
+			_streams[sound_name] = _loud(_synth_rifle())
+		"rapid":
+			_streams[sound_name] = _loud(_synth_rapid())
+		"spread":
+			_streams[sound_name] = _loud(_synth_spread())
+		"heavy":
+			_streams[sound_name] = _loud(_synth_heavy())
+		"hit":
+			_streams[sound_name] = _loud(_synth_hit())
+		"gate_add":
+			_streams[sound_name] = _loud(_synth_gate_add())
+		"gate_mul":
+			_streams[sound_name] = _loud(_synth_gate_mul())
+		"gate_bad":
+			_streams[sound_name] = _loud(_synth_gate_bad())
+		"pickup":
+			_streams[sound_name] = _loud(_synth_pickup())
+		"engage":
+			_streams[sound_name] = _loud(_synth_engage())
+		"boss_horn":
+			_streams[sound_name] = _loud(_synth_boss_horn())
+		"wave_clear":
+			_streams[sound_name] = _loud(_synth_wave_clear())
+		"defeat":
+			_streams[sound_name] = _loud(_synth_defeat())
+		"shell_aim":
+			_streams[sound_name] = _loud(_synth_shell_aim())
+		"shell_whistle":
+			_streams[sound_name] = _loud(_synth_shell_whistle())
+		"shell_boom":
+			_streams[sound_name] = _loud(_synth_shell_boom())
+		"streak_up":
+			_streams[sound_name] = _loud(_synth_streak_up())
+		"frenzy_horn":
+			_streams[sound_name] = _loud(_synth_frenzy_horn())
+		"frenzy_down":
+			_streams[sound_name] = _loud(_synth_frenzy_down())
+		"sabotage":
+			_streams[sound_name] = _loud(_synth_sabotage())
+		"golden":
+			_streams[sound_name] = _loud(_synth_golden())
+		"shatter":
+			_streams[sound_name] = _loud(_synth_shatter())
 
 func _ensure_players() -> void:
 	for i: int in range(_players.size(), POOL_SIZE):
@@ -364,6 +500,12 @@ func music_pitch_target() -> float:
 func _process(delta: float) -> void:
 	if _music_job_active:
 		_music_step()
+	if _base_build_index < BASE_SOUNDS.size():
+		_ensure_base_sound(BASE_SOUNDS[_base_build_index])
+		_base_build_index += 1
+	elif _crossroads_build_index < CROSSROADS_SOUNDS.size():
+		_ensure_crossroads_sound(CROSSROADS_SOUNDS[_crossroads_build_index])
+		_crossroads_build_index += 1
 	if not music_playing:
 		return
 	var targets: Dictionary = music_layer_targets()
@@ -390,6 +532,9 @@ func _bump_combo() -> float:
 ## Returns true when the sound was allowed through (rate limit passed).
 ## pitch scales non-jittered clips (gate rewards rise with the combo).
 func _play_if_ready(sound_name: String, pitch: float = 1.0) -> bool:
+	_ensure_built()
+	_ensure_base_sound(sound_name)
+	_ensure_crossroads_sound(sound_name)
 	if not _streams.has(sound_name):
 		return false
 	var now_ms: int = Time.get_ticks_msec()
@@ -466,6 +611,17 @@ static func _loud(samples: PackedFloat32Array, loop: bool = false) -> AudioStrea
 		wav.loop_end = samples.size()
 	return wav
 
+## Linear normalization for the short Crossroads cues keeps their boot cost
+## low without the per-sample tanh used by the longer musical cues. The master
+## limiter still handles the final polyphonic mix.
+static func _loud_linear(samples: PackedFloat32Array) -> AudioStreamWAV:
+	var peak: float = 0.0
+	for i: int in samples.size():
+		peak = maxf(peak, absf(samples[i]))
+	var gain: float = 0.89 / peak if peak > 0.0 else 0.0
+	return _to_stream(samples, gain)
+
+
 ## Short low thump (sine sweep 140 -> 55 Hz, 35 ms) layered under every gun
 ## so gunfire has body, not just crack.
 static func _gun_thump() -> PackedFloat32Array:
@@ -502,6 +658,18 @@ static func _decay_noise(n: int, seed: int, decay_s: float, amp: float) -> Packe
 	var decay_n: float = float(SAMPLE_RATE) * decay_s
 	for i: int in n:
 		src[i] = src[i] * exp(-float(i) / decay_n) * amp
+	return src
+
+
+## Recurrence form of _decay_noise for the additional short Crossroads cues.
+## It avoids an exp() call per sample while preserving the same envelope shape.
+static func _decay_noise_fast(n: int, seed: int, decay_s: float, amp: float) -> PackedFloat32Array:
+	var src: PackedFloat32Array = _noise(n, seed)
+	var decay_step: float = exp(-1.0 / (float(SAMPLE_RATE) * decay_s))
+	var envelope: float = amp
+	for i: int in n:
+		src[i] *= envelope
+		envelope *= decay_step
 	return src
 
 ## One-pole lowpass, cutoff in Hz. Softens noise and saws.
@@ -827,6 +995,64 @@ static func _synth_shatter() -> PackedFloat32Array:
 	_place(out, glass, 0, 1.0)
 	_place(out, _sweep(2600.0, 1900.0, _ms(80), 0.015, 1, 0.25), 0, 1.0)
 	return out
+
+## --- ADR-0022 Crossroads clips ---
+
+## Broad crowd roar layered over the established engage drum on first contact.
+static func _synth_clash_start() -> PackedFloat32Array:
+	var out: PackedFloat32Array = _empty(320)
+	var roar: PackedFloat32Array = _lowpass(
+			_decay_noise_fast(_ms(290), 14001, 0.13, 0.62), 1500.0)
+	_place(out, roar, _ms(12), 0.9)
+	var crowd: PackedFloat32Array = _lowpass(
+			_decay_noise_fast(_ms(220), 14002, 0.09, 0.28), 4200.0)
+	_place(out, crowd, _ms(25), 0.65)
+	return out
+
+
+## A short low war drum; the event scheduler repeats it every 30 sim ticks.
+static func _synth_clash_pulse() -> PackedFloat32Array:
+	var out: PackedFloat32Array = _empty(140)
+	_place(out, _sweep(82.0, 36.0, _ms(135), 0.038, 1, 0.82), 0, 1.0)
+	_place(out, _lowpass(_decay_noise_fast(_ms(10), 14101, 0.003, 0.32), 900.0), 0, 0.7)
+	return out
+
+
+## A quick noise whoosh with a rising tonal edge for joining soldiers.
+static func _synth_merge_whoosh() -> PackedFloat32Array:
+	var out: PackedFloat32Array = _empty(140)
+	var air: PackedFloat32Array = _lowpass(
+			_decay_noise_fast(_ms(130), 14201, 0.045, 0.48), 2600.0)
+	_place(out, air, 0, 0.85)
+	_place(out, _sweep(280.0, 920.0, _ms(120), 0.045, 3, 0.24), 0, 1.0)
+	return out
+
+
+## Two low horn notes announce that a road fork is on the road.
+static func _synth_fork_horn() -> PackedFloat32Array:
+	var out: PackedFloat32Array = _empty(340)
+	_place(out, _note(196.0, 180, 0.075, 0.42, 0.28), 0, 1.0)
+	_place(out, _note(293.66, 200, 0.09, 0.46, 0.32), _ms(110), 1.0)
+	return out
+
+
+## Bright three-note chime for the selected route.
+static func _synth_route_chime() -> PackedFloat32Array:
+	var out: PackedFloat32Array = _empty(240)
+	var freqs: Array[float] = [659.25, 880.0, 1318.51]
+	for k: int in 3:
+		_place(out, _note(freqs[k], 140 - 20 * k, 0.045, 0.30, 0.72), _ms(50 * k), 1.0)
+	return out
+
+
+## A fast cascade of high coin-like notes for bounty recruits.
+static func _synth_bounty_coins() -> PackedFloat32Array:
+	var out: PackedFloat32Array = _empty(320)
+	var freqs: Array[float] = [1046.5, 1318.51, 1567.98, 2093.0, 1567.98, 2093.0]
+	for k: int in freqs.size():
+		_place(out, _beep(freqs[k], 90, 0.022, 0.24), _ms(35 * k), 1.0)
+	return out
+
 
 ## --- Incremental music job ---
 ## The three loop clips are 2 bars of 4/4 at 128 BPM = 8 beats = 82688

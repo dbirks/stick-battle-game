@@ -6,10 +6,12 @@ extends GdTest
 const CLIPS := ["rifle", "rapid", "spread", "heavy", "hit", "gate_add", "gate_mul",
 	"gate_bad", "pickup", "engage", "boss_horn", "wave_clear", "defeat",
 	"shell_aim", "shell_whistle", "shell_boom", "streak_up", "frenzy_horn",
-	"frenzy_down", "sabotage", "golden", "shatter"]
+	"frenzy_down", "sabotage", "golden", "shatter", "clash_start", "clash_pulse",
+	"merge_whoosh", "fork_horn", "route_chime", "bounty_coins"]
 ## ADR-0021 blitz clips: additionally bounded to <= 0.6 s each.
 const NEW_CLIPS := ["shell_aim", "shell_whistle", "shell_boom", "streak_up",
-	"frenzy_horn", "frenzy_down", "sabotage", "golden", "shatter"]
+	"frenzy_horn", "frenzy_down", "sabotage", "golden", "shatter", "clash_start",
+	"clash_pulse", "merge_whoosh", "fork_horn", "route_chime", "bounty_coins"]
 const MUSIC_CLIPS := ["music_drums", "music_drive", "music_brass"]
 
 ## Decodes the peak absolute amplitude of a 16-bit mono stream, in [0, 1].
@@ -31,12 +33,12 @@ func _audio_with_world(world: BattleWorld = null) -> BattleAudio:
 func test_all_clips_exist_and_are_valid_pcm() -> void:
 	var start_us: int = Time.get_ticks_usec()
 	var audio := _audio_with_world()
-	var synth_ms: float = float(Time.get_ticks_usec() - start_us) / 1000.0
-	assert_true(synth_ms < 200.0, "synthesis stays fast: %.1f ms" % synth_ms)
-	# Boot synthesises the SFX only; the music loops build incrementally and
-	# are complete once the job finishes (finish_music_now / enough frames).
+	var init_ms: float = float(Time.get_ticks_usec() - start_us) / 1000.0
+	assert_true(init_ms < 200.0, "initialization stays fast: %.1f ms" % init_ms)
+	# Bind initializes the players. SFX are built on demand or one per frame;
+	# the music loops build incrementally until the job finishes.
 	assert_eq(audio.available_sounds().size(), CLIPS.size(),
-			"bind synthesises the 13 SFX clips (music builds incrementally)")
+			"all base and on-demand SFX clips are advertised")
 	for name: String in CLIPS:
 		var stream: AudioStreamWAV = audio.stream_for(name)
 		assert_true(stream != null, "%s exists" % name)
@@ -448,4 +450,51 @@ func test_music_pitch_follows_speed_and_frenzy() -> void:
 	var drums: AudioStreamPlayer = audio.get_node("MusicDrums")
 	assert_true(absf(drums.pitch_scale - 1.12) < 0.01,
 			"player pitch glides toward the target: %.3f" % drums.pitch_scale)
+	audio.free()
+
+
+func test_crossroads_events_route_to_their_clips() -> void:
+	var world: BattleWorld = BattleWorld.new()
+	var audio: BattleAudio = _audio_with_world(world)
+	var group: EnemyGroup = EnemyGroup.new(91, 5000, BattleRules.CONTACT_Z, 150, 0)
+	group.engaged = true
+	group.soldiers.add(900, 5000, BattleRules.CONTACT_Z, BattleRules.ENEMY_HP)
+	world.state.groups.append(group)
+	audio.refresh([{"type": "engage", "tick": 1, "group": group.id}])
+	assert_eq(int(audio.play_counts.get("engage", 0)), 1, "the established drum still plays")
+	assert_eq(int(audio.play_counts.get("clash_start", 0)), 1, "first clash adds the crowd roar")
+	audio.refresh([
+		{"type": "merge", "tick": 2, "into": 91, "from": 92, "count": 8},
+		{"type": "fork_spawn", "tick": 2, "id": 93, "routes": [0, 1]},
+		{"type": "route", "tick": 2, "id": 93, "route": BattleRules.RICH, "index": 1},
+		{"type": "bounty", "tick": 2, "allies": 44},
+	])
+	assert_eq(int(audio.play_counts.get("merge_whoosh", 0)), 1, "merge whoosh")
+	assert_eq(int(audio.play_counts.get("fork_horn", 0)), 1, "fork horn")
+	assert_eq(int(audio.play_counts.get("route_chime", 0)), 1, "route chime")
+	assert_eq(int(audio.play_counts.get("bounty_coins", 0)), 1, "bounty coin cascade")
+	audio.free()
+
+
+func test_clash_pulse_uses_ticks_and_stops_with_the_clash() -> void:
+	var world: BattleWorld = BattleWorld.new()
+	var audio: BattleAudio = _audio_with_world(world)
+	var group: EnemyGroup = EnemyGroup.new(92, 5000, BattleRules.CONTACT_Z, 150, 0)
+	group.engaged = true
+	group.soldiers.add(901, 5000, BattleRules.CONTACT_Z, BattleRules.ENEMY_HP)
+	world.state.groups.append(group)
+	world.state.tick = 0
+	audio.refresh([])
+	assert_eq(int(audio.play_counts.get("clash_pulse", 0)), 0, "no pulse on the contact tick")
+	world.state.tick = BattleAudio.CLASH_PULSE_TICKS
+	audio.refresh([])
+	assert_eq(int(audio.play_counts.get("clash_pulse", 0)), 1, "first pulse after half a second")
+	world.state.tick = BattleAudio.CLASH_PULSE_TICKS * 2
+	audio.refresh([])
+	assert_eq(int(audio.play_counts.get("clash_pulse", 0)), 2, "pulse repeats every 30 ticks")
+	world.state.groups.clear()
+	world.state.tick = BattleAudio.CLASH_PULSE_TICKS * 3
+	audio.refresh([])
+	assert_eq(int(audio.play_counts.get("clash_pulse", 0)), 2, "clash end stops the pulse")
+	assert_eq(audio._clash_pulse_next_tick, -1, "clash end clears the pulse schedule")
 	audio.free()
