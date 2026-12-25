@@ -45,6 +45,10 @@ const ENEMY_BADGE_FAR_Z: int = 18000
 const ENEMY_BADGE_FAR_FULL_Z: int = 26000
 const ENEMY_BADGE_BOSS_LIFT: float = 1.5
 const ENEMY_BADGE_MAX_Z: int = 40000
+# An engaged group's soldiers cluster at the melee line while the group
+# anchor drifts toward squad_x, so its badge follows the front-line soldiers
+# (the lowest-z row, within this many millimetres of the group's minimum z).
+const ENEMY_BADGE_FRONT_EPS: int = 150
 # A group walking within this many millimetres of a strip lifts its badge clear
 # of the panel top and its number. The lift eases over ENEMY_BADGE_LIFT_TICKS
 # (0.2 s at 60 ticks/s) and fades the backing so gate numbers stay readable.
@@ -96,6 +100,40 @@ const FLIP_SNAP_SCALE: float = 0.18
 const FLIP_TIMER_THICKNESS: float = 0.18
 const FLIP_NEXT_FONT_SCALE: float = 0.42
 const MIN_LABEL_FONT_SCALE: float = 0.70
+# ADR-0022 Crossroads: the route-fork signpost gate. Tall boards on posts,
+# one per equal-width route lane; the sign under squad_x is highlighted and
+# the picked sign flashes while the others fade on the "route" event. The
+# boards are much larger than the v5 signs (old height 2.3 m) and their posts
+# lift them above any gate panel standing in front of them (panels are
+# PANEL_HEIGHT = 2.6 m tall); board height grows to fit the name and the
+# word-wrapped hint so the text stays readable at 540x960.
+const FORK_BOARD_HEIGHT: float = 3.7  # base board height; content may grow it
+const FORK_BOARD_DEPTH: float = 0.14
+const FORK_POST_HEIGHT: float = 2.7
+const FORK_SIGN_MARGIN: float = 0.25
+const FORK_HIGHLIGHT_SCALE: float = 1.08
+const FORK_FLASH_FRAMES: int = 30
+const FORK_DIVIDER_LENGTH: float = 8.0  # the road-split wedge reaches 8000 mm toward the army
+const FORK_DIVIDER_WIDTH: float = 0.9
+const FORK_DIVIDER_COLOR: Color = Color("#d8c49a")
+const FORK_NAME_FONT_SIZE: int = 150
+const FORK_HINT_FONT_SIZE: int = 104
+const FORK_LABEL_PIXEL_SIZE: float = 0.009
+const FORK_HINT_PIXEL_SIZE: float = 0.0077
+const FORK_LABEL_CHAR_WIDTH: float = 0.60
+const FORK_LABEL_OUTLINE_SIZE: int = 16
+# Hint word wrap: at most this many characters per line, so a 9-character
+# line at FORK_HINT_PIXEL_SIZE still fits the widest board (4.5 m lanes).
+const FORK_HINT_WRAP_CHARS: int = 9
+# Vertical layout of one board: pad, name block, gap, hint lines, pad.
+const FORK_BOARD_PAD: float = 0.35
+const FORK_BOARD_GAP: float = 0.30
+const FORK_NAME_BLOCK: float = 1.35  # FORK_NAME_FONT_SIZE * FORK_LABEL_PIXEL_SIZE
+const FORK_POST_COLOR: Color = Color("#6b4f35")
+const BOUNTY_BADGE_FONT_SIZE: int = 56
+const BOUNTY_BADGE_LIFT: float = 1.2
+const BOUNTY_BADGE_BOB: float = 0.08
+const BOUNTY_BADGE_BOB_SPEED: float = 0.09
 
 var _world: BattleWorld
 var _strips: Dictionary = {} # strip id -> Node3D
@@ -116,6 +154,16 @@ var _group_badges: Dictionary = {} # group id -> Label3D
 var _badge_lift: Dictionary = {} # group id -> eased 0..1 lift above gate panels
 var _anim_tick: int = 0 # last simulation tick consumed by the view
 var _pickups: Dictionary = {} # pickup id -> Node3D
+## ADR-0022: the route fork on the road. One node per fork id; built once when
+## a fork spawns and only re-transformed afterwards (no per-frame allocation).
+var _fork_node: Node3D = null
+var _fork_id: int = -1
+var _fork_sign_nodes: Array[Node3D] = []
+var _fork_boards: Array[StandardMaterial3D] = []
+var _fork_labels: Array[Array] = []  # per sign: [name_label, hint_label]
+var _fork_chosen: int = -1
+var _fork_flash: int = 0  # frames left on the post-crossing flash/fade
+var _bounty_badge: Label3D = null
 ## Floating labels are allocated once. Inactive labels stay detached from the
 ## tree, so only live effects are visible and the pool can never exceed three.
 var _floats: Array[Label3D] = []
@@ -165,6 +213,8 @@ func bind(world: BattleWorld) -> void:
 	_badge_lift.clear()
 	_anim_tick = 0
 	_clear_node_dictionary(_pickups)
+	_destroy_fork_node()
+	_clear_bounty_badge()
 	_clear_sparkles()
 	if _ally_badge != null:
 		_remove_node(_ally_badge)
@@ -198,6 +248,8 @@ func on_restart() -> void:
 	_claim_teams.clear()
 	_badge_lift.clear()
 	_anim_tick = 0
+	_destroy_fork_node()
+	_clear_bounty_badge()
 	_reset_sparkles()
 	for i: int in _float_life.size():
 		if _float_life[i] > 0:
@@ -226,7 +278,9 @@ func refresh(events: Array[Dictionary]) -> void:
 	_age_effects()
 	_apply_events(events)
 	_sync_strips(s)
+	_sync_fork(s)
 	_sync_badges(s, tick_delta)
+	_sync_bounty(s)
 	_sync_pickups(s)
 	_apply_effects()
 
@@ -299,6 +353,12 @@ func _apply_events(events: Array[Dictionary]) -> void:
 		var event_type: String = String(ev.get("type", ""))
 		if event_type == "gate_claim":
 			_apply_gate_claim(ev)
+			continue
+		if event_type == "route":
+			# ADR-0022: the fork is gone from the state; keep its node for the
+			# flash of the picked sign and the fade of the others.
+			_fork_chosen = int(ev.get("index", -1))
+			_fork_flash = FORK_FLASH_FRAMES
 			continue
 		if event_type != "gate":
 			continue
@@ -1220,8 +1280,40 @@ static func _group_near_strip(g: EnemyGroup, strips: Array) -> bool:
 	return false
 
 
-static func _enemy_badge_position(g: EnemyGroup, near_strip: bool = false,
-		lift: float = 0.0) -> Vector3:
+## Centroid of a group's front-line soldiers: the lowest-z row (the melee
+## line during a clash), within ENEMY_BADGE_FRONT_EPS of the group's minimum
+## soldier z. Read-only over columns copied into typed locals.
+static func _group_front(g: EnemyGroup) -> Vector2:
+	var zs: PackedInt32Array = g.soldiers.z
+	var xs: PackedInt32Array = g.soldiers.x
+	if zs.is_empty():
+		return Vector2(float(g.x), float(g.z))
+	var min_z: int = zs[0]
+	for i: int in zs.size():
+		min_z = mini(min_z, zs[i])
+	var total_x: int = 0
+	var count: int = 0
+	for i: int in zs.size():
+		if zs[i] <= min_z + ENEMY_BADGE_FRONT_EPS:
+			total_x += xs[i]
+			count += 1
+	if count == 0:
+		return Vector2(float(g.x), float(g.z))
+	return Vector2(float(total_x) / float(count), float(min_z))
+
+
+## The anchor a group badge follows. An engaged group's soldiers cluster at
+## the melee line while the group anchor drifts toward squad_x (CLOSE_SPEED),
+## so the badge of an engaged group sits above its own front-line soldiers
+## instead of the drifting anchor.
+static func _group_anchor(g: EnemyGroup) -> Vector2:
+	if not g.engaged:
+		return Vector2(float(g.x), float(g.z))
+	return _group_front(g)
+
+
+static func _enemy_badge_y(g: EnemyGroup, near_strip: bool,
+		lift: float = 0.0) -> float:
 	var far_t: float = clampf((float(g.z) - float(ENEMY_BADGE_FAR_Z)) /
 			float(ENEMY_BADGE_FAR_FULL_Z - ENEMY_BADGE_FAR_Z), 0.0, 1.0)
 	var badge_y: float = lerpf(ENEMY_BADGE_Y, ENEMY_BADGE_FAR_Y, far_t)
@@ -1232,7 +1324,14 @@ static func _enemy_badge_position(g: EnemyGroup, near_strip: bool = false,
 		# already sits higher (far groups, boss crowns).
 		var lifted_y: float = maxf(badge_y, PANEL_HEIGHT + ENEMY_BADGE_LIFT_CLEARANCE)
 		badge_y = lerpf(badge_y, lifted_y, lift)
-	return Vector3((float(g.x) - 5000.0) / 1000.0, badge_y, -float(g.z) / 1000.0)
+	return badge_y
+
+
+static func _enemy_badge_position(g: EnemyGroup, near_strip: bool = false,
+		lift: float = 0.0) -> Vector3:
+	var anchor: Vector2 = _group_anchor(g)
+	return Vector3((anchor.x - 5000.0) / 1000.0, _enemy_badge_y(g, near_strip, lift),
+			-anchor.y / 1000.0)
 
 
 func _sync_pickups(s: BattleState) -> void:
@@ -1970,3 +2069,318 @@ func _spawn_gate_float(ev: Dictionary) -> void:
 	label.set_meta("gate_panel", panel_index)
 	_update_float_visual(slot)
 	_next_float = (slot + 1) % _float_life.size()
+
+
+# --- ADR-0022 Crossroads: route forks, route labels and the bounty badge ------
+
+## Route sign data (shared with tests): name in caps and the one-line hint.
+static func route_label(route: int) -> String:
+	if route < 0 or route >= BattleRules.ROUTE_NAMES.size():
+		return ""
+	return String(BattleRules.ROUTE_NAMES[route]).to_upper()
+
+
+## The contract's player hints (docs/contracts/battle.md, Crossroads routes).
+static func route_hint(route: int) -> String:
+	match route:
+		BattleRules.SAFE:
+			return "fewer foes, soft gates"
+		BattleRules.RICH:
+			return "moving gates, gold, more foes"
+		BattleRules.ARMORY:
+			return "long big gun, brutes"
+		BattleRules.AMBUSH:
+			return "gunners! opens in FRENZY"
+		BattleRules.BOUNTY:
+			return "slay the boss: recruits"
+	return ""
+
+
+## The sign shows the contract hint word-wrapped onto short lines so every
+## line stays large enough to read at 540x960; joining the lines with spaces
+## rebuilds route_hint exactly.
+static func route_hint_lines(route: int) -> Array[String]:
+	var words: PackedStringArray = route_hint(route).split(" ")
+	var lines: Array[String] = []
+	var current: String = ""
+	for word: String in words:
+		if current.is_empty():
+			current = word
+		elif current.length() + 1 + word.length() <= FORK_HINT_WRAP_CHARS:
+			current += " " + word
+		else:
+			lines.append(current)
+			current = word
+	if not current.is_empty():
+		lines.append(current)
+	return lines
+
+
+static func route_color(route: int) -> Color:
+	match route:
+		BattleRules.SAFE:
+			return Color("#22c55e")
+		BattleRules.RICH:
+			return GOLD_COLOR
+		BattleRules.ARMORY:
+			return Color("#5f87a8")
+		BattleRules.AMBUSH:
+			return Color("#ef4444")
+		BattleRules.BOUNTY:
+			return Color("#a78bfa")
+	return Color("#9e9e9e")
+
+
+## The fork is one node per fork id: sign boards on posts over equal-width
+## lanes plus a ground wedge marking the split. Built once, then only
+## re-transformed; the post-crossing flash eases it out without allocation.
+func _sync_fork(s: BattleState) -> void:
+	var fork: RouteFork = s.fork
+	if fork != null:
+		if _fork_node == null or _fork_id != fork.id:
+			_destroy_fork_node()
+			_fork_node = _make_fork(fork)
+			_fork_id = fork.id
+		_fork_node.position.z = -float(fork.z) / 1000.0
+		_apply_fork_highlight(fork)
+		return
+	if _fork_node == null:
+		_fork_flash = 0
+		return
+	if _fork_flash > 0:
+		_fork_flash -= 1
+		if _fork_flash <= 0:
+			_destroy_fork_node()
+			return
+		_apply_fork_flash()
+	else:
+		_destroy_fork_node()
+
+
+func _destroy_fork_node() -> void:
+	_remove_node(_fork_node)
+	_fork_node = null
+	_fork_id = -1
+	_fork_sign_nodes.clear()
+	_fork_boards.clear()
+	_fork_labels.clear()
+	_fork_chosen = -1
+	_fork_flash = 0
+
+
+func _make_fork(fork: RouteFork) -> Node3D:
+	var node: Node3D = Node3D.new()
+	node.name = "Fork_%d" % fork.id
+	var k: int = fork.routes.size()
+	var lane_w: float = float(BattleRules.TRACK_W) / 1000.0 / float(k)
+	var track_half: float = float(BattleRules.TRACK_W) / 2000.0
+	# One uniform board height fits the tallest name + hint stack of the fork.
+	var max_lines: int = 0
+	var all_lines: Array[Array] = []
+	for i: int in k:
+		var route_lines: Array[String] = route_hint_lines(fork.routes[i])
+		all_lines.append(route_lines)
+		max_lines = maxi(max_lines, route_lines.size())
+	var hint_em: float = float(FORK_HINT_FONT_SIZE) * FORK_HINT_PIXEL_SIZE
+	var board_h: float = maxf(FORK_BOARD_HEIGHT, FORK_BOARD_PAD * 2.0 + FORK_NAME_BLOCK
+			+ FORK_BOARD_GAP + float(max_lines) * hint_em)
+	for i: int in k:
+		var route: int = fork.routes[i]
+		var sign_node: Node3D = Node3D.new()
+		sign_node.name = "Sign_%d" % i
+		sign_node.position.x = float(i) * lane_w + lane_w * 0.5 - track_half
+		node.add_child(sign_node)
+		var board_w: float = maxf(0.6, lane_w - 2.0 * FORK_SIGN_MARGIN)
+		for side: float in [-1.0, 1.0]:
+			var post: MeshInstance3D = MeshInstance3D.new()
+			var post_mesh: BoxMesh = BoxMesh.new()
+			post_mesh.size = Vector3(0.14, FORK_POST_HEIGHT, 0.14)
+			post.mesh = post_mesh
+			post.material_override = ArenaGeometry.solid_material(FORK_POST_COLOR)
+			post.position = Vector3(side * (board_w * 0.5 - 0.16), FORK_POST_HEIGHT * 0.5, 0.0)
+			sign_node.add_child(post)
+		var board_mat: StandardMaterial3D = StandardMaterial3D.new()
+		board_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+		board_mat.albedo_color = Color(route_color(route), 0.88)
+		board_mat.roughness = 0.85
+		var board: MeshInstance3D = MeshInstance3D.new()
+		board.name = "Board"
+		var board_mesh: BoxMesh = BoxMesh.new()
+		board_mesh.size = Vector3(board_w, board_h, FORK_BOARD_DEPTH)
+		board.mesh = board_mesh
+		board.material_override = board_mat
+		board.position = Vector3(0.0, FORK_POST_HEIGHT + board_h * 0.5, 0.0)
+		sign_node.add_child(board)
+		_fork_boards.append(board_mat)
+		var name_label: Label3D = _make_fork_label("RouteName", route_label(route),
+				FORK_NAME_FONT_SIZE, board_w, FORK_LABEL_PIXEL_SIZE,
+				FORK_POST_HEIGHT + board_h - FORK_BOARD_PAD - FORK_NAME_BLOCK * 0.5)
+		var hint_label: Label3D = _make_fork_label("RouteHint", "\n".join(all_lines[i]),
+				FORK_HINT_FONT_SIZE, board_w, FORK_HINT_PIXEL_SIZE,
+				FORK_POST_HEIGHT + FORK_BOARD_PAD + float(max_lines) * hint_em * 0.5)
+		sign_node.add_child(name_label)
+		sign_node.add_child(hint_label)
+		_fork_labels.append([name_label, hint_label])
+		_fork_sign_nodes.append(sign_node)
+	var divider: MeshInstance3D = MeshInstance3D.new()
+	divider.name = "Divider"
+	divider.mesh = _fork_divider_mesh(k, lane_w, track_half)
+	var divider_mat: StandardMaterial3D = StandardMaterial3D.new()
+	divider_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
+	divider_mat.albedo_color = FORK_DIVIDER_COLOR
+	divider_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
+	divider.material_override = divider_mat
+	divider.position = Vector3(0.0, 0.03, 0.0)
+	node.add_child(divider)
+	add_child(node)
+	return node
+
+
+## Equal-width lanes, so the boards divide the track like the route signs do.
+## Multi-line text fits by its longest line; the dark outline keeps the text
+## readable over any board colour. pixel_cap bounds the label's metre-per-pixel
+## scale (the hint uses a smaller cap so wrapped lines stay board-wide).
+func _make_fork_label(label_name: String, text: String, font_size: int,
+		board_w: float, pixel_cap: float, y: float) -> Label3D:
+	var label: Label3D = Label3D.new()
+	label.name = label_name
+	label.text = text
+	label.font_size = font_size
+	# Shrink the pixel size so the longest line still fits the board width.
+	var longest_line: int = 0
+	for line: String in text.split("\n"):
+		longest_line = maxi(longest_line, line.length())
+	var fit: float = (board_w - 0.16) / maxf(1.0, float(longest_line) * float(font_size)
+			* FORK_LABEL_CHAR_WIDTH)
+	label.pixel_size = minf(pixel_cap, fit)
+	label.outline_size = FORK_LABEL_OUTLINE_SIZE
+	label.modulate = Color.WHITE
+	label.outline_modulate = BADGE_OUTLINE_COLOR
+	label.billboard = BaseMaterial3D.BILLBOARD_DISABLED
+	label.rotation_degrees = Vector3(-12.0, 0.0, 0.0)
+	label.no_depth_test = false
+	label.render_priority = 8
+	label.outline_render_priority = 7
+	label.position = Vector3(0.0, y, FORK_BOARD_DEPTH * 0.5 + 0.02)
+	return label
+
+
+## The road-split wedge: one nose triangle per lane boundary, reaching from
+## the sign line FORK_DIVIDER_LENGTH metres toward the army.
+static func _fork_divider_mesh(k: int, lane_w: float, track_half: float) -> ArrayMesh:
+	var st: SurfaceTool = SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	for i: int in range(1, k):
+		var x: float = float(i) * lane_w - track_half
+		var half: float = FORK_DIVIDER_WIDTH * 0.5
+		_tri_up(st, Vector3(x - half, 0.0, 0.0), Vector3(x, 0.0, FORK_DIVIDER_LENGTH),
+				Vector3(x + half, 0.0, 0.0))
+	return st.commit()
+
+
+static func _tri_up(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3) -> void:
+	# Wound so the face points up (+Y).
+	for point: Vector3 in [a, b, c]:
+		st.set_color(FORK_DIVIDER_COLOR)
+		st.set_normal(Vector3.UP)
+		st.set_uv(Vector2(point.x, point.z))
+		st.add_vertex(point)
+
+
+## Brighter and slightly larger under squad_x, so the player sees the way they
+## are heading before the fork is crossed.
+func _apply_fork_highlight(fork: RouteFork) -> void:
+	var highlight: int = fork.route_index_at(_world.state.squad_x)
+	for i: int in _fork_sign_nodes.size():
+		var sign_node: Node3D = _fork_sign_nodes[i]
+		var board: StandardMaterial3D = _fork_boards[i]
+		if i == highlight:
+			sign_node.scale = Vector3.ONE * FORK_HIGHLIGHT_SCALE
+			board.emission_enabled = true
+			board.emission = route_color(fork.routes[i])
+			board.emission_energy_multiplier = 0.35
+		else:
+			sign_node.scale = Vector3.ONE
+			board.emission_enabled = false
+
+
+## On the "route" event: the picked sign flashes and the others fade out.
+func _apply_fork_flash() -> void:
+	var t: float = clampf(float(_fork_flash) / float(FORK_FLASH_FRAMES), 0.0, 1.0)
+	for i: int in _fork_sign_nodes.size():
+		var sign_node: Node3D = _fork_sign_nodes[i]
+		var board: StandardMaterial3D = _fork_boards[i]
+		var labels: Array = _fork_labels[i]
+		var color: Color = board.albedo_color
+		if i == _fork_chosen:
+			sign_node.scale = Vector3.ONE * (FORK_HIGHLIGHT_SCALE + 0.10 * t)
+			board.emission_enabled = true
+			board.emission = Color.WHITE
+			board.emission_energy_multiplier = 2.2 * t
+			color.a = 0.95
+			for label: Label3D in labels:
+				label.modulate = Color.WHITE
+		else:
+			sign_node.scale = Vector3.ONE * lerpf(0.92, 1.0, t)
+			board.emission_enabled = false
+			color.a = 0.88 * t
+			for label: Label3D in labels:
+				label.modulate = Color(Color.WHITE, t)
+		board.albedo_color = color
+
+
+## ADR-0022: the BOUNTY target wears a floating gold badge with its reward.
+func _sync_bounty(s: BattleState) -> void:
+	if s.bounty_id == -1:
+		_clear_bounty_badge()
+		return
+	var group: EnemyGroup = _find_bounty_group(s)
+	if group == null or group.z > ENEMY_BADGE_MAX_Z or group.soldiers.is_empty():
+		_clear_bounty_badge()
+		return
+	if _bounty_badge == null:
+		_bounty_badge = _make_bounty_badge()
+	# Contract reward: min(max(BOUNTY_ALLIES, allies / 3), ARMY_CAP - allies).
+	var allies: int = s.allies.size()
+	var reward: int = mini(maxi(BattleRules.BOUNTY_ALLIES, allies / 3),
+			BattleRules.ARMY_CAP - allies)
+	var text: String = "BOUNTY +%d" % reward
+	if _bounty_badge.text != text:
+		_bounty_badge.text = text
+	var anchor: Vector2 = _group_anchor(group)
+	var base_y: float = _enemy_badge_y(group, false, 0.0) + BOUNTY_BADGE_LIFT
+	var bob: float = sin(float(_anim_tick) * BOUNTY_BADGE_BOB_SPEED) * BOUNTY_BADGE_BOB
+	_bounty_badge.position = Vector3((anchor.x - 5000.0) / 1000.0, base_y + bob,
+			-anchor.y / 1000.0)
+
+
+func _find_bounty_group(s: BattleState) -> EnemyGroup:
+	for g: EnemyGroup in s.groups:
+		if g.soldiers.id.has(s.bounty_id):
+			return g
+	return null
+
+
+func _make_bounty_badge() -> Label3D:
+	var label: Label3D = Label3D.new()
+	label.name = "BountyBadge"
+	label.text = "BOUNTY"
+	label.font_size = BOUNTY_BADGE_FONT_SIZE
+	label.pixel_size = ENEMY_BADGE_PIXEL_SIZE
+	label.fixed_size = true
+	label.outline_size = BADGE_OUTLINE_SIZE
+	label.modulate = Color("#ffe08a")
+	label.outline_modulate = BADGE_OUTLINE_COLOR
+	label.billboard = BaseMaterial3D.BILLBOARD_ENABLED
+	label.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	label.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	label.no_depth_test = true
+	label.render_priority = 52
+	label.outline_render_priority = 51
+	add_child(label)
+	return label
+
+
+func _clear_bounty_badge() -> void:
+	_remove_node(_bounty_badge)
+	_bounty_badge = null

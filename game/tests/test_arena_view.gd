@@ -336,3 +336,145 @@ func _mesh_has_color(mesh: ArrayMesh, color: Color) -> bool:
 		if candidate == color:
 			return true
 	return false
+
+
+# --- ADR-0022 Crossroads: road stop, clash camera and route themes -----------
+
+
+func _make_clashing_world(arena: ArenaView) -> BattleWorld:
+	var world: BattleWorld = BattleWorld.new()
+	world.state.march_speed = 200
+	var group: EnemyGroup = EnemyGroup.new(50, 5000, BattleRules.CONTACT_Z, 0, 0)
+	group.soldiers.add(51, 5000, BattleRules.CONTACT_Z, BattleRules.ENEMY_HP)
+	group.engaged = true
+	world.state.groups.append(group)
+	arena.bind(world)
+	return world
+
+
+func test_road_stops_while_clashing_and_resumes_after() -> void:
+	var fixture: Dictionary = _make_view()
+	var viewport: SubViewport = fixture["viewport"] as SubViewport
+	var arena: ArenaView = fixture["arena"] as ArenaView
+	var world: BattleWorld = _make_clashing_world(arena)
+	assert_true(world.state.clashing(), "an engaged blitz group clashes")
+	assert_eq(world.state.road_speed(), 0, "the road stops during the clash")
+	world.state.tick = 10
+	arena.refresh([])
+	assert_eq(arena._scroll_units, 0, "road, scenery and ground scroll halt during the clash")
+	assert_true(is_equal_approx(arena._scenery._scroll, 0.0), "roadside scenery halts too")
+	var group: EnemyGroup = world.state.groups[0]
+	group.engaged = false
+	world.state.tick = 20
+	arena.refresh([])
+	assert_eq(arena._scroll_units, 2000, "the road resumes at march speed after the clash")
+	viewport.queue_free()
+
+
+func test_speed_lines_fade_while_the_road_stops() -> void:
+	var fixture: Dictionary = _make_view()
+	var viewport: SubViewport = fixture["viewport"] as SubViewport
+	var arena: ArenaView = fixture["arena"] as ArenaView
+	var world_fixture: BattleWorld = fixture["world"] as BattleWorld
+	world_fixture.state.march_speed = 200
+	var lines: MultiMeshInstance3D = arena.get_node("SpeedLines") as MultiMeshInstance3D
+	arena.refresh([])
+	assert_true(is_equal_approx(arena.speed_line_intensity, 0.5),
+		"200 march speed gives partial streak intensity")
+	var world: BattleWorld = _make_clashing_world(arena)
+	arena.refresh([])
+	assert_true(is_equal_approx(arena.speed_line_intensity, 0.0),
+		"streaks fade out while the road stops")
+	if lines != null:
+		assert_true(not lines.visible, "zero intensity hides the speed lines")
+	viewport.queue_free()
+
+
+func test_camera_eases_closer_during_clash_and_back() -> void:
+	var fixture: Dictionary = _make_view()
+	var viewport: SubViewport = fixture["viewport"] as SubViewport
+	var arena: ArenaView = fixture["arena"] as ArenaView
+	var camera: Camera3D = arena.get_node("ChaseCamera") as Camera3D
+	assert_true(camera != null, "camera exists")
+	if camera == null:
+		viewport.queue_free()
+		return
+	var normal_z: float = camera.position.z
+	var world: BattleWorld = _make_clashing_world(arena)
+	for _i: int in 120:
+		arena.refresh([])
+	assert_true(camera.position.z < normal_z - 0.9,
+		"the camera eases ~6 percent closer to the clash line: %.3f" % camera.position.z)
+	assert_true(camera.position.z > ArenaView.CAMERA_BACK * ArenaView.CLASH_ZOOM_TARGET - 0.2,
+		"the clash zoom stays bounded")
+	world.state.groups[0].engaged = false
+	for _i: int in 240:
+		arena.refresh([])
+	assert_true(camera.position.z > normal_z - 0.05,
+		"the camera eases back after the clash: %.3f" % camera.position.z)
+	viewport.queue_free()
+
+
+func test_route_theme_lerps_in_and_eases_back() -> void:
+	var fixture: Dictionary = _make_view()
+	var viewport: SubViewport = fixture["viewport"] as SubViewport
+	var arena: ArenaView = fixture["arena"] as ArenaView
+	var world: BattleWorld = fixture["world"] as BattleWorld
+	var world_environment: WorldEnvironment = arena.get_node("BattleEnvironment") as WorldEnvironment
+	var sky_material: ProceduralSkyMaterial = world_environment.environment.sky.sky_material as ProceduralSkyMaterial
+	var plain_horizon: Color = sky_material.sky_horizon_color
+	assert_true(is_equal_approx(arena._route_ground_mix, 0.0), "no route tint without a route")
+	world.state.wave_route = BattleRules.RICH
+	for _i: int in 120:
+		arena.refresh([])
+	assert_true(arena.route_mood > 0.7, "the route theme lerps in over ~1.5 s")
+	assert_true(sky_material.sky_horizon_color != plain_horizon, "the route tints sky and fog")
+	assert_true(is_equal_approx(arena._route_ground_mix, arena.route_mood),
+		"the ground shader carries the route tint")
+	# v6 review: the road keeps its dirt texture — the theme mixes in by at
+	# most THEME_ROAD_MIX_MAX, and the grass (vertex-colour terrain) carries
+	# the rest of the theme.
+	var track: MeshInstance3D = arena.get_node("Track") as MeshInstance3D
+	var track_material: ShaderMaterial = track.material_override as ShaderMaterial
+	assert_true(track_material != null, "the road uses the ground shader")
+	if track_material != null:
+		var road_mix: float = float(track_material.get_shader_parameter("theme_amount"))
+		assert_true(road_mix <= ArenaView.THEME_ROAD_MIX_MAX * arena.route_mood + 0.0001,
+				"the road tint is capped at %.2f: got %.3f" % [ArenaView.THEME_ROAD_MIX_MAX, road_mix])
+		assert_true(road_mix > 0.1,
+				"the road still carries a visible fraction of the theme")
+	var terrain: MeshInstance3D = arena.get_node("Terrain") as MeshInstance3D
+	var terrain_material: StandardMaterial3D = terrain.material_override as StandardMaterial3D
+	assert_true(terrain_material != null, "the terrain has a material")
+	if terrain_material != null:
+		var rich_ground: Color = ArenaView.ROUTE_THEMES[BattleRules.RICH]["ground"] as Color
+		assert_true(terrain_material.albedo_color.is_equal_approx(
+				Color.WHITE.lerp(rich_ground, arena._route_ground_mix)),
+				"the grass albedo multiplies the theme ground colour")
+		assert_true(terrain_material.albedo_color != Color.WHITE,
+				"the tinted grass is no longer plain white")
+	var rich_horizon: Color = sky_material.sky_horizon_color
+	world.state.wave_route = BattleRules.BOUNTY
+	for _i: int in 120:
+		arena.refresh([])
+	assert_true(sky_material.sky_horizon_color != rich_horizon, "each route has its own tint")
+	# FRENZY keeps working on top of the route theme.
+	world.state.frenzy_ticks = 120
+	for _i: int in 60:
+		arena.refresh([])
+	assert_true(arena.frenzy_mood > 0.4, "frenzy mood still rises under a route theme")
+	assert_true(arena.route_mood > 0.5, "the route theme survives frenzy")
+	world.state.frenzy_ticks = 0
+	world.state.wave_route = -1
+	for _i: int in 240:
+		arena.refresh([])
+	assert_true(arena.route_mood < 0.1, "the route theme eases back out")
+	assert_true(arena._route_ground_mix < 0.1, "the ground tint eases back out")
+	if terrain_material != null:
+		assert_true(terrain_material.albedo_color.is_equal_approx(Color.WHITE.lerp(
+					arena._route_ground_color, arena._route_ground_mix)),
+				"the grass tint follows the eased mix")
+		var tint_delta: Color = terrain_material.albedo_color - Color.WHITE
+		assert_true(absf(tint_delta.r) + absf(tint_delta.g) + absf(tint_delta.b) < 0.1,
+				"the grass tint eases back to white")
+	viewport.queue_free()

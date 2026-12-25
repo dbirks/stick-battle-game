@@ -822,6 +822,48 @@ func test_enemy_badge_lifts_above_gate_numbers_near_strips() -> void:
 	view.free()
 
 
+func test_engaged_group_badge_sits_above_its_front_line_soldiers() -> void:
+	var world: BattleWorld = _make_world()
+	var view: GateView = _make_view(world)
+	# An engaged group's anchor drifts toward squad_x during a clash while its
+	# soldiers cluster at the melee line; the badge must sit above its own
+	# front-line soldiers, not the drifting anchor (v6 review).
+	var group: EnemyGroup = EnemyGroup.new(world.state.new_id(), 8000,
+			BattleRules.CONTACT_Z, 0, 0)
+	group.engaged = true
+	_add_soldier(group.soldiers, world.state.new_id(), 6500, 450,
+			BattleRules.ENEMY_HP, 0)
+	_add_soldier(group.soldiers, world.state.new_id(), 6700, 460,
+			BattleRules.ENEMY_HP, 1)
+	_add_soldier(group.soldiers, world.state.new_id(), 8000, 1400,
+			BattleRules.ENEMY_HP, 2)
+	world.state.groups.append(group)
+	world.state.tick += 1
+	view.refresh([])
+	var badge: Label3D = view.get_node_or_null("GroupBadge_%d" % group.id) as Label3D
+	assert_true(badge != null, "the engaged group has a badge")
+	if badge == null:
+		view.free()
+		return
+	assert_true(absf(badge.position.x - (6600.0 - 5000.0) / 1000.0) < 0.0001,
+			"the badge follows the front-line soldiers in x, not the anchor: %.2f" % badge.position.x)
+	assert_true(absf(badge.position.z - -0.45) < 0.0001,
+			"the badge follows the front-line soldiers in z")
+	# A marching group keeps its group anchor.
+	var walker: EnemyGroup = EnemyGroup.new(world.state.new_id(), 2000, 20000, 100, 0)
+	_add_soldier(walker.soldiers, world.state.new_id(), 2000, 20000,
+			BattleRules.ENEMY_HP, 0)
+	world.state.groups.append(walker)
+	world.state.tick += 1
+	view.refresh([])
+	var walker_badge: Label3D = view.get_node_or_null("GroupBadge_%d" % walker.id) as Label3D
+	assert_true(walker_badge != null
+			and absf(walker_badge.position.x - (2000.0 - 5000.0) / 1000.0) < 0.0001
+			and absf(walker_badge.position.z - -20.0) < 0.0001,
+			"a marching group's badge keeps the group anchor")
+	view.free()
+
+
 func test_multiply_panel_labels_shimmer_and_add_labels_stay_still() -> void:
 	var mul2: GatePanel = GatePanel.new(0, 1000, "mul", 2)
 	var mul3: GatePanel = GatePanel.new(0, 1000, "mul", 3)

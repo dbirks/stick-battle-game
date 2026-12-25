@@ -8,6 +8,11 @@ uniform vec4 dirt_light : source_color = vec4(0.58, 0.47, 0.33, 1.0);
 uniform vec4 dirt_dark : source_color = vec4(0.30, 0.25, 0.19, 1.0);
 uniform float road_length = 220.0;
 uniform float scroll = 0.0;
+// ADR-0022 route themes: the road mixes toward theme_color by theme_amount.
+// ArenaView passes at most 0.25 (THEME_ROAD_MIX_MAX) so the road always
+// stays a dirt road; the theme lives in sky, fog, horizon and grass.
+uniform vec3 theme_color = vec3(0.0);
+uniform float theme_amount = 0.0;
 
 varying vec2 road_uv;
 
@@ -69,6 +74,10 @@ void fragment() {
 	float pebble = pebble_shape * step(0.78, hash21(cell));
 	color = mix(color, dirt_light.rgb, pebble * 0.24);
 	color = mix(color, dirt_dark.rgb, (1.0 - pebble_shape) * step(0.92, hash21(cell + 17.0)) * 0.08);
+
+	// Capped tint: at most a quarter of the way toward the theme colour, so
+	// the dirt grain, ruts and edge darkening stay clearly visible.
+	color = mix(color, theme_color, clamp(theme_amount, 0.0, 1.0));
 
 	ALBEDO = color;
 	ROUGHNESS = 0.96;

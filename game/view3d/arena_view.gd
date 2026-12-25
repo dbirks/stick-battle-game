@@ -20,9 +20,28 @@ const SPEED_LINE_FAR_Z: float = -180.0
 const SPEED_LINE_SPAN: float = 204.0
 const SPEED_LINE_TRANSFORM_FLOATS: int = 12
 const FRENZY_MOOD_BLEND: float = 0.08
+# ADR-0022: while a clash stops the road the camera eases a little closer to
+# the clash line, and eases back out after; route themes lerp over ~1.5 s.
+const CLASH_ZOOM_TARGET: float = 0.94
+const CLASH_ZOOM_BLEND: float = 0.06
+const ROUTE_MOOD_BLEND: float = 0.012
+# Per-route world tints (index matches BattleRules.ROUTE_NAMES): sky top,
+# horizon/fog, sunlight and the ground mix colour.
+const ROUTE_THEMES: Array[Dictionary] = [
+	{"top": Color("#4aa8e8"), "horizon": Color("#dff2d0"), "sun": Color("#fffbe8"), "ground": Color("#6fae5f")},
+	{"top": Color("#d88a4a"), "horizon": Color("#ffd9a3"), "sun": Color("#ffce85"), "ground": Color("#d9a35c")},
+	{"top": Color("#77879b"), "horizon": Color("#ccd6de"), "sun": Color("#e6edf4"), "ground": Color("#8fa0ad")},
+	{"top": Color("#8f3f33"), "horizon": Color("#e08a6d"), "sun": Color("#ff9e70"), "ground": Color("#b06a4f")},
+	{"top": Color("#4a3a75"), "horizon": Color("#c3a5dd"), "sun": Color("#d9c2f0"), "ground": Color("#8f7ab5")},
+]
+# The road keeps its dirt texture: the route theme mixes into the road
+# surface by at most this fraction; sky, fog, horizon and grass carry the
+# rest of the theme (v6 review: a full mix painted the road a flat colour).
+const THEME_ROAD_MIX_MAX: float = 0.25
 
 var speed_line_intensity: float = 0.0
 var frenzy_mood: float = 0.0
+var route_mood: float = 0.0  # ADR-0022: eased 0..1 weight of the current route theme
 
 var _world: BattleWorld
 var _camera: Camera3D
@@ -44,6 +63,10 @@ var _shake_amplitude: float = 0.0
 var _shake_phase: float = 0.0
 var _fov_bonus: float = 0.0
 var _fov_punch: float = 0.0
+var _clash_zoom: float = 1.0
+var _route_ground_color: Color = Color.WHITE
+var _route_ground_mix: float = 0.0
+var _terrain_material: StandardMaterial3D
 
 
 func _ready() -> void:
@@ -55,6 +78,9 @@ func bind(world: BattleWorld) -> void:
 	_world = world
 	_reset_scroll()
 	frenzy_mood = 0.0
+	route_mood = 0.0
+	_route_ground_mix = 0.0
+	_clash_zoom = 1.0
 	_cam_vx = 0.0
 	_fov_punch = 0.0
 	_fov_bonus = _target_fov_bonus()
@@ -83,6 +109,9 @@ func bind(world: BattleWorld) -> void:
 func on_restart() -> void:
 	_reset_scroll()
 	frenzy_mood = 0.0
+	route_mood = 0.0
+	_route_ground_mix = 0.0
+	_clash_zoom = 1.0
 	_shake_frames = 0
 	_shake_amplitude = 0.0
 	_shake_phase = 0.0
@@ -104,6 +133,9 @@ func refresh(events: Array[Dictionary]) -> void:
 		return
 	_advance_scroll()
 	_update_speed_lines()
+	# Moods first so the ground and grass tint below uses this frame's blend.
+	_update_frenzy_mood()
+	_update_mood()
 	_update_ground()
 	_scenery.refresh(_world.state.tick, _scroll)
 	var new_x: float = lerpf(_camera_x, _desired_camera_x(), 0.12)
@@ -130,8 +162,10 @@ func refresh(events: Array[Dictionary]) -> void:
 			if bool(event.get("taken", false)):
 				_fov_punch = minf(3.2, _fov_punch + FOV_PUNCH)
 	_fov_bonus = lerpf(_fov_bonus, _target_fov_bonus(), 0.12)
-	_update_frenzy_mood()
-	_update_mood()
+	# ADR-0022: ease the camera ~6 % closer to the clash line while the road
+	# stops, then ease back out once the armies break apart.
+	var clash_target: float = CLASH_ZOOM_TARGET if _world.state.clashing() else 1.0
+	_clash_zoom = lerpf(_clash_zoom, clash_target, CLASH_ZOOM_BLEND)
 	_update_camera()
 
 
@@ -180,6 +214,22 @@ func _update_mood() -> void:
 		horizon = Color("#f5d8b2")
 		sun_color = Color("#ffe0a8")
 	var frenzy_weight: float = frenzy_mood * 0.85
+	# ADR-0022: blend the running wave's route theme in over ~1.5 s; FRENZY
+	# then blends on top so both moods can coexist.
+	var route: int = _world.state.wave_route
+	var route_valid: bool = route >= 0 and route < ROUTE_THEMES.size()
+	var route_target: float = 1.0 if route_valid else 0.0
+	route_mood = clampf(lerpf(route_mood, route_target, ROUTE_MOOD_BLEND), 0.0, 1.0)
+	if route_valid and route_mood > 0.0:
+		var theme: Dictionary = ROUTE_THEMES[route]
+		top = top.lerp(theme["top"] as Color, route_mood)
+		horizon = horizon.lerp(theme["horizon"] as Color, route_mood)
+		sun_color = sun_color.lerp(theme["sun"] as Color, route_mood)
+		_route_ground_color = theme["ground"] as Color
+		_route_ground_mix = route_mood
+	else:
+		# Ease the ground tint back out when the wave ends or forks are off.
+		_route_ground_mix = lerpf(_route_ground_mix, 0.0, ROUTE_MOOD_BLEND)
 	if frenzy_weight > 0.0:
 		top = top.lerp(Color("#8a3d18"), frenzy_weight)
 		horizon = horizon.lerp(Color("#ffb13b"), frenzy_weight)
@@ -209,7 +259,9 @@ func _advance_scroll() -> void:
 		return
 	var elapsed: int = tick - _last_tick
 	if elapsed > 0:
-		_scroll_units += elapsed * _world.state.march_speed
+		# ADR-0022: the road (and everything scrolling on it) halts during a
+		# clash; road_speed() is 0 then and march_speed() otherwise.
+		_scroll_units += elapsed * _world.state.road_speed()
 		_last_tick = tick
 	_scroll = float(_scroll_units) / 1000.0
 
@@ -224,7 +276,8 @@ func _update_frenzy_mood() -> void:
 func _update_speed_lines() -> void:
 	var target: float = 0.0
 	if _world != null:
-		target = clampf((float(_world.state.march_speed) - 150.0) / 100.0, 0.0, 1.0)
+		# Streaks follow the road speed so they fade out while a clash stops it.
+		target = clampf((float(_world.state.road_speed()) - 150.0) / 100.0, 0.0, 1.0)
 		if _world.state.frenzy_ticks > 0:
 			target = clampf(target + 0.6, 0.0, 1.0)
 	speed_line_intensity = target
@@ -269,6 +322,16 @@ func _update_speed_lines() -> void:
 func _update_ground() -> void:
 	if _ground_material != null:
 		_ground_material.set_shader_parameter("scroll", _scroll)
+		# ADR-0022: the running wave's route tints the road surface, capped at
+		# THEME_ROAD_MIX_MAX so the dirt texture, ruts and edges stay readable.
+		_ground_material.set_shader_parameter("theme_color", _route_ground_color)
+		_ground_material.set_shader_parameter("theme_amount",
+				_route_ground_mix * THEME_ROAD_MIX_MAX)
+	if _terrain_material != null:
+		# The grass carries the theme: albedo_color multiplies the terrain's
+		# vertex colours, so the tint keeps the meadow's variation.
+		_terrain_material.albedo_color = Color.WHITE.lerp(_route_ground_color,
+				_route_ground_mix)
 
 
 func _desired_camera_x() -> float:
@@ -289,7 +352,7 @@ func _update_camera() -> void:
 		_shake_frames -= 1
 		if _shake_frames == 0:
 			_shake_amplitude = 0.0
-	_camera.position = Vector3(_camera_x, CAMERA_HEIGHT, CAMERA_BACK) + shake
+	_camera.position = Vector3(_camera_x, CAMERA_HEIGHT * _clash_zoom, CAMERA_BACK * _clash_zoom) + shake
 	var target_roll: float = clampf(-_cam_vx * 0.55, -0.028, 0.028)
 	_camera.rotation.z = lerpf(_camera.rotation.z, target_roll, 0.18)
 	_camera.fov = clampf(CAMERA_FOV + _fov_bonus + _fov_punch, FOV_MIN, FOV_MAX)
@@ -338,7 +401,9 @@ func _build_ground() -> void:
 	var terrain: MeshInstance3D = MeshInstance3D.new()
 	terrain.name = "Terrain"
 	terrain.mesh = ArenaGeometry.terrain_mesh()
-	terrain.material_override = ArenaGeometry.terrain_material()
+	var terrain_mat: StandardMaterial3D = ArenaGeometry.terrain_material()
+	terrain.material_override = terrain_mat
+	_terrain_material = terrain_mat
 	add_child(terrain)
 	var track: MeshInstance3D = MeshInstance3D.new()
 	track.name = "Track"
