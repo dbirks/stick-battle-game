@@ -1,4 +1,12 @@
 extends GdTest
+
+class ShakeProbe extends Node:
+	var amount: float = 0.0
+
+	func _add_shake(value: float) -> void:
+		amount = value
+
+
 ## CrowdView consumes BattleWorld snapshots without changing them, and draws
 ## v3 character meshes, grounded shadows, weapon effects and kinetic deaths.
 
@@ -1098,6 +1106,121 @@ func test_frenzy_tint_is_gold_not_orange_red() -> void:
 	var text: String = FileAccess.get_file_as_string(shader.resource_path)
 	assert_true(text.contains("vec3(1.0, 0.745, 0.043)"), "FRENZY tint is #ffbe0b gold-yellow")
 	assert_true(not text.contains("vec3(1.0, 0.42, 0.02)"), "old orange-red FRENZY tint is gone")
+
+
+func test_shield_bomber_equipment_and_shield_spark() -> void:
+	var world: BattleWorld = BattleWorld.new()
+	world.reset(181, {"allies": 5})
+	var view: CrowdView = CrowdView.new()
+	view.bind(world)
+	var shield_group: EnemyGroup = EnemyGroup.new(world.state.new_id(), 4000, 10000, 120, 0, BattleRules.SHIELD)
+	var shield_id: int = world.state.new_id()
+	shield_group.soldiers.add(shield_id, 4000, 10000, BattleRules.KIND_HP[BattleRules.SHIELD], BattleRules.SHIELD)
+	world.state.groups.append(shield_group)
+	var bomber_group: EnemyGroup = EnemyGroup.new(world.state.new_id(), 6000, 12000, 160, 0, BattleRules.BOMBER)
+	var bomber_id: int = world.state.new_id()
+	bomber_group.soldiers.add(bomber_id, 6000, 12000, BattleRules.KIND_HP[BattleRules.BOMBER], BattleRules.BOMBER)
+	world.state.groups.append(bomber_group)
+	view.refresh([])
+	assert_eq(view.shield_mm.visible_instance_count, 1, "one tower shield per shield soldier")
+	assert_eq(view.bomb_mm.visible_instance_count, 1, "one round backpack bomb per bomber")
+	assert_eq(view.fuse_mm.visible_instance_count, 1, "one blinking fuse per bomber")
+	var shield_buffer: PackedFloat32Array = view.shield_mm.buffer
+	assert_true(shield_buffer[7] > 0.5, "tower shield is held at torso height")
+	assert_true(shield_buffer[11] < -9.0, "tower shield is in front of the enemy")
+	var enemy_buffer: PackedFloat32Array = view.enemy_mm.buffer
+	var bomber_offset: int = CrowdView.SOLDIER_FLOATS
+	assert_true(absf(enemy_buffer[bomber_offset + 12] - CrowdView.BOMBER_COLOR.r) < 0.0001,
+			"bomber body is orange")
+	assert_true(absf(enemy_buffer[bomber_offset + 6]) + absf(enemy_buffer[bomber_offset + 9]) > 0.05,
+			"bomber has a running lean")
+	var bomb_buffer: PackedFloat32Array = view.bomb_mm.buffer
+	assert_true(absf(bomb_buffer[12] - CrowdView.BOMBER_DARK_COLOR.r) < 0.0001,
+			"round bomb is dark against the orange uniform")
+	var far_delta: float = absf(CrowdView.bomber_fuse_phase(bomber_id, 60000, 1)
+			- CrowdView.bomber_fuse_phase(bomber_id, 60000, 0))
+	var near_delta: float = absf(CrowdView.bomber_fuse_phase(bomber_id, 1000, 1)
+			- CrowdView.bomber_fuse_phase(bomber_id, 1000, 0))
+	assert_true(near_delta > far_delta, "fuse blinks faster as the bomber gets closer")
+	view.refresh([{"type": "hit", "target": shield_id}])
+	assert_true(view.spark_effects.size() > 0 and bool(view.spark_effects[0]["shield"]),
+			"bullet hit on a shield makes a cyan metallic spark")
+	view.free()
+
+
+func test_laser_rocket_bullets_and_smoke_trail() -> void:
+	var world: BattleWorld = BattleWorld.new()
+	world.reset(182, {"allies": 5})
+	var view: CrowdView = CrowdView.new()
+	view.bind(world)
+	world.state.weapon = BattleRules.RIFLE
+	var owner: int = world.state.allies.id[0]
+	var laser_a: int = world.state.new_id()
+	var laser_b: int = world.state.new_id()
+	var rocket: int = world.state.new_id()
+	world.state.bullets.add(laser_a, 4000, 1000, owner, 12, 3, 0, 100)
+	world.state.bullets.add(laser_b, 4500, 1500, owner, 12, 2, 0, 100)
+	world.state.bullets.add(rocket, 5000, 2000, owner, 35, 0, 20, 100)
+	view.refresh([])
+	assert_eq(view.bullet_mm.visible_instance_count, 3, "all three projectiles render")
+	assert_eq(view.rocket_trail_mm.visible_instance_count, 1, "only the rocket emits a smoke trail")
+	var buffer: PackedFloat32Array = view.bullet_mm.buffer
+	for i: int in 2:
+		var offset: int = i * CrowdView.QUAD_FLOATS
+		var expected: Color = CrowdView.BULLET_LASER_COLOR if (i == 0 and laser_a % 2 == 0) \
+				or (i == 1 and laser_b % 2 == 0) else CrowdView.BULLET_LASER_MAGENTA_COLOR
+		assert_true(absf(buffer[offset + 12] - expected.r) < 0.0001,
+				"laser uses cyan/magenta glow")
+		var z_length: float = Vector3(buffer[offset + 1], buffer[offset + 5], buffer[offset + 9]).length()
+		assert_true(z_length > 2.0, "laser is a thin beam stretched along z")
+	var rocket_offset: int = 2 * CrowdView.QUAD_FLOATS
+	assert_true(absf(buffer[rocket_offset + 12] - CrowdView.BULLET_ROCKET_COLOR.r) < 0.0001,
+			"rocket is a chunky red-orange projectile")
+	var trail: PackedFloat32Array = view.rocket_trail_mm.buffer
+	assert_true(absf(trail[11] - (-2.0 + 0.38)) < 0.0001, "smoke follows behind the rocket")
+	view.free()
+
+
+func test_bomb_blasts_dust_knockback_and_screen_shake() -> void:
+	var world: BattleWorld = BattleWorld.new()
+	world.reset(183, {"allies": 5})
+	var root: Node3D = Node3D.new()
+	var probe: ShakeProbe = ShakeProbe.new()
+	root.add_child(probe)
+	var view: CrowdView = CrowdView.new()
+	root.add_child(view)
+	view.bind(world)
+	view.refresh([])
+	var ally_id: int = world.state.allies.id[0]
+	var bomber: EnemyGroup = EnemyGroup.new(world.state.new_id(), 5000, BattleRules.CONTACT_Z, 160, 0, BattleRules.BOMBER)
+	bomber.soldiers.add(world.state.new_id(), 5000, BattleRules.CONTACT_Z,
+			BattleRules.KIND_HP[BattleRules.BOMBER], BattleRules.BOMBER)
+	world.state.groups.append(bomber)
+	view.refresh([])
+	view.dust_effects.clear()
+	var events: Array[Dictionary] = [
+		{"type": "bomb", "group": bomber.id, "x": 5000, "hits": 2},
+		{"type": "bomb_chain", "x": 4500, "z": 12000, "hits": 1},
+		{"type": "splash", "x": 5500, "z": 13000, "hits": 1},
+		{"type": "kill", "id": ally_id, "team": BattleRules.ALLY},
+	]
+	view.refresh(events)
+	assert_true(probe.amount > 0.0, "bomb requests the existing camera shake")
+	assert_eq(view.burst_effects.size(), 3, "bomb, chain and splash each make a blast ring")
+	assert_eq(String(view.burst_effects[0]["kind"]), "bomb", "contact blast is the big orange ring")
+	assert_eq(float(view.burst_effects[0]["size"]), 1.8, "contact blast is large")
+	assert_eq(float(view.burst_effects[1]["size"]), 0.85, "chain blast is smaller")
+	assert_eq(float(view.burst_effects[2]["size"]), 0.65, "rocket splash is a small ring")
+	assert_true(view.dust_effects.size() >= 17, "blasts emit pooled dust")
+	assert_eq(view.death_effects.size(), 1, "the hit ally has a death effect")
+	assert_true(bool(view.death_effects[0]["clash"]) and float(view.death_effects[0]["vz"]) > 0.0,
+			"bomb knockback throws the ally away from the blast")
+	var rings: PackedFloat32Array = view.ring_mm.buffer
+	assert_true(absf(rings[11] + 0.6) < 0.0001, "contact ring is at the bomber's contact z")
+	assert_true(rings[13] > rings[14] * 2.0, "contact ring is orange")
+	assert_true(absf(rings[CrowdView.QUAD_FLOATS + 11] + 12.0) < 0.0001,
+			"chain ring uses the event x/z position")
+	root.free()
 
 
 func _clash_fixture(seed: int, engaged: bool = true) -> BattleWorld:

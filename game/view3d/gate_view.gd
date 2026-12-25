@@ -20,6 +20,14 @@ const OP_COLORS: Dictionary = {
 	"sub": Color("#ef4444"),
 	"div": Color("#ef4444"),
 }
+## Floating gate results use the same green/red grammar as the operation:
+## gains are green (including a multiplier), losses are red.
+const GATE_RESULT_COLORS: Dictionary = {
+	"add": Color("#22c55e"),
+	"mul": Color("#22c55e"),
+	"sub": Color("#ef4444"),
+	"div": Color("#ef4444"),
+}
 const GATE_FONT_SIZE: int = 120
 const GATE_PIXEL_SIZE: float = 0.009
 const GATE_OUTLINE_SIZE: int = 18
@@ -2075,7 +2083,7 @@ func _spawn_gate_float(ev: Dictionary) -> void:
 	var label: Label3D = _floats[slot]
 	var enemy: bool = team == BattleRules.ENEMY
 	var op: String = String(ev.get("op", ""))
-	var color: Color = ENEMY_COLOR if enemy else OP_COLORS.get(op, Color("#9e9e9e"))
+	var color: Color = ENEMY_COLOR if enemy else GATE_RESULT_COLORS.get(op, Color("#9e9e9e"))
 	_float_net[slot] = _float_net[slot] + int(ev.get("added", 0)) - _removed_count(ev)
 	label.text = _aggregate_text(_float_net[slot], op, int(ev.get("n", 0)))
 	label.font_size = ENEMY_GATE_FLOAT_FONT_SIZE if enemy else GATE_FLOAT_FONT_SIZE

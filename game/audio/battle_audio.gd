@@ -18,6 +18,9 @@ const BASE_SOUNDS: Array[String] = [
 	"pickup", "engage", "boss_horn", "wave_clear", "defeat", "shell_aim", "shell_whistle",
 	"shell_boom", "streak_up", "frenzy_horn", "frenzy_down", "sabotage", "golden", "shatter",
 ]
+## ADR-0023 cues are built lazily/on the incremental job: adding them to the
+## boot pre-cache pushed scene setup past the mobile frame budget.
+const FEEL_SOUNDS: Array[String] = ["laser", "rocket", "clink", "boom", "pop"]
 const CROSSROADS_SOUNDS: Array[String] = [
 	"clash_start", "clash_pulse", "merge_whoosh", "fork_horn", "route_chime", "bounty_coins",
 ]
@@ -28,10 +31,12 @@ const COOLDOWNS_MS := {
 	"rifle": 65, "rapid": 42, "spread": 80, "heavy": 95, "hit": 55,
 	"gate_add": 110, "gate_mul": 110, "gate_bad": 110, "engage": 220,
 	"shell_aim": 120, "shell_whistle": 150, "shell_boom": 90,
+	"laser": 45, "rocket": 100, "clink": 70, "boom": 90, "pop": 70,
 }
 
 ## Gunfire and hits get pitch jitter so automatic fire sounds organic.
-const JITTERED := {"rifle": true, "rapid": true, "spread": true, "heavy": true, "hit": true}
+const JITTERED := {"rifle": true, "rapid": true, "spread": true, "heavy": true, "hit": true,
+	"laser": true, "rocket": true}
 
 ## Gate event priority within one refresh: mul beats add beats bad.
 const GATE_RANK := {"gate_mul": 2, "gate_add": 1, "gate_bad": 0}
@@ -88,7 +93,9 @@ var _clash_was_active: bool = false
 var _clash_pulse_next_tick: int = -1
 var _base_build_index: int = 0
 var _crossroads_build_index: int = 0
+var _feel_build_index: int = 0
 var _gate_names: Array[String] = []
+var _shield_ids: Dictionary = {}
 var _music_targets: Dictionary = {}
 
 ## Test hooks: how often each clip played and the last one requested.
@@ -127,6 +134,7 @@ func bind(world: BattleWorld) -> void:
 	# SFX are small and deterministic. Build them during scene setup rather than
 	# letting the first shot/hit/gate event cause a main-thread synthesis spike.
 	_ensure_all_sfx_built()
+	_cache_shield_ids()
 	_base_build_index = BASE_SOUNDS.size()
 	_crossroads_build_index = CROSSROADS_SOUNDS.size()
 	_start_music_job()
@@ -138,6 +146,7 @@ func on_restart() -> void:
 	_jitter_state = _JITTER_SEED
 	combo = 0
 	_last_good_ms = 0
+	_shield_ids.clear()
 	_stop_music()
 	_reset_clash_state()
 
@@ -155,6 +164,7 @@ func refresh(events: Array[Dictionary]) -> void:
 		_clash_pulse_next_tick = -1
 	_clash_was_active = clashing_now
 	if events.is_empty():
+		_cache_shield_ids()
 		_maybe_pulse_clash()
 		return
 	var clash_start_played: bool = false
@@ -167,8 +177,14 @@ func refresh(events: Array[Dictionary]) -> void:
 			"shot":
 				if not shot_played:
 					shot_played = true
-					_play(BattleRules.WEAPON_NAMES[clampi(_world.state.weapon, 0, 3)])
-			"hit", "melee_hit":
+					_play(BattleRules.WEAPON_NAMES[clampi(_world.state.weapon, 0, BattleRules.WEAPON_NAMES.size() - 1)])
+			"hit":
+				if _is_shield_target(int(ev.get("target", -1))):
+					_play("clink")
+				elif not hit_played:
+					hit_played = true
+					_play("hit")
+			"melee_hit":
 				if not hit_played:
 					hit_played = true
 					_play("hit")
@@ -231,6 +247,10 @@ func refresh(events: Array[Dictionary]) -> void:
 				_play("shell_boom")
 				if int(ev.get("hits", 0)) > 0:
 					_play("hit")
+			"bomb":
+				_play("boom")
+			"bomb_chain", "splash":
+				_play("pop")
 			"streak":
 				var streak_n: int = int(ev.get("streak", 0))
 				if streak_n > 0:
@@ -268,7 +288,32 @@ func refresh(events: Array[Dictionary]) -> void:
 				break
 		if gate_done:
 			break
+	_cache_shield_ids()
 	_maybe_pulse_clash()
+
+func _cache_shield_ids() -> void:
+	_shield_ids.clear()
+	if _world == null:
+		return
+	for group: EnemyGroup in _world.state.groups:
+		var soldiers: Troops = group.soldiers
+		for i: int in soldiers.size():
+			if soldiers.kind[i] == BattleRules.SHIELD:
+				_shield_ids[soldiers.id[i]] = true
+
+
+func _is_shield_target(target_id: int) -> bool:
+	if _world == null or target_id < 0:
+		return false
+	if _shield_ids.has(target_id):
+		return true
+	for group: EnemyGroup in _world.state.groups:
+		var soldiers: Troops = group.soldiers
+		var index: int = soldiers.index_of(target_id)
+		if index >= 0:
+			return soldiers.kind[index] == BattleRules.SHIELD
+	return false
+
 
 func _reset_clash_state() -> void:
 	_clash_was_active = false
@@ -330,6 +375,8 @@ func _ensure_all_sfx_built() -> void:
 func available_sounds() -> Array[String]:
 	_ensure_built()
 	_ensure_all_sfx_built()
+	for sound_name: String in FEEL_SOUNDS:
+		_ensure_base_sound(sound_name)
 	var out: Array[String] = []
 	for key: Variant in _streams.keys():
 		out.append(String(key))
@@ -354,7 +401,7 @@ func _ensure_built() -> void:
 
 
 func _ensure_base_sound(sound_name: String) -> void:
-	if not BASE_SOUNDS.has(sound_name) or _streams.has(sound_name):
+	if (not BASE_SOUNDS.has(sound_name) and not FEEL_SOUNDS.has(sound_name)) or _streams.has(sound_name):
 		return
 	match sound_name:
 		"rifle":
@@ -389,6 +436,16 @@ func _ensure_base_sound(sound_name: String) -> void:
 			_streams[sound_name] = _loud(_synth_shell_whistle())
 		"shell_boom":
 			_streams[sound_name] = _loud(_synth_shell_boom())
+		"laser":
+			_streams[sound_name] = _loud(_synth_laser())
+		"rocket":
+			_streams[sound_name] = _loud(_synth_rocket())
+		"clink":
+			_streams[sound_name] = _loud(_synth_clink())
+		"boom":
+			_streams[sound_name] = _loud(_synth_boom())
+		"pop":
+			_streams[sound_name] = _loud(_synth_pop())
 		"streak_up":
 			_streams[sound_name] = _loud(_synth_streak_up())
 		"frenzy_horn":
@@ -524,6 +581,9 @@ func _process(delta: float) -> void:
 	elif _crossroads_build_index < CROSSROADS_SOUNDS.size():
 		_ensure_crossroads_sound(CROSSROADS_SOUNDS[_crossroads_build_index])
 		_crossroads_build_index += 1
+	elif _feel_build_index < FEEL_SOUNDS.size():
+		_ensure_base_sound(FEEL_SOUNDS[_feel_build_index])
+		_feel_build_index += 1
 	if not music_playing:
 		return
 	var targets: Dictionary = _music_targets
@@ -937,6 +997,44 @@ static func _synth_shell_boom() -> PackedFloat32Array:
 	_place(out, crack, 0, 0.55)
 	_place(out, _gun_thump(), 0, 1.0)
 	return out
+
+## ADR-0023 weapon and bomber cues. These are deliberately short, procedural
+## clips so the first new enemy never causes a runtime synthesis hitch.
+static func _synth_laser() -> PackedFloat32Array:
+	var out: PackedFloat32Array = _empty(130)
+	_place(out, _sweep(1800.0, 420.0, _ms(130), 0.045, 1, 0.48), 0, 1.0)
+	_place(out, _beep(2400.0, 45, 0.018, 0.28), 0, 0.8)
+	return out
+
+
+static func _synth_rocket() -> PackedFloat32Array:
+	var out: PackedFloat32Array = _empty(180)
+	_place(out, _sweep(180.0, 65.0, _ms(180), 0.065, 2, 0.52), 0, 1.0)
+	_place(out, _lowpass(_decay_noise(_ms(35), 9901, 0.018, 0.32), 1800.0), 0, 0.8)
+	return out
+
+
+static func _synth_clink() -> PackedFloat32Array:
+	var out: PackedFloat32Array = _empty(90)
+	_place(out, _note(2100.0, 90, 0.025, 0.38, 0.9), 0, 1.0)
+	_place(out, _sweep(3200.0, 1700.0, _ms(55), 0.018, 1, 0.22), 0, 0.7)
+	return out
+
+
+static func _synth_boom() -> PackedFloat32Array:
+	var out: PackedFloat32Array = _empty(340)
+	_place(out, _sweep(105.0, 28.0, _ms(340), 0.12, 1, 0.68), 0, 1.0)
+	_place(out, _lowpass(_decay_noise(_ms(45), 10101, 0.025, 0.58), 1500.0), 0, 0.9)
+	_place(out, _gun_thump(), 0, 1.2)
+	return out
+
+
+static func _synth_pop() -> PackedFloat32Array:
+	var out: PackedFloat32Array = _empty(130)
+	_place(out, _sweep(520.0, 90.0, _ms(130), 0.035, 1, 0.46), 0, 1.0)
+	_place(out, _decay_noise(_ms(22), 11101, 0.009, 0.32), 0, 0.8)
+	return out
+
 
 ## Rising blip for a streak reward (~80 ms); the event scales its pitch.
 static func _synth_streak_up() -> PackedFloat32Array:

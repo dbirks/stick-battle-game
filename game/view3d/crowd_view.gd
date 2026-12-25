@@ -30,6 +30,9 @@ const BULLET_COLOR: Color = Color("#fff176")
 const BULLET_RAPID_COLOR: Color = Color("#38bdf8")
 const BULLET_SPREAD_COLOR: Color = Color("#60a5fa")
 const BULLET_HEAVY_COLOR: Color = Color("#ff7043")
+const BULLET_LASER_COLOR: Color = Color("#22d3ee")
+const BULLET_LASER_MAGENTA_COLOR: Color = Color("#f472b6")
+const BULLET_ROCKET_COLOR: Color = Color("#fb7185")
 const BULLET_HEAVY_DAMAGE: int = 40
 const BULLET_HEAVY_SCALE: float = 1.55
 const BULLET_HEIGHT: float = 0.55
@@ -37,6 +40,8 @@ const MUZZLE_RIFLE_COLOR: Color = Color("#fff59d")
 const MUZZLE_RAPID_COLOR: Color = Color("#67e8f9")
 const MUZZLE_SPREAD_COLOR: Color = Color("#93c5fd")
 const MUZZLE_HEAVY_COLOR: Color = Color("#ff9800")
+const MUZZLE_LASER_COLOR: Color = Color("#22d3ee")
+const MUZZLE_ROCKET_COLOR: Color = Color("#fb7185")
 const SHADOW_COLOR: Color = Color(0.06, 0.05, 0.08, 0.42)
 const SHADOW_WIDTH: float = 0.56
 const SHADOW_DEPTH: float = 0.40
@@ -51,6 +56,16 @@ const SPARK_START_COLOR: Color = Color("#fff9c4")
 const SPARK_END_COLOR: Color = Color("#ff8f00")
 const SPARK_MELEE_START_COLOR: Color = Color("#e0ffff")
 const SPARK_MELEE_END_COLOR: Color = Color("#67e8f9")
+const SPARK_SHIELD_START_COLOR: Color = Color("#e0ffff")
+const SPARK_SHIELD_END_COLOR: Color = Color("#22d3ee")
+const SHIELD_COLOR: Color = Color("#67e8f9")
+const SHIELD_STEEL_COLOR: Color = Color("#a7b8c9")
+const SHIELD_BOX_SIZE: Vector3 = Vector3(0.82, 1.55, 0.10)
+const BOMBER_COLOR: Color = Color("#f97316")
+const BOMBER_DARK_COLOR: Color = Color("#27211f")
+const BOMBER_BOMB_RADIUS: float = 0.28
+const BOMBER_LEAN: float = 0.24
+const ROCKET_TRAIL_COLOR: Color = Color("#a8a29e")
 const SQUAD_LEAN_SMOOTHING: float = 0.35
 const JOSTLE_X: float = 0.10
 const JOSTLE_Z: float = 0.14
@@ -140,6 +155,10 @@ var spark_mm: MultiMesh
 var shadow_mm: MultiMesh
 var muzzle_mm: MultiMesh
 var dust_mm: MultiMesh
+var shield_mm: MultiMesh
+var bomb_mm: MultiMesh
+var fuse_mm: MultiMesh
+var rocket_trail_mm: MultiMesh
 var ally_instance: MultiMeshInstance3D
 var enemy_instance: MultiMeshInstance3D
 var bullet_instance: MultiMeshInstance3D
@@ -149,6 +168,10 @@ var spark_instance: MultiMeshInstance3D
 var shadow_instance: MultiMeshInstance3D
 var muzzle_instance: MultiMeshInstance3D
 var dust_instance: MultiMeshInstance3D
+var shield_instance: MultiMeshInstance3D
+var bomb_instance: MultiMeshInstance3D
+var fuse_instance: MultiMeshInstance3D
+var rocket_trail_instance: MultiMeshInstance3D
 var death_effects: Array[Dictionary] = []
 var spark_effects: Array[Dictionary] = []
 var muzzle_effects: Array[Dictionary] = []
@@ -221,6 +244,8 @@ var _bullet_basis: PackedFloat32Array = PackedFloat32Array()
 var _bullet_basis_rapid: PackedFloat32Array = PackedFloat32Array()
 var _bullet_basis_spread: PackedFloat32Array = PackedFloat32Array()
 var _bullet_basis_heavy: PackedFloat32Array = PackedFloat32Array()
+var _bullet_basis_laser: PackedFloat32Array = PackedFloat32Array()
+var _bullet_basis_rocket: PackedFloat32Array = PackedFloat32Array()
 var _scratch_ally: PackedFloat32Array = PackedFloat32Array()
 var _scratch_enemy: PackedFloat32Array = PackedFloat32Array()
 var _scratch_bullets: PackedFloat32Array = PackedFloat32Array()
@@ -230,6 +255,10 @@ var _scratch_deaths: PackedFloat32Array = PackedFloat32Array()
 var _scratch_shadows: PackedFloat32Array = PackedFloat32Array()
 var _scratch_muzzles: PackedFloat32Array = PackedFloat32Array()
 var _scratch_dust: PackedFloat32Array = PackedFloat32Array()
+var _scratch_shields: PackedFloat32Array = PackedFloat32Array()
+var _scratch_bombs: PackedFloat32Array = PackedFloat32Array()
+var _scratch_fuses: PackedFloat32Array = PackedFloat32Array()
+var _scratch_rocket_trails: PackedFloat32Array = PackedFloat32Array()
 var _scratch_tubes: PackedFloat32Array = PackedFloat32Array()
 var _scratch_lanes: PackedFloat32Array = PackedFloat32Array()
 var _scratch_markers: PackedFloat32Array = PackedFloat32Array()
@@ -284,6 +313,7 @@ var _cancel_recycle: Array[Dictionary] = []
 var _clash_active: bool = false
 var _prev_clash_active: bool = false
 var _events_clash: bool = false
+var _events_blast: bool = false
 var _clash_contact_x: int = BattleRules.START_X
 var _clash_contact_z: int = BattleRules.CONTACT_Z / 2
 var _clash_min_x: int = 0
@@ -351,6 +381,29 @@ func bind(world: BattleWorld) -> void:
 	shadow_instance = _make_instance("Shadows", quad, _quad_material(true, false, true), true, false)
 	muzzle_instance = _make_instance("Muzzles", quad, _quad_material(true, true, true), true, false)
 	dust_instance = _make_instance("Dust", quad, _quad_material(true, false, true), true, false)
+	# ADR-0023 equipment is separate instanced geometry, so the common stick
+	# mesh remains one draw call for every enemy kind.
+	var shield_mesh: BoxMesh = BoxMesh.new()
+	shield_mesh.size = SHIELD_BOX_SIZE
+	var shield_material: StandardMaterial3D = _quad_material(false, false, false)
+	shield_material.shading_mode = BaseMaterial3D.SHADING_MODE_PER_PIXEL
+	shield_material.metallic = 0.78
+	shield_material.roughness = 0.24
+	shield_material.emission_enabled = true
+	shield_material.emission = SHIELD_COLOR
+	shield_material.emission_energy_multiplier = 0.18
+	shield_instance = _make_instance("ShieldEquipment", shield_mesh, shield_material, true, false)
+	var bomb_mesh: SphereMesh = SphereMesh.new()
+	bomb_mesh.radius = BOMBER_BOMB_RADIUS
+	bomb_mesh.height = BOMBER_BOMB_RADIUS * 2.0
+	bomb_mesh.radial_segments = 8
+	bomb_mesh.rings = 4
+	var bomb_material: StandardMaterial3D = _quad_material(false, false, false)
+	bomb_material.shading_mode = BaseMaterial3D.SHADING_MODE_PER_PIXEL
+	bomb_material.roughness = 0.48
+	bomb_instance = _make_instance("BomberBombs", bomb_mesh, bomb_material, true, false)
+	fuse_instance = _make_instance("BomberFuses", quad, _quad_material(true, true, true), true, false)
+	rocket_trail_instance = _make_instance("RocketTrails", quad, _quad_material(true, false, true), true, false)
 	var tube_mesh: BoxMesh = BoxMesh.new()
 	tube_mesh.size = Vector3(GUNNER_TUBE_THICKNESS, GUNNER_TUBE_THICKNESS, GUNNER_TUBE_LENGTH)
 	tube_instance = _make_instance("GunnerTubes", tube_mesh, _quad_material(false, false, false), true, false)
@@ -388,6 +441,10 @@ func bind(world: BattleWorld) -> void:
 	shadow_mm = shadow_instance.multimesh
 	muzzle_mm = muzzle_instance.multimesh
 	dust_mm = dust_instance.multimesh
+	shield_mm = shield_instance.multimesh
+	bomb_mm = bomb_instance.multimesh
+	fuse_mm = fuse_instance.multimesh
+	rocket_trail_mm = rocket_trail_instance.multimesh
 	tube_mm = tube_instance.multimesh
 	lane_mm = lane_instance.multimesh
 	marker_mm = marker_instance.multimesh
@@ -407,6 +464,9 @@ func bind(world: BattleWorld) -> void:
 	bullet_material.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
 	bullet_material.albedo_color = Color.WHITE
 	bullet_material.vertex_color_use_as_albedo = true
+	bullet_material.emission_enabled = true
+	bullet_material.emission = Color.WHITE
+	bullet_material.emission_energy_multiplier = 0.35
 	bullet_instance = _make_instance("Bullets", bullet_mesh, bullet_material, true, false)
 	bullet_mm = bullet_instance.multimesh
 	var no_events: Array[Dictionary] = []
@@ -425,6 +485,10 @@ func _init_constants() -> void:
 		var color: Color
 		if kind == BattleRules.GUNNER:
 			color = GUNNER_COLOR
+		elif kind == BattleRules.SHIELD:
+			color = SHIELD_STEEL_COLOR
+		elif kind == BattleRules.BOMBER:
+			color = BOMBER_COLOR
 		elif kind < BattleRules.BRUTE:
 			color = ENEMY_COLOR
 		else:
@@ -440,6 +504,8 @@ func _init_constants() -> void:
 	_bullet_basis_rapid = _basis_to_floats(bullet_basis * Basis.from_scale(Vector3(0.45, 1.65, 0.45)))
 	_bullet_basis_spread = _basis_to_floats(bullet_basis * Basis.from_scale(Vector3(1.25, 0.65, 1.25)))
 	_bullet_basis_heavy = _basis_to_floats(bullet_basis * Basis.from_scale(Vector3.ONE * BULLET_HEAVY_SCALE))
+	_bullet_basis_laser = _basis_to_floats(bullet_basis * Basis.from_scale(Vector3(0.28, 3.8, 0.28)))
+	_bullet_basis_rocket = _basis_to_floats(bullet_basis * Basis.from_scale(Vector3(1.45, 1.15, 1.45)))
 
 
 func _stick_material(is_enemy: float, death: bool) -> ShaderMaterial:
@@ -523,6 +589,14 @@ func _clear_instances() -> void:
 		muzzle_instance.free()
 	if dust_instance != null:
 		dust_instance.free()
+	if shield_instance != null:
+		shield_instance.free()
+	if bomb_instance != null:
+		bomb_instance.free()
+	if fuse_instance != null:
+		fuse_instance.free()
+	if rocket_trail_instance != null:
+		rocket_trail_instance.free()
 	if tube_instance != null:
 		tube_instance.free()
 	if lane_instance != null:
@@ -552,6 +626,10 @@ func _clear_instances() -> void:
 	shadow_instance = null
 	muzzle_instance = null
 	dust_instance = null
+	shield_instance = null
+	bomb_instance = null
+	fuse_instance = null
+	rocket_trail_instance = null
 	tube_instance = null
 	lane_instance = null
 	marker_instance = null
@@ -571,6 +649,10 @@ func _clear_instances() -> void:
 	shadow_mm = null
 	muzzle_mm = null
 	dust_mm = null
+	shield_mm = null
+	bomb_mm = null
+	fuse_mm = null
+	rocket_trail_mm = null
 	tube_mm = null
 	lane_mm = null
 	marker_mm = null
@@ -607,11 +689,13 @@ func refresh(events: Array[Dictionary]) -> void:
 	_emit_marching_dust()
 	_write_allies(ally_mm)
 	_write_enemies(enemy_mm)
+	_write_special_equipment()
 	_write_gunner_tubes(tube_mm)
 	_write_shells(delta)
 	_write_shadows(shadow_mm)
 	_write_health_bars(health_mm)
 	_write_bullets(_world.state.bullets)
+	_write_rocket_trails()
 	_write_deaths()
 	_write_sparks()
 	_write_muzzles()
@@ -1078,6 +1162,7 @@ func _process_events(events: Array[Dictionary]) -> void:
 		_evt_shot_owners.clear()
 	if not _evt_clash_kills.is_empty():
 		_evt_clash_kills.clear()
+	_events_blast = false
 	for event: Dictionary in events:
 		var event_type: String = String(event.get("type", ""))
 		if event_type == "hit" or event_type == "melee_hit":
@@ -1092,7 +1177,7 @@ func _process_events(events: Array[Dictionary]) -> void:
 			var id: int = int(event.get("id", -1))
 			if id >= 0:
 				_evt_killed[id] = int(event.get("team", BattleRules.ALLY))
-				if _events_clash:
+				if _events_clash or _events_blast:
 					_evt_clash_kills[id] = true
 		elif event_type == "gate_loss":
 			var id: int = int(event.get("id", -1))
@@ -1103,8 +1188,31 @@ func _process_events(events: Array[Dictionary]) -> void:
 			if owner >= 0:
 				_hit_fx[owner] = (int(_hit_fx.get(owner, 0)) & 0xFF) | (RECOIL_FRAMES << 8)
 				_evt_shot_owners[owner] = true
+		elif event_type == "bomb":
+			_events_blast = true
+			var bomb_z: int = BattleRules.CONTACT_Z
+			var bomb_group: EnemyGroup = _world.state.find_group(int(event.get("group", -1)))
+			if bomb_group != null:
+				bomb_z = bomb_group.z
+			var bomb_x: int = int(event.get("x", BattleRules.START_X))
+			_spawn_burst_effect(bomb_x, int(event.get("hits", 0)), bomb_z, 1.8, "bomb")
+			_spawn_blast_dust(bomb_x, bomb_z, 10, 1.5)
+			_request_screen_shake(0.18)
+		elif event_type == "bomb_chain":
+			_events_blast = true
+			var chain_x: int = int(event.get("x", BattleRules.START_X))
+			var chain_z: int = int(event.get("z", BattleRules.CONTACT_Z))
+			_spawn_burst_effect(chain_x, int(event.get("hits", 0)), chain_z, 0.85, "bomb_chain")
+			_spawn_blast_dust(chain_x, chain_z, 4, 0.8)
+		elif event_type == "splash":
+			_events_blast = true
+			var splash_x: int = int(event.get("x", BattleRules.START_X))
+			var splash_z: int = int(event.get("z", BattleRules.CONTACT_Z))
+			_spawn_burst_effect(splash_x, int(event.get("hits", 0)), splash_z, 0.65, "splash")
+			_spawn_blast_dust(splash_x, splash_z, 3, 0.55)
 		elif event_type == "shell_burst":
-			_spawn_burst_effect(int(event.get("x", BattleRules.START_X)), int(event.get("hits", 0)))
+			_spawn_burst_effect(int(event.get("x", BattleRules.START_X)), int(event.get("hits", 0)),
+					0, 1.0, "shell")
 		elif event_type == "shell_aim":
 			var aim_id: int = int(event.get("id", -1))
 			if aim_id >= 0:
@@ -1272,6 +1380,7 @@ func _spawn_burst(id: int, x: int, z: int, kind: int, melee: bool) -> void:
 		effect["frames"] = 0
 		effect["basis"] = basis
 		effect["melee"] = melee
+		effect["shield"] = kind == BattleRules.SHIELD and not melee
 		effect["clash"] = false
 		spark_effects.append(effect)
 
@@ -1282,7 +1391,8 @@ func _spawn_muzzles(owners: Dictionary) -> void:
 	var xs: PackedInt32Array = soldiers.x
 	var zs: PackedInt32Array = soldiers.z
 	var weapon: int = clampi(_world.state.weapon, 0, BattleRules.WEAPON_NAMES.size() - 1)
-	for i: int in soldiers.size():
+	var fire_count: int = mini(soldiers.size(), BattleRules.FIRE_ROWS * Formation.cols_for(soldiers.size()))
+	for i: int in fire_count:
 		if owners.has(ids[i]):
 			_spawn_muzzle(xs[i], zs[i], weapon)
 
@@ -1621,6 +1731,8 @@ func _write_enemies(mm: MultiMesh) -> void:
 				var x_scale: float = base_scale * xz_scale
 				var y_scale_final: float = base_scale * y_scale
 				var lean: float = _clash_lean(id, row) if group_clash and row < CLASH_FRONT_ROWS else 0.0
+				if kind == BattleRules.BOMBER:
+					lean = BOMBER_LEAN + 0.06 * sin(motion_time * 7.0 + float(id % 11))
 				if absf(lean) > 0.0001:
 					var lean_basis: Basis = Basis(Vector3.UP, PI + hashed_yaw) * Basis(Vector3.RIGHT, lean) \
 							* Basis.from_scale(Vector3(x_scale, y_scale_final, x_scale))
@@ -1651,6 +1763,125 @@ func _write_enemies(mm: MultiMesh) -> void:
 	_organic_offsets = organic_offsets
 	mm.buffer = scratch
 	_scratch_enemy = scratch
+
+
+## ADR-0023: tower shields, backpack bombs and their fuse lights share one
+## pass over the enemy SoA. All three outputs are pooled MultiMesh buffers.
+func _write_special_equipment() -> void:
+	var shield_count: int = 0
+	var bomber_count: int = 0
+	for group: EnemyGroup in _world.state.groups:
+		var kinds: PackedInt32Array = group.soldiers.kind
+		for i: int in kinds.size():
+			if kinds[i] == BattleRules.SHIELD:
+				shield_count += 1
+			elif kinds[i] == BattleRules.BOMBER:
+				bomber_count += 1
+	var shield_scratch: PackedFloat32Array = _grow_plain(_scratch_shields, shield_count * QUAD_FLOATS)
+	var bomb_scratch: PackedFloat32Array = _grow_plain(_scratch_bombs, bomber_count * QUAD_FLOATS)
+	var fuse_scratch: PackedFloat32Array = _grow_plain(_scratch_fuses, bomber_count * QUAD_FLOATS)
+	_set_counts(shield_mm, shield_count, shield_count)
+	_set_counts(bomb_mm, bomber_count, bomber_count)
+	_set_counts(fuse_mm, bomber_count, bomber_count)
+	var ally_count: int = _world.state.allies.size()
+	var enemy_index: int = 0
+	var shield_offset: int = 0
+	var bomb_offset: int = 0
+	var fuse_offset: int = 0
+	var organic_offsets: PackedFloat32Array = _organic_offsets
+	for group: EnemyGroup in _world.state.groups:
+		var soldiers: Troops = group.soldiers
+		var ids: PackedInt32Array = soldiers.id
+		var xs: PackedInt32Array = soldiers.x
+		var zs: PackedInt32Array = soldiers.z
+		var kinds: PackedInt32Array = soldiers.kind
+		for i: int in soldiers.size():
+			var kind: int = kinds[i]
+			var cache_index: int = ally_count + enemy_index
+			var jx: float = organic_offsets[cache_index * 2]
+			var jz: float = organic_offsets[cache_index * 2 + 1]
+			var equipment_scale: float = FIGURE_SCALE * float(BattleRules.KIND_SIZE[kind])
+			var equipment_origin: Vector3 = Vector3.ZERO
+			if kind == BattleRules.SHIELD:
+				equipment_origin = Vector3(
+					float(xs[i] - BattleRules.START_X) / 1000.0 + jx,
+					0.82 * equipment_scale,
+					-float(zs[i]) / 1000.0 + jz + 0.38 * equipment_scale)
+				var shield_basis: Basis = Basis.from_scale(Vector3.ONE * equipment_scale)
+				_write_basis_transform(shield_scratch, shield_offset, shield_basis, equipment_origin)
+				var shield_color: Color = SHIELD_COLOR if ids[i] % 3 == 0 else SHIELD_STEEL_COLOR
+				shield_scratch[shield_offset + 12] = shield_color.r
+				shield_scratch[shield_offset + 13] = shield_color.g
+				shield_scratch[shield_offset + 14] = shield_color.b
+				shield_scratch[shield_offset + 15] = 1.0
+				shield_offset += QUAD_FLOATS
+			elif kind == BattleRules.BOMBER:
+				equipment_origin = Vector3(
+					float(xs[i] - BattleRules.START_X) / 1000.0 + jx,
+					1.05 * equipment_scale,
+					-float(zs[i]) / 1000.0 + jz - 0.34 * equipment_scale)
+				var bomb_basis: Basis = Basis.from_scale(Vector3.ONE * equipment_scale)
+				_write_basis_transform(bomb_scratch, bomb_offset, bomb_basis, equipment_origin)
+				bomb_scratch[bomb_offset + 12] = BOMBER_DARK_COLOR.r
+				bomb_scratch[bomb_offset + 13] = BOMBER_DARK_COLOR.g
+				bomb_scratch[bomb_offset + 14] = BOMBER_DARK_COLOR.b
+				bomb_scratch[bomb_offset + 15] = 1.0
+				bomb_offset += QUAD_FLOATS
+				var phase: float = bomber_fuse_phase(ids[i], zs[i], _world.state.tick)
+				var blink: float = 0.5 + 0.5 * sin(TAU * phase)
+				var fuse_size: float = 0.20 * equipment_scale * (0.75 + 0.35 * blink)
+				var fuse_origin: Vector3 = Vector3(equipment_origin.x, 1.38 * equipment_scale,
+						equipment_origin.z - 0.05 * equipment_scale)
+				_write_billboard_quad(fuse_scratch, fuse_offset, fuse_size, fuse_origin)
+				var fuse_color: Color = Color("#ffd166").lerp(Color("#ff4d00"), blink)
+				fuse_color.a = 0.25 + 0.75 * blink
+				fuse_scratch[fuse_offset + 12] = fuse_color.r
+				fuse_scratch[fuse_offset + 13] = fuse_color.g
+				fuse_scratch[fuse_offset + 14] = fuse_color.b
+				fuse_scratch[fuse_offset + 15] = fuse_color.a
+				fuse_offset += QUAD_FLOATS
+			enemy_index += 1
+	shield_mm.buffer = shield_scratch
+	bomb_mm.buffer = bomb_scratch
+	fuse_mm.buffer = fuse_scratch
+	_scratch_shields = shield_scratch
+	_scratch_bombs = bomb_scratch
+	_scratch_fuses = fuse_scratch
+
+
+static func bomber_fuse_phase(id: int, z: int, tick: int) -> float:
+	var proximity: float = clampf(1.0 - float(z) / float(BattleRules.SPAWN_Z), 0.0, 1.0)
+	return fposmod(float(tick) * (0.035 + 0.12 * proximity) + float(id % 7) * 0.11, 1.0)
+
+
+## One soft smoke puff per rocket, following the projectile rather than the
+## currently equipped weapon. The buffer is reused like every other pool.
+func _write_rocket_trails() -> void:
+	var bullets: Shots = _world.state.bullets
+	var count: int = 0
+	for i: int in bullets.size():
+		if i < bullets.splash.size() and bullets.splash[i] > 0:
+			count += 1
+	var scratch: PackedFloat32Array = _grow_plain(_scratch_rocket_trails, count * QUAD_FLOATS)
+	_set_counts(rocket_trail_mm, count, count)
+	var offset: int = 0
+	for i: int in bullets.size():
+		if i >= bullets.splash.size() or bullets.splash[i] <= 0:
+			continue
+		var pulse: float = 0.82 + 0.18 * sin(float(_world.state.tick) * 0.4 + float(i))
+		var origin: Vector3 = Vector3(
+			float(bullets.x[i] - BattleRules.START_X) / 1000.0,
+			BULLET_HEIGHT - 0.08, -float(bullets.z[i]) / 1000.0 + 0.38)
+		_write_billboard_quad(scratch, offset, 0.34 * pulse, origin)
+		var color: Color = ROCKET_TRAIL_COLOR
+		color.a = 0.42
+		scratch[offset + 12] = color.r
+		scratch[offset + 13] = color.g
+		scratch[offset + 14] = color.b
+		scratch[offset + 15] = color.a
+		offset += QUAD_FLOATS
+	rocket_trail_mm.buffer = scratch
+	_scratch_rocket_trails = scratch
 
 
 func _write_shadows(mm: MultiMesh) -> void:
@@ -1789,6 +2020,10 @@ func _write_bullets(bullets: Shots) -> void:
 	var xs: PackedInt32Array = bullets.x
 	var zs: PackedInt32Array = bullets.z
 	var dmgs: PackedInt32Array = bullets.dmg
+	var ids: PackedInt32Array = bullets.id
+	var pierces: PackedInt32Array = bullets.pierce
+	var splashes: PackedInt32Array = bullets.splash
+	var armors: PackedInt32Array = bullets.armor
 	var count: int = bullets.size()
 	var scratch: PackedFloat32Array = _grow_plain(_scratch_bullets, count * QUAD_FLOATS)
 	_set_counts(bullet_mm, count, count)
@@ -1797,11 +2032,18 @@ func _write_bullets(bullets: Shots) -> void:
 	for i: int in count:
 		var heavy: bool = dmgs[i] >= BULLET_HEAVY_DAMAGE
 		var bullet_weapon: int = weapon
-		if heavy:
+		# Shots carry their own weapon properties; the active pickup may already
+		# have changed while an older projectile is still in flight.
+		if i < pierces.size() and pierces[i] > 0:
+			bullet_weapon = BattleRules.LASER
+		elif i < splashes.size() and splashes[i] > 0:
+			bullet_weapon = BattleRules.ROCKET
+		elif i < armors.size() and armors[i] == 100 \
+				and dmgs[i] == BattleRules.WEAPON_DAMAGE[BattleRules.LASER]:
+			bullet_weapon = BattleRules.LASER
+		elif heavy:
 			bullet_weapon = BattleRules.HEAVY
 		elif bullet_weapon == BattleRules.HEAVY:
-			# Damage is authoritative for heavy rounds; a heavy active weapon with
-			# a light fixture bullet must not turn that bullet into a cannon slug.
 			bullet_weapon = BattleRules.RIFLE
 		var basis: PackedFloat32Array = _bullet_basis
 		var color: Color = BULLET_COLOR
@@ -1814,6 +2056,12 @@ func _write_bullets(bullets: Shots) -> void:
 		elif bullet_weapon == BattleRules.HEAVY:
 			basis = _bullet_basis_heavy
 			color = BULLET_HEAVY_COLOR
+		elif bullet_weapon == BattleRules.LASER:
+			basis = _bullet_basis_laser
+			color = BULLET_LASER_COLOR if (ids[i] & 1) == 0 else BULLET_LASER_MAGENTA_COLOR
+		elif bullet_weapon == BattleRules.ROCKET:
+			basis = _bullet_basis_rocket
+			color = BULLET_ROCKET_COLOR
 		var origin: Vector3 = Vector3(
 			float(xs[i] - BattleRules.START_X) / 1000.0, BULLET_HEIGHT, -float(zs[i]) / 1000.0)
 		_write_quad_transform(scratch, offset, basis, origin)
@@ -1911,6 +2159,8 @@ func _write_sparks() -> void:
 		var color: Color
 		if bool(effect["melee"]):
 			color = SPARK_MELEE_START_COLOR.lerp(SPARK_MELEE_END_COLOR, progress)
+		elif bool(effect.get("shield", false)):
+			color = SPARK_SHIELD_START_COLOR.lerp(SPARK_SHIELD_END_COLOR, progress)
 		else:
 			color = SPARK_START_COLOR.lerp(SPARK_END_COLOR, progress)
 		color.a = 1.0 - progress
@@ -1967,6 +2217,10 @@ func _write_muzzles() -> void:
 			color = MUZZLE_SPREAD_COLOR
 		elif weapon == BattleRules.HEAVY:
 			color = MUZZLE_HEAVY_COLOR
+		elif weapon == BattleRules.LASER:
+			color = MUZZLE_LASER_COLOR
+		elif weapon == BattleRules.ROCKET:
+			color = MUZZLE_ROCKET_COLOR
 		color.a = 1.0 - progress
 		scratch[offset + 12] = color.r
 		scratch[offset + 13] = color.g
@@ -2170,14 +2424,39 @@ func _advance_bursts(delta: float) -> void:
 		index -= 1
 
 
-func _spawn_burst_effect(x: int, hits: int) -> void:
+func _spawn_burst_effect(x: int, hits: int, z: int = 0, size: float = 1.0,
+		kind: String = "shell") -> void:
 	while burst_effects.size() >= MAX_BURSTS:
 		_pop_effect(burst_effects, _burst_recycle)
 	var effect: Dictionary = _take_effect(_burst_recycle)
 	effect["x"] = x
+	effect["z"] = z
 	effect["hits"] = hits
+	effect["size"] = size
+	effect["kind"] = kind
 	effect["age"] = 0.0
 	burst_effects.append(effect)
+
+
+func _spawn_blast_dust(x: int, z: int, count: int, size: float) -> void:
+	for n: int in count:
+		var h: int = _id_hash(x + z + n * 97, HASH_SALT)
+		var spread: int = int(420.0 * size)
+		var px: int = x + int(h & 255) * spread / 255 - spread / 2
+		var pz: int = z + int((h >> 8) & 255) * spread / 255 - spread / 2
+		_emit_dust(px, pz, size, false, true)
+
+
+## ArenaView owns the actual chase-camera shake. CrowdView only requests it
+## for the new bomber event, keeping camera policy in one place.
+func _request_screen_shake(amount: float) -> void:
+	var parent: Node = get_parent()
+	if parent == null:
+		return
+	for child: Node in parent.get_children():
+		if child != self and child.has_method("_add_shake"):
+			child.call("_add_shake", amount)
+			return
 
 
 func _prune_shell_maps(shells: ShellList) -> void:
@@ -2241,7 +2520,7 @@ func _death_color(kind: int) -> Color:
 ## 1/3, 2/3 and 1.0, tripping the pauldron/horn/crown thresholds; gunners get a
 ## low tier that trips none of them but still eases the stride.
 static func _enemy_tier(kind: int) -> float:
-	if kind == BattleRules.GUNNER:
+	if kind == BattleRules.GUNNER or kind == BattleRules.SHIELD or kind == BattleRules.BOMBER:
 		return GUNNER_TIER
 	return float(kind) / 3.0
 
@@ -2484,11 +2763,26 @@ func _write_bursts() -> void:
 	var flash_offset: int = 0
 	for effect: Dictionary in burst_effects:
 		var progress: float = clampf(float(effect["age"]) / BURST_LIFETIME, 0.0, 1.0)
+		var kind: String = String(effect.get("kind", "shell"))
+		var effect_size: float = float(effect.get("size", 1.0))
+		var origin_z: float = IMPACT_DEPTH * 0.5 if kind == "shell" \
+				else -float(int(effect.get("z", 0))) / 1000.0
 		var origin: Vector3 = Vector3(
-				float(int(effect["x"]) - BattleRules.START_X) / 1000.0, 0.05, IMPACT_DEPTH * 0.5)
-		var ring_size: float = BURST_RING_START + BURST_RING_GROWTH * progress
+				float(int(effect["x"]) - BattleRules.START_X) / 1000.0, 0.05, origin_z)
+		var ring_size: float = (BURST_RING_START + BURST_RING_GROWTH * progress) * effect_size
 		_write_flat_quad(ring_scratch, ring_offset, ring_size, ring_size, origin)
-		var color: Color = BURST_COLOR_START.lerp(BURST_COLOR_END, progress)
+		var start_color: Color = BURST_COLOR_START
+		var end_color: Color = BURST_COLOR_END
+		if kind == "bomb":
+			start_color = Color("#ff8a1a")
+			end_color = Color("#ff3d00")
+		elif kind == "bomb_chain":
+			start_color = Color("#ffb020")
+			end_color = Color("#ff4d00")
+		elif kind == "splash":
+			start_color = Color("#f0abfc")
+			end_color = Color("#fb7185")
+		var color: Color = start_color.lerp(end_color, progress)
 		color.a = (1.0 - progress) * 0.95
 		ring_scratch[ring_offset + 12] = color.r
 		ring_scratch[ring_offset + 13] = color.g
@@ -2496,11 +2790,13 @@ func _write_bursts() -> void:
 		ring_scratch[ring_offset + 15] = color.a
 		ring_offset += QUAD_FLOATS
 		var hits: int = int(effect["hits"])
-		var flash_size: float = BURST_FLASH_START + (BURST_FLASH_HIT_GROWTH
-				if hits > 0 else BURST_FLASH_GROWTH) * progress
+		var flash_size: float = (BURST_FLASH_START + (BURST_FLASH_HIT_GROWTH
+				if hits > 0 else BURST_FLASH_GROWTH) * progress) * effect_size
 		_write_billboard_quad(flash_scratch, flash_offset, flash_size,
 				Vector3(origin.x, BURST_FLASH_HEIGHT, origin.z))
-		var flash_color: Color = Color(1.0, 0.98, 0.85).lerp(Color("#ff7043"), progress)
+		var flash_color: Color = Color(1.0, 0.98, 0.85).lerp(end_color, progress)
+		if kind != "shell":
+			flash_color = start_color.lerp(end_color, progress)
 		flash_color.a = (1.0 - progress) * (1.0 - progress) * (0.95 if hits > 0 else 0.75)
 		flash_scratch[flash_offset + 12] = flash_color.r
 		flash_scratch[flash_offset + 13] = flash_color.g

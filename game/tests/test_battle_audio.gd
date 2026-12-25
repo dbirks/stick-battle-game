@@ -7,11 +7,12 @@ const CLIPS := ["rifle", "rapid", "spread", "heavy", "hit", "gate_add", "gate_mu
 	"gate_bad", "pickup", "engage", "boss_horn", "wave_clear", "defeat",
 	"shell_aim", "shell_whistle", "shell_boom", "streak_up", "frenzy_horn",
 	"frenzy_down", "sabotage", "golden", "shatter", "clash_start", "clash_pulse",
-	"merge_whoosh", "fork_horn", "route_chime", "bounty_coins"]
+	"merge_whoosh", "fork_horn", "route_chime", "bounty_coins", "laser", "rocket", "clink", "boom", "pop"]
 ## ADR-0021 blitz clips: additionally bounded to <= 0.6 s each.
 const NEW_CLIPS := ["shell_aim", "shell_whistle", "shell_boom", "streak_up",
 	"frenzy_horn", "frenzy_down", "sabotage", "golden", "shatter", "clash_start",
-	"clash_pulse", "merge_whoosh", "fork_horn", "route_chime", "bounty_coins"]
+	"clash_pulse", "merge_whoosh", "fork_horn", "route_chime", "bounty_coins",
+	"laser", "rocket", "clink", "boom", "pop"]
 const MUSIC_CLIPS := ["music_drums", "music_drive", "music_brass"]
 
 ## Decodes the peak absolute amplitude of a 16-bit mono stream, in [0, 1].
@@ -64,8 +65,8 @@ func test_all_clips_exist_and_are_valid_pcm() -> void:
 	audio.free()
 
 func test_shot_plays_current_weapon_sound_once_per_refresh() -> void:
-	var names: Array[String] = ["rifle", "rapid", "spread", "heavy"]
-	for weapon: int in 4:
+	var names: Array[String] = ["rifle", "rapid", "spread", "heavy", "laser", "rocket"]
+	for weapon: int in names.size():
 		var world := BattleWorld.new()
 		world.state.weapon = weapon
 		var audio := _audio_with_world(world)
@@ -81,6 +82,33 @@ func test_shot_plays_current_weapon_sound_once_per_refresh() -> void:
 			total += int(audio.play_counts[key])
 		assert_eq(total, 1, "no other sound plays for shots")
 		audio.free()
+
+func test_shield_clink_and_bomber_blast_audio() -> void:
+	var world: BattleWorld = BattleWorld.new()
+	var group: EnemyGroup = EnemyGroup.new(71, 5000, 12000, 120, 0, BattleRules.SHIELD)
+	var shield_id: int = world.state.new_id()
+	group.soldiers.add(shield_id, 5000, 12000, BattleRules.KIND_HP[BattleRules.SHIELD], BattleRules.SHIELD)
+	world.state.groups.append(group)
+	var audio: BattleAudio = _audio_with_world(world)
+	audio.refresh([{"type": "hit", "tick": 1, "bullet": 1, "target": shield_id}])
+	assert_eq(int(audio.play_counts.get("clink", 0)), 1, "bullet hits on a shield clang")
+	assert_eq(int(audio.play_counts.get("hit", 0)), 0, "shield hit uses the metallic cue")
+	audio.refresh([{"type": "bomb", "tick": 2, "group": group.id, "x": 5000, "hits": 3}])
+	assert_eq(int(audio.play_counts.get("boom", 0)), 1, "bomber contact plays the big boom")
+	audio.refresh([{"type": "bomb_chain", "tick": 3, "x": 5000, "z": 12000, "hits": 2}])
+	assert_eq(int(audio.play_counts.get("pop", 0)), 1, "bomber chain plays a smaller pop")
+	var splash_audio: BattleAudio = _audio_with_world(world)
+	splash_audio.refresh([{"type": "splash", "tick": 4, "x": 5000, "z": 12000, "hits": 2}])
+	assert_eq(int(splash_audio.play_counts.get("pop", 0)), 1, "rocket splash uses the small pop")
+	var lethal_audio: BattleAudio = _audio_with_world(world)
+	world.state.groups.clear()
+	lethal_audio.refresh([{"type": "hit", "tick": 5, "bullet": 9, "target": shield_id}])
+	assert_eq(int(lethal_audio.play_counts.get("clink", 0)), 1,
+			"a lethal shield hit still clinks after the soldier is removed")
+	audio.free()
+	splash_audio.free()
+	lethal_audio.free()
+
 
 func test_shot_cooldown_blocks_a_second_refresh() -> void:
 	var world := BattleWorld.new()

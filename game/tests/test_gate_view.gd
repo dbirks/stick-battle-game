@@ -493,6 +493,61 @@ func test_procedural_icons_are_cached_and_colored() -> void:
 		assert_true(outlined, "weapon icon has a dark outline baked into the texture")
 
 
+func test_split_gate_results_are_per_panel_green_red() -> void:
+	var world: BattleWorld = _make_world()
+	var strip: GateStrip = GateStrip.make(world.state.new_id(), 12000, 0,
+			[["mul", 2], ["add", 4], ["div", 3]])
+	world.state.strips[0] = strip
+	var view: GateView = _make_view(world)
+	var events: Array[Dictionary] = [
+		{"type": "gate", "strip": strip.id, "team": BattleRules.ALLY, "group": -1,
+			"panel": 0, "op": "mul", "n": 2, "crossers": [world.state.allies.id[0]],
+			"added": 2, "removed": [], "before": 5, "after": 7},
+		{"type": "gate", "strip": strip.id, "team": BattleRules.ALLY, "group": -1,
+			"panel": 1, "op": "add", "n": 4, "crossers": [world.state.allies.id[1]],
+			"added": 4, "removed": [], "before": 7, "after": 11},
+		{"type": "gate", "strip": strip.id, "team": BattleRules.ALLY, "group": -1,
+			"panel": 2, "op": "div", "n": 3, "crossers": [world.state.allies.id[2]],
+			"added": 0, "removed": [world.state.allies.id[0], world.state.allies.id[1]],
+			"before": 11, "after": 9},
+	]
+	view.refresh(events)
+	var floats: Array[Label3D] = _active_floats(view)
+	assert_eq(floats.size(), 3, "each crossed panel gets its own floating result")
+	var by_panel: Dictionary = {}
+	for label: Label3D in floats:
+		by_panel[int(label.get_meta("gate_panel", -1))] = label
+	var expected_text: Array[String] = ["+2", "+4", "−2"]
+	var expected_ops: Array[String] = ["mul", "add", "div"]
+	for panel: int in 3:
+		var label: Label3D = by_panel.get(panel) as Label3D
+		assert_true(label != null, "panel %d has a result" % panel)
+		if label == null:
+			continue
+		assert_eq(label.text, expected_text[panel], "panel %d shows its actual delta" % panel)
+		assert_eq(label.modulate, GateView.GATE_RESULT_COLORS[expected_ops[panel]],
+				"panel %d uses the gain/loss colour" % panel)
+		assert_true(absf(label.position.x - GateView._panel_center_x(strip.panels[panel])) < 0.0001,
+				"panel %d result is centred over that panel" % panel)
+	view.free()
+
+
+func test_laser_and_rocket_icon_masks_are_distinct() -> void:
+	var laser: PackedByteArray = GateView._weapon_icon_mask(BattleRules.LASER)
+	var rocket: PackedByteArray = GateView._weapon_icon_mask(BattleRules.ROCKET)
+	var laser_pixels: int = 0
+	var rocket_pixels: int = 0
+	for i: int in laser.size():
+		if laser[i] != 0:
+			laser_pixels += 1
+		if rocket[i] != 0:
+			rocket_pixels += 1
+	assert_true(laser_pixels > 0 and rocket_pixels > 0, "both new weapon icons have visible pixels")
+	assert_true(laser != rocket, "laser and rocket use distinct procedural silhouettes")
+	assert_true(GateView._weapon_icon_texture(BattleRules.LASER)
+			!= GateView._weapon_icon_texture(BattleRules.ROCKET), "new icons have separate cache entries")
+
+
 func test_all_gate_view_glyphs_exist_in_embedded_font() -> void:
 	var font: FontFile = ThemeDB.fallback_font.duplicate() as FontFile
 	assert_true(font != null, "fallback font can be duplicated as a FontFile")

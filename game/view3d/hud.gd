@@ -58,6 +58,9 @@ const MERGE_WINDOW_TICKS: int = 36
 const MERGE_LINE_TICKS: int = 54
 const FORK_PROMPT_TICKS: int = 90
 const ROUTE_HINT_TICKS: int = 108
+const KIND_HINT_TICKS: int = 180
+const KIND_BOMBER_HINT: String = "BOMBERS! shoot them before they reach you"
+const KIND_SHIELD_HINT: String = "SHIELDS: heavy, laser and rocket punch through"
 const AUX_BANNER_HEIGHT: float = 36.0
 const CAT_CALLOUT: int = 1
 const CAT_CROSSROADS: int = 2
@@ -118,6 +121,7 @@ var next_route_chip: Label
 var wave_route_chip: Label
 var fork_prompt: Label
 var route_hint: Label
+var kind_hint: Label
 ## BAITED uses the established callout lane, so it cannot overlap pickups/waves.
 var baited_banner: Label
 var confetti: Control
@@ -185,6 +189,9 @@ var _merge_window_start_tick: int = -1
 var _merge_until_tick: int = -1
 var _fork_until_tick: int = -1
 var _route_hint_until_tick: int = -1
+var _kind_hint_queue: PackedInt32Array = PackedInt32Array()
+var _kind_hint_until_tick: int = -1
+var _seen_kinds: PackedByteArray = PackedByteArray()
 var _layout_ready: bool = false
 var _layout_viewport_size: Vector2 = Vector2.ZERO
 var _layout_safe_rect: Rect2i = Rect2i()
@@ -218,6 +225,7 @@ func _ready() -> void:
 func bind(world: BattleWorld) -> void:
 	_world = world
 	_clear_toasts()
+	_reset_kind_hints()
 	_reset_effects()
 	_last_army_count = world.state.allies.size()
 	_last_wave_number = -1
@@ -283,6 +291,7 @@ func refresh(events: Array[Dictionary]) -> void:
 		_apply_screen_flash_events(events)
 	if (event_categories & CAT_CROSSROADS) != 0:
 		_apply_crossroads_events(events, was_clashing)
+	_apply_kind_hints()
 	if result_screen.visible:
 		_update_result()
 	_layout_safe_area()
@@ -326,6 +335,7 @@ func _process(delta: float) -> void:
 
 func on_restart() -> void:
 	_clear_toasts()
+	_reset_kind_hints()
 	_reset_effects()
 	_last_army_count = -1
 	_last_boss_hp = -1
@@ -356,6 +366,7 @@ func show_screen(screen: String) -> void:
 		_clear_frenzy_banner()
 		_clear_speed_banner()
 		_clear_incoming_banner()
+		_hide_kind_hint()
 		if streak_pips != null:
 			streak_pips.visible = false
 		if frenzy_bar != null:
@@ -373,6 +384,7 @@ func show_screen(screen: String) -> void:
 	if screen == "playing" and _world != null:
 		_update_blitz_state(_world.state)
 		_update_route_chips(_world.state)
+		_apply_kind_hints()
 	_layout_safe_area()
 
 
@@ -789,6 +801,8 @@ func _build() -> void:
 	# A dark outline (v6 review: the low-contrast hint text needed one).
 	route_hint = _make_celebration_label("RouteHint", "", 20, 6, Color.WHITE)
 	add_child(route_hint)
+	kind_hint = _make_celebration_label("KindHint", "", 20, 6, Color.WHITE)
+	add_child(kind_hint)
 
 	show_screen("playing")
 
@@ -1940,6 +1954,10 @@ static func _weapon_color(weapon_index: int) -> Color:
 		return Color("#60a5fa")
 	if weapon_index == BattleRules.HEAVY:
 		return Color("#fb923c")
+	if weapon_index == BattleRules.LASER:
+		return Color("#22d3ee")
+	if weapon_index == BattleRules.ROCKET:
+		return Color("#fb7185")
 	return Color("#55d6ff")
 
 
@@ -1962,6 +1980,10 @@ static func _pickup_callout(weapon_index: int) -> String:
 		return "SPREAD SHOT!"
 	if weapon_index == BattleRules.HEAVY:
 		return "HEAVY CANNON!"
+	if weapon_index == BattleRules.LASER:
+		return "LASER PIERCE!"
+	if weapon_index == BattleRules.ROCKET:
+		return "ROCKET SPLASH!"
 	return "WEAPON!"
 
 
@@ -1978,6 +2000,82 @@ func _apply_callout_events(events: Array[Dictionary]) -> void:
 				_show_callout("WAVE %d" % (wave + 1), Color("#ffd166"))
 		elif event_type == "wave_cleared":
 			_show_callout("WAVE CLEAR!", Color("#4ade80"))
+
+
+func _reset_kind_hints() -> void:
+	_kind_hint_queue.clear()
+	_kind_hint_until_tick = -1
+	_seen_kinds.resize(BattleRules.KIND_SIZE.size())
+	_seen_kinds.fill(0)
+	_hide_kind_hint()
+
+
+func _hide_kind_hint() -> void:
+	_kind_hint_until_tick = -1
+	if kind_hint != null:
+		kind_hint.visible = false
+
+
+## ADR-0023: teach each new enemy once per run. The small queue prevents a
+## bomber and shield arriving together from overwriting one another's hint.
+func _apply_kind_hints() -> void:
+	if _world == null:
+		return
+	var s: BattleState = _world.state
+	if _kind_hint_until_tick >= 0 and s.tick >= _kind_hint_until_tick:
+		_hide_kind_hint()
+	if not top_bar.visible:
+		_hide_kind_hint()
+		return
+	var should_scan: bool = _seen_kinds[BattleRules.SHIELD] == 0 \
+			or _seen_kinds[BattleRules.BOMBER] == 0
+	if should_scan:
+		for group: EnemyGroup in s.groups:
+			var kinds: PackedInt32Array = group.soldiers.kind
+			for i: int in kinds.size():
+				_queue_kind_hint(kinds[i])
+		# At wave start the kind can still be only in pending wave events.
+		if s.wave_tick <= 1:
+			for pending: Dictionary in s.pending:
+				if String(pending.get("kind", "")) != "group":
+					continue
+				var kind: int = BattleRules.KIND_NAMES.find(String(pending.get("enemy", "grunt")))
+				_queue_kind_hint(kind)
+	if _kind_hint_until_tick < 0 and not _kind_hint_queue.is_empty():
+		var next_kind: int = _kind_hint_queue[0]
+		_kind_hint_queue.remove_at(0)
+		_show_kind_hint(next_kind)
+
+
+func _queue_kind_hint(kind: int) -> void:
+	if kind != BattleRules.SHIELD and kind != BattleRules.BOMBER:
+		return
+	if _seen_kinds[kind] != 0:
+		return
+	_seen_kinds[kind] = 1
+	_kind_hint_queue.append(kind)
+
+
+func _show_kind_hint(kind: int) -> void:
+	if kind_hint == null or _world == null:
+		return
+	var text: String = ""
+	var color: Color = Color.WHITE
+	if kind == BattleRules.BOMBER:
+		text = KIND_BOMBER_HINT
+		color = Color("#fb923c")
+	elif kind == BattleRules.SHIELD:
+		text = KIND_SHIELD_HINT
+		color = Color("#67e8f9")
+	else:
+		return
+	_clear_route_hint()
+	_clear_fork_prompt()
+	kind_hint.text = text
+	kind_hint.add_theme_color_override("font_color", color)
+	kind_hint.modulate = Color.WHITE
+	kind_hint.visible = true
+	_kind_hint_until_tick = _world.state.tick + KIND_HINT_TICKS
 
 
 func _apply_crossroads_events(events: Array[Dictionary], was_clashing: bool) -> void:
@@ -2321,7 +2419,8 @@ func _layout_safe_area() -> void:
 	var top: int = safe.position.y + 8
 	var content_height: float = top_bar.get_combined_minimum_size().y
 	var auxiliary_visible: bool = (fork_prompt != null and fork_prompt.visible) \
-			or (route_hint != null and route_hint.visible)
+			or (route_hint != null and route_hint.visible) \
+			or (kind_hint != null and kind_hint.visible)
 	var clash_width: float = 0.0
 	if clash_bar_bg != null and clash_meter != null:
 		clash_width = clash_bar_bg.size.x
@@ -2360,7 +2459,7 @@ func _layout_safe_area() -> void:
 	# Fork/route hints share the small auxiliary row. SPEED UP and every lower
 	# banner move down together when that row is occupied, so no lanes overlap.
 	var auxiliary_shift: float = AUX_BANNER_HEIGHT if auxiliary_visible else 0.0
-	for banner: Label in [frenzy_banner, speed_banner, incoming_banner, fork_prompt, route_hint]:
+	for banner: Label in [frenzy_banner, speed_banner, incoming_banner, fork_prompt, route_hint, kind_hint]:
 		if banner != null:
 			banner.offset_left = float(left)
 			banner.offset_right = float(right - int(viewport_size.x))
@@ -2384,6 +2483,9 @@ func _layout_safe_area() -> void:
 	if route_hint != null:
 		route_hint.offset_top = message_top + 192.0
 		route_hint.offset_bottom = route_hint.offset_top + 32.0
+	if kind_hint != null:
+		kind_hint.offset_top = message_top + 192.0
+		kind_hint.offset_bottom = kind_hint.offset_top + 40.0
 	_layout_viewport_size = viewport_size
 	_layout_safe_rect = safe
 	_layout_content_height = content_height

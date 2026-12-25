@@ -50,6 +50,7 @@ func _assert_hud_embedded_glyphs(font: FontFile, hud: Hud) -> void:
 		hud.wave_route_chip,
 		hud.fork_prompt,
 		hud.route_hint,
+		hud.kind_hint,
 		hud.baited_banner,
 		hud.best_label,
 		hud.new_best_label,
@@ -877,6 +878,67 @@ func test_every_route_hint_and_chip_uses_embedded_glyphs() -> void:
 		_assert_embedded_text(font, Hud._route_label(route), "route chip")
 		assert_eq(hud.route_hint.text, Hud.ROUTE_HINTS[route], "contract hint for route %d" % route)
 	_assert_embedded_text(font, hud.clash_vs_label.text, "clash VS")
+	hud.free()
+
+
+func test_laser_and_rocket_weapon_chip_names() -> void:
+	var hud: Hud = Hud.new()
+	var world: BattleWorld = BattleWorld.new()
+	hud.bind(world)
+	for weapon: int in [BattleRules.LASER, BattleRules.ROCKET]:
+		world.state.weapon = weapon
+		world.state.weapon_ticks = BattleRules.WEAPON_TICKS
+		hud.refresh([])
+		assert_eq(hud.weapon_label.text, BattleRules.WEAPON_NAMES[weapon],
+				"weapon chip names %s" % BattleRules.WEAPON_NAMES[weapon])
+		assert_eq(hud.weapon_fill_style.bg_color, hud._weapon_color(weapon),
+				"weapon chip uses the weapon colour")
+	hud.free()
+
+
+func test_new_kind_hints_are_queued_once_per_game() -> void:
+	var hud: Hud = Hud.new()
+	var world: BattleWorld = BattleWorld.new()
+	world.reset(23, {"allies": 8})
+	hud.bind(world)
+	var bomber: EnemyGroup = EnemyGroup.new(world.state.new_id(), 5000, 12000, 160, 0, BattleRules.BOMBER)
+	bomber.soldiers.add(world.state.new_id(), 5000, 12000,
+			BattleRules.KIND_HP[BattleRules.BOMBER], BattleRules.BOMBER)
+	world.state.groups.append(bomber)
+	hud.refresh([{"type": "group_spawn", "id": bomber.id}])
+	assert_true(hud.kind_hint.visible, "first bomber shows its wave-start hint")
+	assert_eq(hud.kind_hint.text, Hud.KIND_BOMBER_HINT, "bomber hint copy")
+	hud.refresh([])
+	assert_eq(hud._kind_hint_queue.size(), 0, "the same bomber does not repeat the hint")
+	var shield: EnemyGroup = EnemyGroup.new(world.state.new_id(), 6000, 14000, 120, 0, BattleRules.SHIELD)
+	shield.soldiers.add(world.state.new_id(), 6000, 14000,
+			BattleRules.KIND_HP[BattleRules.SHIELD], BattleRules.SHIELD)
+	world.state.groups.append(shield)
+	hud.refresh([{"type": "group_spawn", "id": shield.id}])
+	assert_eq(hud._kind_hint_queue.size(), 1, "a simultaneous new kind waits its turn")
+	world.state.tick = Hud.KIND_HINT_TICKS
+	hud.refresh([])
+	assert_true(hud.kind_hint.visible and hud.kind_hint.text == Hud.KIND_SHIELD_HINT,
+			"shield hint appears after the bomber hint")
+	world.state.tick += Hud.KIND_HINT_TICKS
+	hud.refresh([])
+	assert_true(not hud.kind_hint.visible, "kind hints expire")
+	hud.on_restart()
+	hud.refresh([])
+	assert_true(hud.kind_hint.visible and hud.kind_hint.text == Hud.KIND_BOMBER_HINT,
+			"restart starts a fresh once-per-game hint set")
+	hud.free()
+
+
+func test_wave_start_pending_kind_gets_hint_before_spawn() -> void:
+	var hud: Hud = Hud.new()
+	var world: BattleWorld = BattleWorld.new()
+	world.reset(24, {"allies": 5, "waves": []})
+	hud.bind(world)
+	world.state.pending.append({"kind": "group", "enemy": "bomber"})
+	hud.refresh([{"type": "wave_start", "wave": 3}])
+	assert_true(hud.kind_hint.visible and hud.kind_hint.text == Hud.KIND_BOMBER_HINT,
+			"pending bomber is taught at wave start before its group spawns")
 	hud.free()
 
 
