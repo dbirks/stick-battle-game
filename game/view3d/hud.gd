@@ -59,6 +59,12 @@ const MERGE_LINE_TICKS: int = 54
 const FORK_PROMPT_TICKS: int = 90
 const ROUTE_HINT_TICKS: int = 108
 const AUX_BANNER_HEIGHT: float = 36.0
+const CAT_CALLOUT: int = 1
+const CAT_CROSSROADS: int = 2
+const CAT_GATE: int = 4
+const CAT_BLITZ: int = 8
+const CAT_CONFETTI: int = 16
+const CAT_FLASH: int = 32
 # v6 review: the same punchy ALL-CAPS copy as the fork signs (GateView
 # .route_hint joins the two sign lines with ", "); one line here.
 const ROUTE_HINTS: Array[String] = [
@@ -128,6 +134,13 @@ var army_style: StyleBoxFlat
 var weapon_fill_style: StyleBoxFlat
 var boss_fill_style: StyleBoxFlat
 var _last_army_count: int = -1
+var _last_wave_number: int = -1
+var _last_kills: int = -1
+var _last_army_label_count: int = -1
+var _last_weapon_index: int = -1
+var _last_pip_streak: int = -1
+var _last_pip_frenzy: int = -1
+var _last_boss_max_hp: int = -1
 var _last_boss_hp: int = -1
 var _army_pop_remaining: float = 0.0
 var _army_pop_peak: float = 1.0
@@ -172,6 +185,13 @@ var _merge_window_start_tick: int = -1
 var _merge_until_tick: int = -1
 var _fork_until_tick: int = -1
 var _route_hint_until_tick: int = -1
+var _layout_ready: bool = false
+var _layout_viewport_size: Vector2 = Vector2.ZERO
+var _layout_safe_rect: Rect2i = Rect2i()
+var _layout_content_height: float = -1.0
+var _layout_auxiliary: bool = false
+var _layout_clash_ratio: float = -1.0
+var _layout_clash_width: float = -1.0
 
 ## Three reusable labels keep toast churn off the per-frame path. GateToast is
 ## always the newest toast; GateToast2 and GateToast3 are older entries.
@@ -200,6 +220,13 @@ func bind(world: BattleWorld) -> void:
 	_clear_toasts()
 	_reset_effects()
 	_last_army_count = world.state.allies.size()
+	_last_wave_number = -1
+	_last_kills = -1
+	_last_army_label_count = -1
+	_last_weapon_index = -1
+	_last_pip_streak = -1
+	_last_pip_frenzy = -1
+	_last_boss_max_hp = -1
 	_last_boss_hp = -1
 	_last_wave_speed = world.state.march_speed
 	_last_incoming_tick = -1
@@ -215,31 +242,72 @@ func refresh(events: Array[Dictionary]) -> void:
 	_expire_crossroads_ticks(s.tick)
 	_expire_toasts()
 	_update_army_pop(s.allies.size())
-	wave_label.text = "Wave %d" % (s.wave + 1)
-	kills_label.text = "Kills %d" % s.kills
-	army_label.text = "%d" % s.allies.size()
+	var wave_number: int = s.wave + 1
+	if wave_number != _last_wave_number:
+		wave_label.text = "Wave %d" % wave_number
+		_last_wave_number = wave_number
+	if s.kills != _last_kills:
+		kills_label.text = "Kills %d" % s.kills
+		_last_kills = s.kills
+	var army_count: int = s.allies.size()
+	if army_count != _last_army_label_count:
+		army_label.text = "%d" % army_count
+		_last_army_label_count = army_count
 	var weapon_index: int = clampi(s.weapon, 0, BattleRules.WEAPON_NAMES.size() - 1)
-	weapon_label.text = BattleRules.WEAPON_NAMES[weapon_index]
-	weapon_fill_style.bg_color = _weapon_color(weapon_index)
-	weapon_bar.visible = s.weapon_ticks > 0
-	if weapon_bar.visible:
+	if weapon_index != _last_weapon_index:
+		weapon_label.text = BattleRules.WEAPON_NAMES[weapon_index]
+		weapon_fill_style.bg_color = _weapon_color(weapon_index)
+		_last_weapon_index = weapon_index
+	var show_weapon_bar: bool = s.weapon_ticks > 0
+	if weapon_bar.visible != show_weapon_bar:
+		weapon_bar.visible = show_weapon_bar
+	if show_weapon_bar:
 		weapon_bar.value = clampf(float(s.weapon_ticks) / float(BattleRules.WEAPON_TICKS), 0.0, 1.0)
 	_update_boss_bar(s)
 	_update_blitz_state(s)
 	_update_clash_meter(s)
 	_update_route_chips(s)
 	_check_milestones(s.allies.size())
-	_apply_callout_events(events)
-	_apply_combo_events(events)
-	_apply_blitz_events(events)
-	_apply_gate_events(events)
-	_apply_confetti_events(events)
-	_apply_screen_flash_events(events)
-	_apply_crossroads_events(events, was_clashing)
-	_update_route_chips(s)
+	var event_categories: int = _event_categories(events)
+	if (event_categories & CAT_CALLOUT) != 0:
+		_apply_callout_events(events)
+	if (event_categories & CAT_GATE) != 0:
+		_apply_combo_events(events)
+	if (event_categories & CAT_BLITZ) != 0:
+		_apply_blitz_events(events)
+	if (event_categories & CAT_GATE) != 0:
+		_apply_gate_events(events)
+	if (event_categories & CAT_CONFETTI) != 0:
+		_apply_confetti_events(events)
+	if (event_categories & CAT_FLASH) != 0:
+		_apply_screen_flash_events(events)
+	if (event_categories & CAT_CROSSROADS) != 0:
+		_apply_crossroads_events(events, was_clashing)
 	if result_screen.visible:
 		_update_result()
 	_layout_safe_area()
+
+
+static func _event_categories(events: Array[Dictionary]) -> int:
+	var categories: int = 0
+	for event: Dictionary in events:
+		var event_type: String = String(event.get("type", ""))
+		match event_type:
+			"pickup":
+				categories |= CAT_CALLOUT | CAT_FLASH
+			"wave_start":
+				categories |= CAT_CALLOUT | CAT_BLITZ
+			"wave_cleared":
+				categories |= CAT_CALLOUT | CAT_CONFETTI
+			"engage", "merge", "fork_spawn", "route", "bounty":
+				categories |= CAT_CROSSROADS
+			"gate":
+				categories |= CAT_GATE | CAT_FLASH
+			"streak":
+				categories |= CAT_BLITZ | CAT_GATE
+			"frenzy", "frenzy_end", "gate_sabotage", "shell_aim":
+				categories |= CAT_BLITZ
+	return categories
 
 
 func _process(delta: float) -> void:
@@ -264,6 +332,13 @@ func on_restart() -> void:
 	if _world != null:
 		_last_army_count = _world.state.allies.size()
 		_last_wave_speed = _world.state.march_speed
+	_last_wave_number = -1
+	_last_kills = -1
+	_last_army_label_count = -1
+	_last_weapon_index = -1
+	_last_pip_streak = -1
+	_last_pip_frenzy = -1
+	_last_boss_max_hp = -1
 	_last_incoming_tick = -1
 
 
@@ -1448,6 +1523,10 @@ static func _pips_text(streak: int, frenzy_ticks: int = 0) -> String:
 func _set_pip_row(streak: int, frenzy_ticks: int) -> void:
 	if streak_pips == null:
 		return
+	if streak == _last_pip_streak and frenzy_ticks == _last_pip_frenzy:
+		return
+	_last_pip_streak = streak
+	_last_pip_frenzy = frenzy_ticks
 	var filled: int = _pip_filled(streak, frenzy_ticks)
 	streak_pips.text = _pips_text(streak, frenzy_ticks)
 	var pip_row: HBoxContainer = streak_pips.get_node_or_null("PipRow") as HBoxContainer
@@ -1459,6 +1538,11 @@ func _set_pip_row(streak: int, frenzy_ticks: int) -> void:
 			var lit: bool = i < filled
 			pip.texture = _pip_texture(lit)
 			pip.modulate = Color("#ffd166") if lit else Color("#59617a")
+
+
+static func _set_visible(control: Control, value: bool) -> void:
+	if control != null and control.visible != value:
+		control.visible = value
 
 
 func _update_clash_meter(s: BattleState) -> void:
@@ -1479,9 +1563,8 @@ func _update_clash_meter(s: BattleState) -> void:
 			clash_enemy_label.text = "%d" % enemies
 	var active: bool = s.clashing() and top_bar != null and top_bar.visible
 	if clash_meter_slot != null:
-		clash_meter_slot.visible = active or _clash_slide > 0.0
-		clash_meter.visible = clash_meter_slot.visible
-	_layout_clash_bar()
+		_set_visible(clash_meter_slot, active or _clash_slide > 0.0)
+		_set_visible(clash_meter, clash_meter_slot.visible)
 
 
 func _layout_clash_bar() -> void:
@@ -1516,8 +1599,8 @@ func _animate_clash(delta: float) -> void:
 		_clash_slide = maxf(0.0, _clash_slide - delta * CLASH_SLIDE_SPEED)
 	var active: bool = target > 0.0 or _clash_slide > 0.0
 	if clash_meter_slot != null:
-		clash_meter_slot.visible = active and top_bar != null and top_bar.visible
-		clash_meter.visible = clash_meter_slot.visible
+		_set_visible(clash_meter_slot, active and top_bar != null and top_bar.visible)
+		_set_visible(clash_meter, clash_meter_slot.visible)
 		clash_meter.offset_top = (1.0 - _clash_slide) * CLASH_METER_HEIGHT
 		clash_meter.offset_bottom = clash_meter.offset_top + CLASH_METER_HEIGHT
 		clash_meter.modulate = Color(1.0, 1.0, 1.0, _clash_slide)
@@ -1549,13 +1632,13 @@ func _update_route_chips(s: BattleState) -> void:
 	var playing: bool = top_bar != null and top_bar.visible
 	var show_next: bool = playing and s.route >= 0 and s.route < BattleRules.ROUTE_NAMES.size()
 	var show_wave: bool = playing and s.wave_route >= 0 and s.wave_route < BattleRules.ROUTE_NAMES.size()
-	next_route_chip.visible = show_next
-	wave_route_chip.visible = show_wave
+	_set_visible(next_route_chip, show_next)
+	_set_visible(wave_route_chip, show_wave)
 	if show_next:
 		next_route_chip.text = "NEXT: %s" % _route_label(s.route)
 	if show_wave:
 		wave_route_chip.text = _route_label(s.wave_route)
-	route_chip_row.visible = show_next or show_wave
+	_set_visible(route_chip_row, show_next or show_wave)
 
 
 static func _route_label(route: int) -> String:
@@ -1588,12 +1671,12 @@ static func _route_color(route: int) -> Color:
 func _update_blitz_state(s: BattleState) -> void:
 	var show_blitz: bool = s.blitz and top_bar != null and top_bar.visible
 	if blitz_cluster != null:
-		blitz_cluster.visible = show_blitz
+		_set_visible(blitz_cluster, show_blitz)
 	if streak_pips != null:
-		streak_pips.visible = show_blitz
+		_set_visible(streak_pips, show_blitz)
 		_set_pip_row(s.streak, s.frenzy_ticks)
 	if frenzy_bar != null:
-		frenzy_bar.visible = show_blitz and s.frenzy_ticks > 0
+		_set_visible(frenzy_bar, show_blitz and s.frenzy_ticks > 0)
 		if frenzy_bar.visible:
 			frenzy_bar.value = clampf(float(s.frenzy_ticks) / float(BattleRules.FRENZY_TICKS), 0.0, 1.0)
 
@@ -2040,11 +2123,13 @@ func _update_boss_bar(s: BattleState) -> void:
 	if _last_boss_hp >= 0 and total_hp < _last_boss_hp:
 		_boss_hit_remaining = BOSS_HIT_SECONDS
 	_apply_boss_flash()
-	_last_boss_hp = total_hp
-	boss_bar.visible = total_max_hp > 0
+	_set_visible(boss_bar, total_max_hp > 0)
 	if total_max_hp > 0:
 		boss_bar.value = clampf(float(total_hp) / float(total_max_hp), 0.0, 1.0)
-		boss_label.text = "BOSS %d / %d" % [total_hp, total_max_hp]
+		if total_hp != _last_boss_hp or total_max_hp != _last_boss_max_hp:
+			boss_label.text = "BOSS %d / %d" % [total_hp, total_max_hp]
+	_last_boss_max_hp = total_max_hp
+	_last_boss_hp = total_hp
 
 
 func _apply_gate_events(events: Array[Dictionary]) -> void:
@@ -2234,6 +2319,21 @@ func _layout_safe_area() -> void:
 	var left: int = safe.position.x + 12
 	var right: int = maxi(left + 1, safe.position.x + safe.size.x - 12)
 	var top: int = safe.position.y + 8
+	var content_height: float = top_bar.get_combined_minimum_size().y
+	var auxiliary_visible: bool = (fork_prompt != null and fork_prompt.visible) \
+			or (route_hint != null and route_hint.visible)
+	var clash_width: float = 0.0
+	if clash_bar_bg != null and clash_meter != null:
+		clash_width = clash_bar_bg.size.x
+		if clash_width <= 0.0:
+			clash_width = clash_meter.size.x
+		if clash_width <= 0.0:
+			clash_width = 500.0
+	if _layout_ready and viewport_size == _layout_viewport_size and safe == _layout_safe_rect \
+			and is_equal_approx(content_height, _layout_content_height) \
+			and auxiliary_visible == _layout_auxiliary and is_equal_approx(_clash_ratio, _layout_clash_ratio) \
+			and is_equal_approx(clash_width, _layout_clash_width):
+		return
 	top_bar.set_anchors_preset(Control.PRESET_TOP_WIDE)
 	top_bar.offset_left = float(left)
 	# TOP_WIDE's right anchor is the viewport's right edge.
@@ -2242,7 +2342,6 @@ func _layout_safe_area() -> void:
 	top_bar.offset_bottom = float(top) + TOP_BAR_HEIGHT
 	# The top bar grows only while route chips or the clash meter are visible.
 	# Keep the original lanes at their old positions when those rows are absent.
-	var content_height: float = top_bar.get_combined_minimum_size().y
 	var message_top: float = maxf(float(top) + TOP_BAR_HEIGHT + 4.0,
 			float(top) + content_height + 4.0)
 	# v6 review: the callout banner owns the upper lane right below the top bar
@@ -2260,8 +2359,6 @@ func _layout_safe_area() -> void:
 		combo_label.offset_bottom = message_top + 172.0
 	# Fork/route hints share the small auxiliary row. SPEED UP and every lower
 	# banner move down together when that row is occupied, so no lanes overlap.
-	var auxiliary_visible: bool = (fork_prompt != null and fork_prompt.visible) \
-			or (route_hint != null and route_hint.visible)
 	var auxiliary_shift: float = AUX_BANNER_HEIGHT if auxiliary_visible else 0.0
 	for banner: Label in [frenzy_banner, speed_banner, incoming_banner, fork_prompt, route_hint]:
 		if banner != null:
@@ -2287,4 +2384,11 @@ func _layout_safe_area() -> void:
 	if route_hint != null:
 		route_hint.offset_top = message_top + 192.0
 		route_hint.offset_bottom = route_hint.offset_top + 32.0
+	_layout_viewport_size = viewport_size
+	_layout_safe_rect = safe
+	_layout_content_height = content_height
+	_layout_auxiliary = auxiliary_visible
+	_layout_clash_ratio = _clash_ratio
+	_layout_clash_width = clash_width
+	_layout_ready = true
 	_layout_clash_bar()

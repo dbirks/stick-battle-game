@@ -45,6 +45,9 @@ def measure(seconds: float, scenario: str, warmup: float) -> dict[str, object]:
         browser = pw.chromium.launch(headless=True, args=_GPU_ARGS)
         ctx = browser.new_context(viewport={"width": 390, "height": 844}, device_scale_factor=3, is_mobile=True, has_touch=True)
         page = ctx.new_page()
+        cdp = ctx.new_cdp_session(page)
+        cdp.send("Performance.enable")
+        heap_samples: list[tuple[float, int]] = []
         started = time.monotonic()
 
         def on_console(msg: object) -> None:
@@ -58,17 +61,49 @@ def measure(seconds: float, scenario: str, warmup: float) -> dict[str, object]:
         page.on("console", on_console)
         page.on("pageerror", lambda exc: errors.append(str(exc)))
         page.goto(f"{url}?scenario={scenario}", wait_until="domcontentloaded", timeout=60000)
+        page.evaluate("""() => {
+          window.__perfLongTasks = [];
+          try {
+            const observer = new PerformanceObserver((list) => {
+              for (const entry of list.getEntries()) window.__perfLongTasks.push({start: entry.startTime, duration: entry.duration});
+            });
+            observer.observe({entryTypes: ['longtask']});
+          } catch (_) {}
+        }""")
         renderer = page.evaluate(_RENDERER_JS)
-        deadline = time.monotonic() + warmup + seconds + 20
+        # Wait for the first game PERF line so WebAudio exists, then make a
+        # trusted centre tap like a real player's first interaction. Without
+        # this, Chromium's autoplay policy adds artificial audio-context stalls.
+        ready_deadline = time.monotonic() + 20.0
+        while not samples and time.monotonic() < ready_deadline:
+            page.wait_for_timeout(100)
+        page.touchscreen.tap(195, 422)
+        started = time.monotonic()
+        heap_samples.clear()
+        deadline = started + warmup + seconds + 20
+        warmup_cleared = False
         while time.monotonic() < deadline and len([s for s in samples if s["t"] >= warmup]) < seconds:
             page.wait_for_timeout(500)
+            if not warmup_cleared and time.monotonic() - started >= warmup:
+                page.evaluate("window.__perfLongTasks = []; window.__perfWarmupAt = performance.now();")
+                warmup_cleared = True
+            for metric in cdp.send("Performance.getMetrics")["metrics"]:
+                if metric["name"] == "JSHeapUsedSize":
+                    heap_samples.append((time.monotonic() - started, int(metric["value"])))
         version = browser.version
+        long_tasks = [float(value) for value in page.evaluate("""() => {
+          const warmupAt = window.__perfWarmupAt || 0;
+          return (window.__perfLongTasks || [])
+            .filter((entry) => typeof entry === 'number' || entry.start >= warmupAt)
+            .map((entry) => typeof entry === 'number' ? entry : entry.duration);
+        }""")]
         browser.close()
     window = [s for s in samples if s["t"] >= warmup][: int(seconds)]
     fps = [s["fps"] for s in window]
     result: dict[str, object] = {
         "scenario": scenario, "renderer": renderer, "chromium": version, "git_sha": _git_sha(),
         "load_avg": os.getloadavg(), "viewport": "390x844@3", "warmup_s": warmup, "samples": window, "errors": errors[:10],
+        "heap_samples": heap_samples, "long_tasks": long_tasks,
     }
     if fps:
         ordered = sorted(fps)
@@ -79,6 +114,11 @@ def measure(seconds: float, scenario: str, warmup: float) -> dict[str, object]:
             "sim_ms_mean": round(statistics.fmean(s["sim_ms"] for s in window), 3),
             "sim_ms_max": max(s["sim_ms"] for s in window),
             "view_ms_mean": round(statistics.fmean(s["view_ms"] for s in window), 3),
+            "view_ms_max": max(s["view_ms"] for s in window),
+            "heap_used_mean": round(statistics.fmean(value for t, value in heap_samples if t >= warmup), 1) if any(t >= warmup for t, _ in heap_samples) else 0,
+            "heap_used_max": max((value for t, value in heap_samples if t >= warmup), default=0),
+            "long_task_count": len(long_tasks),
+            "long_task_max_ms": round(max(long_tasks), 1) if long_tasks else 0,
             "allies_range": [min(s["allies"] for s in window), max(s["allies"] for s in window)],
             "enemies_range": [min(s["enemies"] for s in window), max(s["enemies"] for s in window)],
         }
@@ -109,7 +149,8 @@ def main(argv: list[str] | None = None) -> int:
     else:
         verdict, code = "BELOW-TARGET", 1
     print(f"PERF-RESULT {verdict} mean={result.get('fps_mean')} p5={result.get('fps_p5')} worst={result.get('fps_worst')} "
-          f"sim_ms_mean={result.get('sim_ms_mean')} view_ms_mean={result.get('view_ms_mean')} allies={result.get('allies_range')} enemies={result.get('enemies_range')} "
+          f"sim_ms_mean={result.get('sim_ms_mean')} sim_ms_max={result.get('sim_ms_max')} view_ms_mean={result.get('view_ms_mean')} view_ms_max={result.get('view_ms_max')} "
+          f"heap_max={result.get('heap_used_max')} long_tasks={result.get('long_task_count')}/{result.get('long_task_max_ms')}ms allies={result.get('allies_range')} enemies={result.get('enemies_range')} "
           f"renderer={renderer!r} load={tuple(round(x, 1) for x in result['load_avg'])} -> {path.relative_to(_ROOT)}")  # type: ignore[union-attr]
     return code
 

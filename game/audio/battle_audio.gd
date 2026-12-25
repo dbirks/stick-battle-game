@@ -1,8 +1,8 @@
 class_name BattleAudio extends Node
 ## Procedural Web-safe SFX and war-drum music (ADR-0018, ADR-0021): synthesizes
 ## base SFX clips as 16-bit mono PCM AudioStreamWAV (zero external files, no
-## AudioStreamGenerator threads). Clips are built on demand and one per frame
-## afterward. All clips play through a bounded
+## AudioStreamGenerator threads). Clips are cached before play so event frames
+## never synthesize PCM on the main thread. All clips play through a bounded
 ## polyphonic pool with per-clip cooldowns and deterministic pitch jitter.
 ## The three music layers (drums/drive/brass) are built by an incremental
 ## job that fills, normalises and encodes them in 4096-sample slices per
@@ -88,6 +88,8 @@ var _clash_was_active: bool = false
 var _clash_pulse_next_tick: int = -1
 var _base_build_index: int = 0
 var _crossroads_build_index: int = 0
+var _gate_names: Array[String] = []
+var _music_targets: Dictionary = {}
 
 ## Test hooks: how often each clip played and the last one requested.
 var play_counts: Dictionary = {}
@@ -122,6 +124,11 @@ func bind(world: BattleWorld) -> void:
 	_world = world
 	_reset_clash_state()
 	_ensure_built()
+	# SFX are small and deterministic. Build them during scene setup rather than
+	# letting the first shot/hit/gate event cause a main-thread synthesis spike.
+	_ensure_all_sfx_built()
+	_base_build_index = BASE_SOUNDS.size()
+	_crossroads_build_index = CROSSROADS_SOUNDS.size()
 	_start_music_job()
 
 func on_restart() -> void:
@@ -153,7 +160,7 @@ func refresh(events: Array[Dictionary]) -> void:
 	var clash_start_played: bool = false
 	var shot_played: bool = false
 	var hit_played: bool = false
-	var gate_names: Array[String] = []  # ally gate clips seen, deduplicated
+	_gate_names.clear()
 	for ev: Dictionary in events:
 		var type: String = String(ev.get("type", ""))
 		match type:
@@ -174,8 +181,8 @@ func refresh(events: Array[Dictionary]) -> void:
 					name = "gate_mul"
 				elif op == "add":
 					name = "gate_add"
-				if not gate_names.has(name):
-					gate_names.append(name)
+				if not _gate_names.has(name):
+					_gate_names.append(name)
 			"pickup":
 				if bool(ev.get("taken", false)):
 					_play("pickup")
@@ -244,15 +251,22 @@ func refresh(events: Array[Dictionary]) -> void:
 	# allows. A routed good gate builds the combo (the reward sound plays one
 	# semitone higher per consecutive gate within the window); a routed bad
 	# gate resets it, even while its own cooldown is still running.
-	gate_names.sort_custom(func(a: String, b: String) -> bool:
-		return int(GATE_RANK.get(a, 0)) > int(GATE_RANK.get(b, 0)))
-	for name: String in gate_names:
-		if name == "gate_bad":
-			combo = 0
-			_play_if_ready(name)
-			break
-		var pitch: float = _bump_combo()
-		if _play_if_ready(name, pitch):
+	var gate_done: bool = false
+	for pass_index: int in 3:
+		var wanted_rank: int = 2 - pass_index
+		for name: String in _gate_names:
+			if int(GATE_RANK.get(name, 0)) != wanted_rank:
+				continue
+			if name == "gate_bad":
+				combo = 0
+				_play_if_ready(name)
+				gate_done = true
+			else:
+				var pitch: float = _bump_combo()
+				gate_done = _play_if_ready(name, pitch)
+			if gate_done:
+				break
+		if gate_done:
 			break
 	_maybe_pulse_clash()
 
@@ -332,8 +346,8 @@ func _ensure_built() -> void:
 	if _built:
 		return
 	_built = true
-	# Music and SFX are both built incrementally; individual events can request
-	# their clip immediately through _play_if_ready/stream_for.
+	# Music is built incrementally. Bind pre-caches SFX; this fallback keeps
+	# standalone/test instances incremental as well.
 	_streams = {}
 	_ensure_players()
 	_ensure_master_limiter()
@@ -426,7 +440,8 @@ static func _ensure_master_limiter() -> void:
 func _start_music() -> void:
 	if music_playing or not music_ready:
 		return
-	var targets: Dictionary = music_layer_targets()
+	var targets: Dictionary = _music_targets
+	_fill_music_layer_targets(targets)
 	var pitch: float = music_pitch_target()
 	for layer: String in MUSIC_LAYERS:
 		var player: AudioStreamPlayer = _music_players.get(layer)
@@ -452,18 +467,22 @@ func _stop_music() -> void:
 ## foe >= 0) or a boss group is on the field. FRENZY (ADR-0021) overrides
 ## both: drive and brass are on for the whole window, fights or not.
 func music_layer_targets() -> Dictionary:
-	var targets: Dictionary = {
-		"MusicDrums": MUSIC_DRUMS_ON,
-		"MusicDrive": MUSIC_OFF,
-		"MusicBrass": MUSIC_OFF,
-	}
+	var targets: Dictionary = {}
+	_fill_music_layer_targets(targets)
+	return targets
+
+
+func _fill_music_layer_targets(targets: Dictionary) -> void:
+	targets["MusicDrums"] = MUSIC_DRUMS_ON
+	targets["MusicDrive"] = MUSIC_OFF
+	targets["MusicBrass"] = MUSIC_OFF
 	if _world == null:
-		return targets
+		return
 	var st: BattleState = _world.state
 	if st.frenzy_ticks > 0:
 		targets["MusicDrive"] = MUSIC_DRIVE_ON
 		targets["MusicBrass"] = MUSIC_BRASS_ON
-		return targets
+		return
 	if st.allies.size() >= 40:
 		targets["MusicDrive"] = MUSIC_DRIVE_ON
 	var engaged: bool = false
@@ -480,7 +499,6 @@ func music_layer_targets() -> Dictionary:
 			break
 	if engaged:
 		targets["MusicBrass"] = MUSIC_BRASS_ON
-	return targets
 
 ## Tempo feel (ADR-0021): the music pitch target follows march speed —
 ## 1.0 at 150, gliding up to 1.12 at 250 — plus 0.04 while FRENZY runs
@@ -508,7 +526,8 @@ func _process(delta: float) -> void:
 		_crossroads_build_index += 1
 	if not music_playing:
 		return
-	var targets: Dictionary = music_layer_targets()
+	var targets: Dictionary = _music_targets
+	_fill_music_layer_targets(targets)
 	var pitch: float = music_pitch_target()
 	var t: float = clampf(delta / MUSIC_GLIDE_S, 0.0, 1.0)
 	for layer: String in MUSIC_LAYERS:
