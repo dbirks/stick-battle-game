@@ -25,6 +25,16 @@ const FRENZY_MOOD_BLEND: float = 0.08
 const CLASH_ZOOM_TARGET: float = 0.94
 const CLASH_ZOOM_BLEND: float = 0.06
 const ROUTE_MOOD_BLEND: float = 0.012
+# ADR-0023 branch roads: a 2-sign fork leaves one inner border between the
+# branch roads, a 3-sign fork two; the median rigs are built once and only
+# re-transformed every frame (no per-frame node creation).
+const MEDIAN_RIG_COUNT: int = 2
+# ADR-0023 camera cue: while the army is inside a branch road the camera
+# drops a little and the FOV narrows for the squeeze; both ease back out at
+# branch_end. The squeeze keeps the FOV at or above FOV_MIN at full mood.
+const BRANCH_MOOD_BLEND: float = 0.05
+const BRANCH_HEIGHT_DROP: float = 0.05
+const BRANCH_FOV_SQUEEZE: float = 2.8
 # Per-route world tints (index matches BattleRules.ROUTE_NAMES): sky top,
 # horizon/fog, sunlight and the ground mix colour.
 const ROUTE_THEMES: Array[Dictionary] = [
@@ -65,6 +75,8 @@ var _shake_phase: float = 0.0
 var _fov_bonus: float = 0.0
 var _fov_punch: float = 0.0
 var _clash_zoom: float = 1.0
+var _branch_mood: float = 0.0  # ADR-0023: eased 0..1 weight of the branch squeeze cue
+var _median_rigs: Array[Node3D] = []  # ADR-0023: pooled branch-road medians
 var _route_ground_color: Color = Color.WHITE
 var _route_ground_mix: float = 0.0
 var _terrain_material: StandardMaterial3D
@@ -84,6 +96,7 @@ func bind(world: BattleWorld) -> void:
 	_clash_zoom = 1.0
 	_cam_vx = 0.0
 	_fov_punch = 0.0
+	_branch_mood = 0.0
 	_fov_bonus = _target_fov_bonus()
 	if _camera != null:
 		_camera_x = _desired_camera_x()
@@ -91,6 +104,7 @@ func bind(world: BattleWorld) -> void:
 		_update_camera()
 		_update_ground()
 		_scenery.refresh(_world.state.tick, _scroll)
+		_update_medians(_world.state)
 		_update_speed_lines()
 		_update_frenzy_mood()
 		_update_mood()
@@ -98,6 +112,8 @@ func bind(world: BattleWorld) -> void:
 	_build_environment()
 	_build_ground()
 	_build_scenery()
+	_build_medians()
+	_update_medians(_world.state)
 	_build_speed_lines()
 	_camera_x = _desired_camera_x()
 	_build_camera()
@@ -118,10 +134,12 @@ func on_restart() -> void:
 	_shake_phase = 0.0
 	_cam_vx = 0.0
 	_fov_punch = 0.0
+	_branch_mood = 0.0
 	_camera_x = _desired_camera_x()
 	_fov_bonus = _target_fov_bonus()
 	if _world != null:
 		_scenery.refresh(_world.state.tick, _scroll)
+		_update_medians(_world.state)
 	_update_speed_lines()
 	_update_frenzy_mood()
 	_update_mood()
@@ -139,6 +157,7 @@ func refresh(events: Array[Dictionary]) -> void:
 	_update_mood()
 	_update_ground()
 	_scenery.refresh(_world.state.tick, _scroll)
+	_update_medians(_world.state)
 	var new_x: float = lerpf(_camera_x, _desired_camera_x(), 0.12)
 	_cam_vx = new_x - _camera_x
 	_camera_x = new_x
@@ -167,6 +186,10 @@ func refresh(events: Array[Dictionary]) -> void:
 	# stops, then ease back out once the armies break apart.
 	var clash_target: float = CLASH_ZOOM_TARGET if _world.state.clashing() else 1.0
 	_clash_zoom = lerpf(_clash_zoom, clash_target, CLASH_ZOOM_BLEND)
+	# ADR-0023: the squeeze cue rises while the army is inside a branch road
+	# and eases back out when the branch rejoins the main road.
+	var branch_target: float = 1.0 if _world.state.branch != -1 else 0.0
+	_branch_mood = clampf(lerpf(_branch_mood, branch_target, BRANCH_MOOD_BLEND), 0.0, 1.0)
 	_update_camera()
 
 
@@ -355,10 +378,14 @@ func _update_camera() -> void:
 		_shake_frames -= 1
 		if _shake_frames == 0:
 			_shake_amplitude = 0.0
-	_camera.position = Vector3(_camera_x, CAMERA_HEIGHT * _clash_zoom, CAMERA_BACK * _clash_zoom) + shake
+	# ADR-0023: inside a branch road the camera drops a little for the squeeze.
+	_camera.position = Vector3(_camera_x,
+			CAMERA_HEIGHT * _clash_zoom * (1.0 - BRANCH_HEIGHT_DROP * _branch_mood),
+			CAMERA_BACK * _clash_zoom) + shake
 	var target_roll: float = clampf(-_cam_vx * 0.55, -0.028, 0.028)
 	_camera.rotation.z = lerpf(_camera.rotation.z, target_roll, 0.18)
-	_camera.fov = clampf(CAMERA_FOV + _fov_bonus + _fov_punch, FOV_MIN, FOV_MAX)
+	_camera.fov = clampf(CAMERA_FOV + _fov_bonus + _fov_punch
+			- BRANCH_FOV_SQUEEZE * _branch_mood, FOV_MIN, FOV_MAX)
 
 
 func _build_environment() -> void:
@@ -430,6 +457,92 @@ func _build_ground() -> void:
 func _build_scenery() -> void:
 	_scenery = ArenaScenery.new()
 	_scenery.setup(self)
+
+
+## ADR-0023: one pooled rig per possible inner branch border. Each rig is the
+## whole median (nose wedge, straight strip, rejoin wedge) plus static prop
+## layers; only the rig's transform is rewritten while a fork or branch is
+## on the road, so there is no per-frame node creation.
+func _build_medians() -> void:
+	var material: StandardMaterial3D = ArenaGeometry.median_material()
+	var median: ArrayMesh = ArenaGeometry.median_mesh(float(BattleRules.BRANCH_LEN) / 1000.0)
+	for i: int in MEDIAN_RIG_COUNT:
+		var rig: Node3D = Node3D.new()
+		rig.name = "Median_%d" % i
+		rig.visible = false
+		var strip: MeshInstance3D = MeshInstance3D.new()
+		strip.name = "MedianStrip"
+		strip.mesh = median
+		strip.material_override = material
+		strip.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		rig.add_child(strip)
+		_build_median_props(rig, i + 1)
+		add_child(rig)
+		_median_rigs.append(rig)
+
+
+## Physical median dressing: low fences, rocks, bushes and a few small pines
+## at fixed road offsets inside the straight section, so the borders read as
+## "separate roads" and not painted lines. Built once, deterministic.
+func _build_median_props(rig: Node3D, salt: int) -> void:
+	_add_median_props(rig, "Fences", ArenaGeometry.fence_mesh(), salt, 1,
+			[-4.5, -11.0, -17.5, -24.0], 0.08, 0.80, 0.95, 0.24)
+	_add_median_props(rig, "Rocks", ArenaGeometry.rock_mesh(), salt, 2,
+			[-6.5, -9.5, -14.0, -20.0, -25.5], 0.22, 0.40, 0.60, TAU)
+	_add_median_props(rig, "Bushes", ArenaGeometry.bush_mesh(), salt, 3,
+			[-3.5, -12.5, -16.5, -22.0], 0.18, 0.45, 0.65, TAU)
+	_add_median_props(rig, "Pines", ArenaGeometry.pine_mesh(), salt, 4,
+			[-8.5, -15.0, -21.0], 0.12, 0.40, 0.55, TAU)
+
+
+func _add_median_props(rig: Node3D, layer_name: String, mesh: Mesh, salt: int,
+		layer_salt: int, offsets: Array[float], jitter: float,
+		scale_lo: float, scale_hi: float, yaw_spread: float) -> void:
+	var multimesh: MultiMesh = MultiMesh.new()
+	multimesh.transform_format = MultiMesh.TRANSFORM_3D
+	multimesh.mesh = mesh
+	multimesh.instance_count = offsets.size()
+	multimesh.visible_instance_count = offsets.size()
+	multimesh.custom_aabb = AABB(Vector3(-1.0, 0.0, -31.0), Vector3(2.0, 3.4, 32.0))
+	for i: int in offsets.size():
+		var seed_index: int = salt * 1000 + layer_salt * 100 + i
+		var x: float = (ArenaGeometry.noise01(seed_index, layer_salt + 7) - 0.5) * 2.0 * jitter
+		var yaw: float = (ArenaGeometry.noise01(seed_index, layer_salt + 13) - 0.5) * yaw_spread
+		var scale_amount: float = lerpf(scale_lo, scale_hi,
+				ArenaGeometry.noise01(seed_index, layer_salt + 29))
+		var basis: Basis = Basis.from_euler(Vector3(0.0, yaw, 0.0)).scaled(Vector3.ONE * scale_amount)
+		multimesh.set_instance_transform(i,
+				Transform3D(basis, Vector3(x, ArenaGeometry.MEDIAN_HEIGHT, offsets[i])))
+	var instance: MultiMeshInstance3D = MultiMeshInstance3D.new()
+	instance.name = layer_name
+	instance.multimesh = multimesh
+	instance.material_override = ArenaGeometry.prop_material()
+	instance.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	rig.add_child(instance)
+
+
+## ADR-0023: place the rigs on the branch borders. While a fork is on the
+## road the split starts at the fork's z; inside a branch the split point has
+## scrolled past the army, so it sits at branch_z - BRANCH_LEN (the nose is
+## behind the army front) and the rejoin taper lands branch_z ahead. Both
+## borders sit exactly on the sim's branch borders (x = i * TRACK_W / k).
+func _update_medians(s: BattleState) -> void:
+	var z0: int = 0
+	var k: int = 0
+	if s.fork != null:
+		z0 = s.fork.z
+		k = s.fork.routes.size()
+	elif s.branch != -1:
+		z0 = s.branch_z - BattleRules.BRANCH_LEN
+		k = s.branch_k
+	for i: int in _median_rigs.size():
+		var rig: Node3D = _median_rigs[i]
+		var active: bool = i < k - 1
+		rig.visible = active
+		if active:
+			var border: Vector2i = BattleState.branch_span(i + 1, k)
+			rig.position = Vector3(float(border.x) / 1000.0 - TRACK_WIDTH * 0.5,
+					0.0, -float(z0) / 1000.0)
 
 
 func _build_speed_lines() -> void:

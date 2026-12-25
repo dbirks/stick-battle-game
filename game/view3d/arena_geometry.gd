@@ -2,6 +2,13 @@ class_name ArenaGeometry
 extends RefCounted
 ## Small procedural meshes shared by the arena's instanced scenery layers.
 
+# ADR-0023 branch roads: the grass median between two branch roads is
+# BRANCH_MEDIAN_UNITS (1200 sim units = 1.2 m) wide, a low raised strip with
+# a wedge nose at the split and a wedge tail at the rejoin.
+const MEDIAN_WIDTH: float = 1.2
+const MEDIAN_HEIGHT: float = 0.18
+const MEDIAN_NOSE_LEN: float = 2.5
+
 static func prop_material() -> StandardMaterial3D:
 	var material: StandardMaterial3D = StandardMaterial3D.new()
 	material.albedo_color = Color.WHITE
@@ -209,6 +216,74 @@ static func fence_mesh() -> ArrayMesh:
 	_box(st, Vector3(0.12, 0.12, 5.5), Vector3(0.0, 0.35, 0.0), Color("#a77a50"))
 	_box(st, Vector3(0.12, 0.12, 5.5), Vector3(0.0, 0.72, 0.0), Color("#a77a50"))
 	return st.commit()
+
+
+## ADR-0023: one whole branch median as a lofted prism along local -Z from the
+## nose tip (z=0) to the rejoin tip (z=-length): the width ramps up over the
+## nose, stays full, then ramps back to a point. Grass top, darker sides so
+## the strip reads as an edge line against the dirt. Built once per rig.
+static func median_mesh(length: float) -> ArrayMesh:
+	var st: SurfaceTool = SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var half: float = MEDIAN_WIDTH * 0.5
+	var stations: Array[Vector3] = [
+		Vector3(0.0, 0.0, 0.05),
+		Vector3(-0.9, 0.24, 0.12),
+		Vector3(-1.8, 0.44, 0.16),
+		Vector3(-MEDIAN_NOSE_LEN, half, MEDIAN_HEIGHT),
+		Vector3(-(length - MEDIAN_NOSE_LEN), half, MEDIAN_HEIGHT),
+		Vector3(-(length - 1.8), 0.44, 0.16),
+		Vector3(-(length - 0.9), 0.24, 0.12),
+		Vector3(-length, 0.0, 0.05),
+	]
+	var top_color: Color = Color("#5f9e52")
+	var side_color: Color = Color("#4c7a40")
+	for i: int in range(stations.size() - 1):
+		var a: Vector3 = stations[i]
+		var b: Vector3 = stations[i + 1]
+		var tint: float = 0.5 + 0.5 * sin(float(i) * 1.7)
+		var top: Color = top_color.lerp(top_color.darkened(0.14), tint)
+		_median_band(st, a, b, top, side_color)
+	return st.commit()
+
+
+static func median_material() -> StandardMaterial3D:
+	var material: StandardMaterial3D = prop_material()
+	material.cull_mode = BaseMaterial3D.CULL_DISABLED
+	return material
+
+
+## Deterministic 0..1 noise for prop placement (same LCG as the scenery layer).
+static func noise01(index: int, salt: int) -> float:
+	var value: int = (index + 1) * 1664525 + salt * 1013904223
+	value = (value ^ (value >> 13)) * 1274126177
+	value = (value ^ (value >> 16)) & 0x7fffffff
+	return float(value) / 2147483647.0
+
+
+static func _median_band(st: SurfaceTool, a: Vector3, b: Vector3, top: Color, side: Color) -> void:
+	# One lofted segment between stations a (z, half-width, top height) and b.
+	_median_quad(st,
+			Vector3(-a.y, a.z, a.x), Vector3(a.y, a.z, a.x),
+			Vector3(b.y, b.z, b.x), Vector3(-b.y, b.z, b.x),
+			top, Vector3.UP)
+	_median_quad(st,
+			Vector3(-a.y, 0.0, a.x), Vector3(-a.y, a.z, a.x),
+			Vector3(-b.y, b.z, b.x), Vector3(-b.y, 0.0, b.x),
+			side, Vector3(-1.0, 0.0, 0.0))
+	_median_quad(st,
+			Vector3(a.y, 0.0, a.x), Vector3(a.y, a.z, a.x),
+			Vector3(b.y, b.z, b.x), Vector3(b.y, 0.0, b.x),
+			side, Vector3(1.0, 0.0, 0.0))
+
+
+static func _median_quad(st: SurfaceTool, p0: Vector3, p1: Vector3, p2: Vector3, p3: Vector3,
+		color: Color, normal: Vector3) -> void:
+	for point: Vector3 in [p0, p1, p2, p0, p2, p3]:
+		st.set_color(color)
+		st.set_normal(normal)
+		st.set_uv(Vector2(point.x, point.z) * 0.25)
+		st.add_vertex(point)
 
 
 static func house_mesh() -> ArrayMesh:

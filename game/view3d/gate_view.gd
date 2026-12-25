@@ -1387,6 +1387,10 @@ static func _weapon_color(weapon: int) -> Color:
 			return Color("#60a5fa")
 		BattleRules.HEAVY:
 			return Color("#fb923c")
+		BattleRules.LASER:
+			return Color("#22d3ee")
+		BattleRules.ROCKET:
+			return Color("#f87171")
 	return Color("#ffd166")
 
 
@@ -1531,6 +1535,21 @@ static func _weapon_icon_mask(weapon: int) -> PackedByteArray:
 				Vector2(19.0, 33.0), Vector2(6.0, 38.0), Vector2(13.0, 27.0),
 				Vector2(3.0, 24.0), Vector2(13.0, 21.0), Vector2(6.0, 10.0),
 				Vector2(19.0, 15.0),
+			]))
+		BattleRules.LASER:
+			# A piercing beam: thin bright line through a small emitter.
+			_mask_line(mask, size, Vector2(24.0, 6.0), Vector2(24.0, 42.0), 3.0)
+			_mask_line(mask, size, Vector2(16.0, 42.0), Vector2(32.0, 42.0), 4.0)
+			_mask_polygon(mask, size, PackedVector2Array([
+				Vector2(24.0, 2.0), Vector2(29.0, 10.0), Vector2(19.0, 10.0),
+			]))
+		BattleRules.ROCKET:
+			# A rocket: nose, body, two fins and an engine flame.
+			_mask_polygon(mask, size, PackedVector2Array([
+				Vector2(24.0, 3.0), Vector2(29.0, 13.0), Vector2(29.0, 30.0),
+				Vector2(36.0, 40.0), Vector2(28.0, 36.0), Vector2(28.0, 42.0),
+				Vector2(20.0, 42.0), Vector2(20.0, 36.0), Vector2(12.0, 40.0),
+				Vector2(19.0, 30.0), Vector2(19.0, 13.0),
 			]))
 	return mask
 
