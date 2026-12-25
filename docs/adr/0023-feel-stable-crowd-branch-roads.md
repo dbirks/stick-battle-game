@@ -1,6 +1,6 @@
 # ADR-0023: Feel: stable crowd spots, flowing columns, physical branch roads, new enemies and weapons
 
-- Status: Proposed
+- Status: Accepted (verification below)
 - Date: 2026-12-25
 - Owner / reviewers: orchestrator (Claude Code); agy (Gemini Neon) second opinion; pi workers (qwen4, mistral-5-nano)
 - Related: owner feedback 2026-12-25; ADR-0022 (forks), ADR-0014 (per-soldier gates), ADR-0015 (SoA), ADR-0016 (kinds/weapons)
@@ -18,28 +18,29 @@ because survivors reshuffle right after a split.
 
 ## Decision (blitz games; plain fixtures keep v6 rules unless noted)
 
-1. **Stable spots (fill from the back).** In blitz, removal (deaths, sub/div) keeps every survivor whose index is below
-   the new size where it is; the holes are filled by the survivors at the back (the last ones fill the first holes).
-   Index stays slot, so only the back soldiers walk forward into gaps; nobody slides sideways. `Troops.compact` returns
-   the old->new index map so Gates keeps its crosser bookkeeping.
-2. **Flowing columns.** In blitz, a soldier's lateral step is `max(FLOW_MIN, SOLDIER_SPEED - row * FLOW_DROP)`, so back
-   rows trail the front when the army steers, like a stream. Forward/back steps are unchanged.
-3. **Physical branch roads.** When the army crosses a fork it enters the branch road of the route it took:
-   `state.branch` (sign index), `state.branch_k` (2 or 3 signs) and `state.branch_z` (remaining branch length, starts at
-   `BRANCH_LEN`, moves down with the road). While in a branch the ally formation squeezes to
-   `branch_cols = (TRACK_W / k - BRANCH_MARGIN) / SPACING + 1` columns (`BattleState.ally_cols()`) and `squad_x` is
-   clamped inside the branch `[x0 + half, x1 - half]` (x0 = i * TRACK_W / k): the army funnels into a column and has
-   to stay on its road. At `branch_z <= 0` the branch rejoins the main road and the formation widens again.
-   The view draws the split: grass medians between the branch roads from the fork's z to `fork z + BRANCH_LEN`.
-4. **New enemies.** SHIELD (bullets do a quarter damage; break them in a clash or with heavy weapons) and BOMBER (fast,
-   never evades, explodes on contact: `BOMB_DMG` to allies within `BOMB_R` of its x in the front `BOMB_DEPTH`, then dies;
-   shoot them first).
-5. **New weapons.** LASER (pierces: a bullet keeps going after a hit, up to `pierce` extra hits) and ROCKET (splash:
-   `SPLASH_DMG` to soldiers of the hit group within `SPLASH_R`). Shots gain `pierce` and `splash` columns (canonical row
-   gains them only when non-zero).
-6. **Per-soldier gates read right.** Gate results already are per soldier (ADR-0014); with stable spots the split is
-   visible. The view shows a per-panel result popup at each panel crossed (+N on x2, -N on /3).
-7. **Performance.** Profile view frame spikes and reduce them (target p5 frame time at or better than v5).
+As built (after agy neon plan review `docs/evidence/plan-v7-review-neon.md` and implementation review
+`docs/evidence/plan-v7-impl-review-neon.md`; exact rules in the contract section "Feel (ADR-0023)"):
+
+1. **Stable spots, column-wise.** `Troops.compact_cols`: each column closes up forward in order; only a column
+   longer than the even layout gives its back-most soldier to a short column's tail. Nobody slides sideways; at most
+   one evening move per removal. (The first proposal, back soldiers filling holes, pulled runners from the back into
+   the front row: rejected on review.)
+2. **Rows and flow.** Ally rows compress so the army stays about 13.5 m deep; back rows step sideways slower
+   (`max(130, 250 - row * 8)`), so the crowd streams when it steers.
+3. **Physical branch roads.** At the fork the army enters the branch road of its sign: squeezed shoulder to shoulder
+   (column spacing 300), clamped to that road (a 1.2 m grass median nobody stands on), 75 m long, rejoining at least
+   8 m before the next fork. Gate strips and pickups that meet the army on its branch are built on that road only
+   (each road has its own gates; soldiers on other roads pass beside them). The view draws raised grass islands with
+   kerbs, hedges and rocks, per-branch edge lines, nose and rejoin wedges; the roads not taken dim.
+4. **SHIELD** (rifle-class bullets do half; heavy, laser, rocket punch through; never evade) and **BOMBER** (charges
+   the army, explodes on contact; shot down, it chain-explodes on nearby enemies).
+5. **LASER** (pierces 3 more soldiers) and **ROCKET** (splash 20 within 9.5 m), in pickups and ARMORY.
+6. **Per-soldier gates read right.** Results were already per soldier (ADR-0014); with stable spots the split stays
+   visible, and each panel floats its own net result (+N over x2, -N over /3).
+7. **Performance.** Sim: layout cache, settled-soldier skip, in-place compaction, melee index of paired soldiers only
+   (heavy melee 0.75 -> 0.17 ms native). Physics catch-up capped at 3 steps per frame. View: fewer allocations and
+   cached HUD/shader state.
+8. Balance: CLASH_ALLY 25 -> 30 to absorb shields/bombers; scripted ladder 9.5 waves (v6 9.67).
 
 ## Consequences and risks
 

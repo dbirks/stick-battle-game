@@ -91,7 +91,17 @@ func _physics_process(_delta: float) -> void:
 	_perf_ticks += 1
 
 
+## v7 perf: catch-up steps per frame. At a healthy frame rate a slow frame may catch up only a few
+## ticks (no hitch snowball); on a chronically slow device (< SLOW_FPS) it catches up fully so the
+## game keeps time. Real time only: the harness steps exact ticks.
+const CATCHUP_STEPS: int = 3
+const SLOW_CATCHUP_STEPS: int = 8
+const SLOW_FPS: float = 20.0
+
+
 func _process(delta: float) -> void:
+	var fps: float = Engine.get_frames_per_second()
+	Engine.max_physics_steps_per_frame = SLOW_CATCHUP_STEPS if fps > 0.0 and fps < SLOW_FPS else CATCHUP_STEPS
 	var view_started: int = Time.get_ticks_usec()
 	for v: Node in _views:
 		v.call("refresh", _frame_events)
