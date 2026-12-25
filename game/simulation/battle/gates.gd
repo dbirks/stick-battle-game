@@ -25,6 +25,9 @@ static func on_strip_spawned(state: BattleState, strip: GateStrip) -> void:
 			t.gate = gates
 
 static func update(state: BattleState) -> void:
+	# ADR-0022 (review): the road is stopped in a clash; parked strips resolve nothing until it moves.
+	if state.clashing():
+		return
 	var kept: Array[GateStrip] = []
 	var road: int = state.road_speed()  # ADR-0022: 0 while clashing
 	for strip: GateStrip in state.strips:
@@ -225,6 +228,8 @@ static func _apply_panels(state: BattleState, strip: GateStrip, t: Troops, team:
 				keep[idx] = 0
 			if enemy:
 				BattleState.clear_foes(state.allies, gone)
+				if state.bounty_id != -1 and gone.has(state.bounty_id):
+					state.pay_bounty()  # herding the bounty target into a bad gate still pays
 			else:
 				for g: EnemyGroup in state.groups:
 					BattleState.clear_foes(g.soldiers, gone)

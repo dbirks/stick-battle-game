@@ -259,6 +259,7 @@ func test_generated_march_ramps_with_the_wave() -> void:
 	var w := BattleWorld.new()
 	w.reset(3)
 	assert_true(w.state.blitz, "generated games are blitz")
+	w.state.forks = false  # this test is about the march; forks hold wave starts (test_crossroads)
 	for wave: int in [0, 3, 10, 20]:
 		w.state.wave = wave
 		w.state.wave_tick = -1

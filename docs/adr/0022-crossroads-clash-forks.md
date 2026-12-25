@@ -5,7 +5,7 @@
 - Owner / reviewers: orchestrator (Claude Code); second opinion agy (Gemini Neon); pi workers (qwen4, mistral-5-nano) for view, HUD, audio and harness
 - Related tasks, decisions and implementation commits: owner feedback 2026-12-24 on v5 (see Context); builds on ADR-0021 (blitz), ADR-0015 (SoA), ADR-0020 (difficulty)
 - Supersedes / superseded by: extends ADR-0021; plain fixtures (no `blitz`) keep every v5 rule
-- Implementation verification: Not started
+- Implementation verification: In progress (sim 90af68c; review fixes pending commit)
 
 ## Context and problem
 

@@ -1,7 +1,7 @@
 {
   "schema": "battle-1",
   "name": "battle_fork",
-  "description": "ADR-0022 generated-fork arithmetic for seed 7 with 400 allies steered to the left edge. The generated wave starts at tick 0 and emits fork_spawn at tick 248 with routes [rich,bounty]. A fork starts at z=54000 and moves at march_speed=150, so it needs 54000/150=360 moving ticks; the deterministic clash pauses account for the remaining ticks and the left-sign route event is tick 618. The army is clamped to the left sign, so route index 0 selects rich. Wave 0 cleared at tick 489 and its 30-tick gap expired while the fork was still present; when the route is taken at tick 618, wave_start wave 1 follows on that same tick. The second step ends at state tick 619, immediately after that route and wave_start.",
+  "description": "ADR-0022 generated-fork arithmetic for seed 7 with 400 allies steered to the left edge. The generated wave starts at tick 0 and emits fork_spawn at tick 248 with routes [rich,bounty]. A fork starts at z=54000 and moves at march_speed=150, so 54000/150=360 moving ticks are needed; without a pause the first move is tick 249 and crossing would be tick 608. The deterministic wave-0 clash engages at tick 479 and clears at tick 491; the fork moves on the engage tick but is parked on ticks 480..491 (12 ticks), so the left-sign route event is tick 620. The army is at the 14-column cap, half_w=13*225=2925; steering left clamps squad_x to 2925, and fork_index() maps the playable range [2925,7075] onto two signs, giving index 0 (rich). Wave 0 cleared at tick 491 and its 30-tick gap expired while the fork was still present; when the route is taken at tick 620, wave_start wave 1 follows on that same tick. The second step ends at state tick 621, immediately after that route and wave_start.",
   "seed": 7,
   "fixture": {"blitz": true, "forks": true, "allies": 400},
   "steps": [
@@ -17,13 +17,13 @@
     },
     {
       "action": {"kind": "move", "target_x": 0.0},
-      "ticks": 19,
+      "ticks": 21,
       "expect": {
         "wave": 1,
         "events": {"route": 1, "wave_start": 1},
         "event_checks": [
-          {"type": "route", "count": 1, "every": {"tick": 618, "index": 0, "route": 1}},
-          {"type": "wave_start", "count": 1, "every": {"tick": 618, "wave": 1}}
+          {"type": "route", "count": 1, "every": {"tick": 620, "index": 0, "route": 1}},
+          {"type": "wave_start", "count": 1, "every": {"tick": 620, "wave": 1}}
         ]
       }
     }

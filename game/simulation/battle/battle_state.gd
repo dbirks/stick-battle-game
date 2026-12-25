@@ -51,6 +51,12 @@ func clashing() -> bool:
 			return true
 	return false
 
+## ADR-0022: the fork sign the army heads for (see RouteFork.route_index_at), -1 without a fork.
+func fork_index() -> int:
+	if fork == null:
+		return -1
+	return fork.route_index_at(squad_x, (Formation.cols_for(allies.size()) - 1) * BattleRules.HALF_SPACING)
+
 ## Per-tick z step of strips, pickups and the fork: 0 while clashing (ADR-0022).
 func road_speed() -> int:
 	return 0 if clashing() else march_speed
@@ -102,12 +108,12 @@ func remove_dead() -> void:
 		for g: EnemyGroup in groups:
 			clear_foes(g.soldiers, dead_ids)
 	if bounty_id != -1 and dead_ids.has(bounty_id):
-		_pay_bounty()
+		pay_bounty()
 	if allies.is_empty():
 		set_defeat()
 
 ## ADR-0022: the BOUNTY boss died; recruits join at the back of the army (gate = last strip crossed).
-func _pay_bounty() -> void:
+func pay_bounty() -> void:
 	bounty_id = -1
 	var n: int = mini(maxi(BattleRules.BOUNTY_ALLIES, allies.size() / 3), BattleRules.ARMY_CAP - allies.size())
 	if not allies.is_empty():

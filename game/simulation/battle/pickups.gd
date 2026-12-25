@@ -3,7 +3,7 @@ class_name Pickups extends RefCounted
 ## tick-order step 5b). All positions and timers remain integers.
 
 static func update(state: BattleState) -> void:
-	if state.pickups.is_empty():
+	if state.pickups.is_empty() or state.clashing():
 		return
 	var allies: Troops = state.allies
 	var xs: PackedInt32Array = allies.x

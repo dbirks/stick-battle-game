@@ -229,6 +229,7 @@ static func _fire_allies(state: BattleState) -> void:
 	var xs: PackedInt32Array = allies.x
 	var zs: PackedInt32Array = allies.z
 	var foes: PackedInt32Array = allies.foe
+	var hps: PackedInt32Array = allies.hp  # ADR-0022 review: allies the clash killed this tick do not fire
 	# The army's current weapon drives interval, bullets per shot, spread and damage.
 	var weapon: int = state.weapon
 	var interval: int = BattleRules.WEAPON_INTERVAL[weapon]
@@ -258,7 +259,7 @@ static func _fire_allies(state: BattleState) -> void:
 				prev_id = ally_id
 			if v != need:
 				continue
-			if foes[i] != -1:
+			if foes[i] != -1 or hps[i] <= 0:
 				continue
 			for b: int in range(count):
 				# x + (b - (count - 1) / 2) * SPREAD_DX, clamped to the track (integer math).
@@ -280,7 +281,7 @@ static func _fire_allies(state: BattleState) -> void:
 	var next_id: int = state.next_id
 	for k: int in range(fire_count):
 		var i: int = by_id[sorted_ids[k]]
-		if foes[i] != -1:
+		if foes[i] != -1 or hps[i] <= 0:
 			continue
 		if (tick + ids[i] * 7) % interval != 0:
 			continue

@@ -1,7 +1,7 @@
 {
   "schema": "battle-1",
   "name": "battle_bounty",
-  "description": "ADR-0022 BOUNTY route and payout for seed 7 with 400 allies steered to the right edge. The first fork spawns at tick 248 with [rich,bounty]; 54000/150=360 moving ticks plus 13 clash-paused ticks put the right-sign route at tick 621, index 1, route bounty, and wave_start wave 1 follows immediately. BOUNTY schedules its target at wave tick 30, so the one-brute group_spawn is tick 651 and canonical bounty_id is set. The deterministic combat trace has that target die at tick 1034. At the start of tick 1034 there are 551 allies, but a DIV gate removes one before remove_dead pays the bounty, leaving 550: min(max(BOUNTY_ALLIES=25, 550/3=183), ARMY_CAP-550=450) = 183 recruits, so the army becomes 733 and FRENZY starts with ticks=240. The bounty event carries allies=183; the final state has no living bounty target.",
+  "description": "ADR-0022 BOUNTY route and payout for seed 7 with 400 allies steered to the right edge. The first fork spawns at tick 248 with [rich,bounty]. The fork needs 54000/150=360 moving ticks; without a pause it would cross at tick 608. The deterministic wave-0 clash engages at tick 479 and clears at tick 495, parking the fork on ticks 480..495 (16 ticks), so the right-sign route is tick 624, index 1, route bounty, and wave_start wave 1 follows immediately. At the 14-column cap half_w=2925, steering right clamps squad_x to 7075; fork_index() maps the playable range to index 1. BOUNTY schedules its target at wave tick 30, so the one-brute group_spawn is tick 654 and canonical bounty_id is set. The target's front moves from z=70000 at speed 180 and reaches CONTACT_Z=600 on tick 1039: 70000-381*180=1420 at tick 1034, then 1240,1060,880,700, and 600 after clamping. It dies in that clash tick. Gate losses on ticks 1036,1037,1038 leave 552 allies before the payout, so min(max(BOUNTY_ALLIES=25,552/3=184),ARMY_CAP-552=448)=184 recruits; the army becomes 736 and FRENZY starts with ticks=240. The bounty event carries allies=184; the final state is tick 1040, immediately after the payout, with no living bounty target.",
   "seed": 7,
   "fixture": {"blitz": true, "forks": true, "allies": 400},
   "steps": [
@@ -17,13 +17,13 @@
     },
     {
       "action": {"kind": "move", "target_x": 1.0},
-      "ticks": 22,
+      "ticks": 25,
       "expect": {
         "wave": 1,
         "events": {"route": 1, "wave_start": 1},
         "event_checks": [
-          {"type": "route", "count": 1, "every": {"tick": 621, "index": 1, "route": 4}},
-          {"type": "wave_start", "count": 1, "every": {"tick": 621, "wave": 1}}
+          {"type": "route", "count": 1, "every": {"tick": 624, "index": 1, "route": 4}},
+          {"type": "wave_start", "count": 1, "every": {"tick": 624, "wave": 1}}
         ]
       }
     },
@@ -34,21 +34,21 @@
         "bounty": true,
         "events": {"group_spawn": 1, "bounty": 0},
         "event_checks": [
-          {"type": "group_spawn", "where": {"tick": 651}, "count": 1, "every": {"count": 1}}
+          {"type": "group_spawn", "where": {"tick": 654}, "count": 1, "every": {"count": 1}}
         ]
       }
     },
     {
       "action": {"kind": "move", "target_x": 1.0},
-      "ticks": 383,
+      "ticks": 385,
       "expect": {
-        "allies": 733,
+        "allies": 736,
         "bounty": false,
         "frenzy_ticks": 240,
         "events": {"bounty": 1, "frenzy": 1},
         "event_checks": [
-          {"type": "bounty", "count": 1, "every": {"tick": 1034, "allies": 183}},
-          {"type": "frenzy", "count": 1, "every": {"tick": 1034, "ticks": 240}}
+          {"type": "bounty", "count": 1, "every": {"tick": 1039, "allies": 184}},
+          {"type": "frenzy", "count": 1, "every": {"tick": 1039, "ticks": 240}}
         ]
       }
     }

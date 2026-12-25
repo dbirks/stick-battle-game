@@ -171,7 +171,8 @@ func test_gate_removing_a_paired_ally_frees_its_partner() -> void:
 	# (z 0), slot 2 behind (z -450). Strip [sub 1 | add 1] at z 0 moves to -90 this tick, so the
 	# front row crosses: slot 0 (panel 0, seen 0 -> removed), slot 1 (panel 1, add 1 -> +1).
 	var w := BattleWorld.new()
-	w.reset(1, {"allies": 3, "squad_x": 5000})
+	# A plain (non-blitz) game: in blitz the road stops in a clash (ADR-0022) and parked strips wait.
+	w.reset(1, {"allies": 3, "squad_x": 5000, "blitz": false})
 	var s: BattleState = w.state
 	var g := EnemyGroup.new(s.new_id(), 5000, BattleRules.CONTACT_Z, 100, 0)
 	g.engaged = true

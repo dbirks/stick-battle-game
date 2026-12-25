@@ -13,6 +13,11 @@ static func update(state: BattleState) -> void:
 		if state.gap_remaining > 0:
 			return
 		state.gap_remaining = 0
+		if state.forks and state.fork == null and state.route == -1 and state.wave >= BattleRules.FORK_FROM_WAVE:
+			# A wave cleared before its fork could spawn (review): spawn it now, spaced like a strip.
+			if not _strip_too_close(state):
+				_spawn_fork(state)
+			return
 		if state.fork != null:
 			return  # the next wave waits for the army to take a route
 		_start_wave(state)
@@ -41,7 +46,7 @@ static func _move_fork(state: BattleState) -> void:
 	state.fork.z -= state.march_speed
 	if state.fork.z > BattleRules.ALLY_FRONT_Z:
 		return
-	var i: int = state.fork.route_index_at(state.squad_x)
+	var i: int = state.fork_index()
 	state.route = state.fork.routes[i]
 	state.emit("route", {"id": state.fork.id, "route": state.route, "index": i})
 	state.fork = null

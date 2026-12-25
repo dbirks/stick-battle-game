@@ -36,10 +36,10 @@ func test_clash_pools_hand_arithmetic() -> void:
 	var w: BattleWorld = _world({"allies": 10, "blitz": true, "waves": []})
 	var g: EnemyGroup = _engaged_group(w, 4)
 	Clash.update(w.state)
-	# Ally pool 10 * 30 = 300 centi: 3 hp off the front enemy, nothing carried.
-	assert_eq(g.soldiers.hp[0], 27, "front enemy took 3 hp")
+	# Ally pool 10 * 25 = 250 centi: 2 hp off the front enemy, 50 carried.
+	assert_eq(g.soldiers.hp[0], 28, "front enemy took 2 hp")
 	assert_eq(g.soldiers.hp[1], 30, "second enemy untouched")
-	assert_eq(w.state.clash_ally_pool, 0, "ally remainder")
+	assert_eq(w.state.clash_ally_pool, 50, "ally remainder")
 	# Enemy pool 4 * 10 = 40 < 100: no damage yet, carried.
 	assert_eq(w.state.clash_enemy_pool, 40, "enemy remainder")
 	Clash.update(w.state)
@@ -52,7 +52,7 @@ func test_clash_pools_hand_arithmetic() -> void:
 func test_clash_kills_front_first_and_carries_across_soldiers() -> void:
 	var w: BattleWorld = _world({"allies": 1000, "blitz": true, "waves": []})
 	var g: EnemyGroup = _engaged_group(w, 3, BattleRules.GRUNT, 30)
-	g.soldiers.hp[0] = 200  # pool 30000 centi = 300 hp: 200 + 30 + 30 kills three, 40 hp left over
+	g.soldiers.hp[0] = 130  # pool 25000 centi = 250 hp: 130 + 30 + 30 kills three, 60 hp left over
 	Clash.update(w.state)
 	assert_eq(Array(g.soldiers.hp), [0, 0, 0], "all three dead, front first")
 	assert_eq(w.state.clash_ally_pool, 0, "a pool that outlived every target is dropped")
@@ -62,7 +62,8 @@ func test_frenzy_clash_bonus_and_kind_weight() -> void:
 	_engaged_group(w, 1, BattleRules.BRUTE, 300)
 	w.state.frenzy_ticks = 10
 	Clash.update(w.state)
-	assert_eq(w.state.clash_ally_pool, 50, "10 * 45 = 450: 4 hp dealt, 50 left")
+	assert_eq(w.state.clash_ally_pool, 70, "10 * 37 = 370: 3 hp dealt, 70 left")
+	assert_eq(w.state.groups[0].soldiers.hp[0], 297, "the brute took 3 hp")
 	assert_eq(w.state.clash_enemy_pool, BattleRules.KIND_CLASH[BattleRules.BRUTE] - 0, "a brute pushes 50")
 
 func test_plain_fixture_has_no_clash_or_merge() -> void:
@@ -288,3 +289,52 @@ func test_generated_crossroads_game_is_deterministic() -> void:
 		a.step()
 		b.step()
 	assert_eq(a.state_hash(), b.state_hash(), "same hash")
+
+# --- implementation review fixes (2026-12-24) -------------------------------------------------
+
+func test_fast_clear_still_gets_a_fork() -> void:
+	var w := BattleWorld.new()
+	w.reset(4)
+	# Wave 0 cleared before any fork spawned: the gap must spawn one and wait for it.
+	w.state.pending.clear()
+	w.state.groups.clear()
+	w.state.wave_group_ids.clear()
+	w.state.strips.clear()
+	w.state.fork = null
+	w.state.wave_tick = 5
+	var events: Array[Dictionary] = _run(w, BattleRules.WAVE_GAP + 3)
+	assert_eq(_of(events, "fork_spawn").size(), 1, "fork spawned in the gap")
+	assert_eq(w.state.wave_tick, -1, "next wave waits")
+
+func test_parked_strips_do_nothing_while_clashing() -> void:
+	var w: BattleWorld = _world({"allies": 20, "blitz": true, "waves": [{"events": [
+		{"t": 0, "kind": "strip", "panels": [["add", 5], ["add", 5]]}]}]})
+	_run(w, 2)
+	w.state.strips[0].z = -100  # mid-army
+	_engaged_group(w, 30, BattleRules.GRUNT, 10000)
+	var events: Array[Dictionary] = _run(w, 3)
+	assert_eq(_of(events, "gate").size(), 0, "no crossings while the road is stopped")
+
+func test_bounty_killed_by_a_gate_pays() -> void:
+	var w: BattleWorld = _world({"allies": 30, "blitz": true, "waves": [{"events": [
+		{"t": 0, "kind": "strip", "panels": [["div", 2], ["div", 2]]},
+		{"t": 0, "kind": "group", "count": 2, "x": 5000, "speed": 300, "enemy": "brute"}]}]})
+	_run(w, 1)
+	var g: EnemyGroup = w.state.groups[0]
+	w.state.bounty_id = g.soldiers.id[1]  # div 2 removes the second crosser
+	var events: Array[Dictionary] = []
+	for _i: int in 300:
+		events.append_array(w.step())
+		if not _of(events, "bounty").is_empty():
+			break
+	assert_eq(_of(events, "bounty").size(), 1, "paid on gate_loss")
+	assert_eq(w.state.bounty_id, -1, "cleared")
+
+func test_fork_index_uses_the_army_playable_range() -> void:
+	var f := RouteFork.new(1, 1000, [0, 1, 2] as Array[int])
+	var half: int = 2925
+	assert_eq(f.route_index_at(half, half), 0, "leftmost reachable x picks the left sign")
+	assert_eq(f.route_index_at(5000, half), 1, "middle")
+	assert_eq(f.route_index_at(10000 - half, half), 2, "rightmost reachable x picks the right sign")
+	assert_eq(f.route_index_at(3700, half), 0, "a third of the travel is the left sign")
+	assert_eq(f.route_index_at(5000), 1, "no half width: plain thirds")

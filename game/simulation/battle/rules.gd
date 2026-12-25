@@ -97,7 +97,7 @@ const KIND_REL_SPEED: Array[int] = [30, 20, 15, 10, 25]
 const EVADE_MARGIN := 600
 ## An engaged blitz group closes toward squad_x by at most this per tick, so a horde that evaded
 ## to the side fights in front of the guns instead of grinding in melee out of every fire lane.
-const CLOSE_SPEED := 60
+const CLOSE_SPEED := 120  # ADR-0022 review (was 60): clashing armies meet face to face fast
 const TRACK_START_Z := 56000
 const TRACK_STOP_Z := 4000
 const KIND_TRACK_SPEED: Array[int] = [38, 22, 12, 0, 0]
@@ -109,7 +109,7 @@ const FRENZY_SQUAD_SPEED := 250
 ## ADR-0022 Crossroads (blitz only). Clash: while a group is engaged every soldier of both sides
 ## pushes. Per tick each ally adds CLASH_ALLY centi-hp to the ally pool (x3/2 in FRENZY), each engaged
 ## enemy soldier adds KIND_CLASH[kind]; pools kill the other side front-first (slot order).
-const CLASH_ALLY := 30
+const CLASH_ALLY := 25
 const KIND_CLASH: Array[int] = [10, 50, 120, 400, 0]
 ## Forks: once a forks game's wave has spawned every event, the fork for the next wave spawns at
 ## STRIP_SPAWN_Z (spaced like a strip); the next wave starts only after the army has crossed it.

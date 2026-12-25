@@ -11,10 +11,15 @@ func _init(p_id: int, p_z: int, p_routes: Array[int]) -> void:
 	z = p_z
 	routes = p_routes.duplicate()
 
-## Index of the route sign that covers x (equal widths over TRACK_W).
-func route_index_at(x: int) -> int:
+## Index of the route sign the army at squad_x heads for. Signs are drawn in equal widths over the
+## track, but the choice maps the army's playable range [half_w, TRACK_W - half_w] onto them, so a
+## wide army still reaches the outer signs with a full share of thumb travel (review 2026-12-24).
+func route_index_at(x: int, half_w: int = 0) -> int:
 	var k: int = routes.size()
-	return clampi(x * k / BattleRules.TRACK_W, 0, k - 1)
+	var span: int = BattleRules.TRACK_W - 2 * half_w
+	if span <= 0:
+		return (k - 1) / 2 if k % 2 == 1 else k / 2
+	return clampi((x - half_w) * k / span, 0, k - 1) if x >= half_w else 0
 
 func row() -> Array:
 	return [id, z, routes.duplicate()]
