@@ -30,6 +30,7 @@ from harness.protocol import (
 
 HOLD_TICKS = 15
 DEFAULT_HOLD_TICKS = HOLD_TICKS
+URGENT_BOMBER_Z = 0.35  # ADR-0023: a bomber group this close is shot before any gate
 GATE_DECISION_Z = 0.6
 BLAST_RADIUS = 480 / WIDTH
 CLEAR_MARGIN = 0.0002
@@ -81,6 +82,16 @@ def clamp_formation_x(x: float, half_width: float) -> float:
     return min(1.0 - half_width, max(half_width, x))
 
 
+def clamp_to_road(obs: BattleObservation, x: float) -> float:
+    """clamp_formation_x, then inside the branch road when the army is on one (ADR-0023)."""
+    x = clamp_formation_x(x, obs.ally_half_width)
+    if obs.branch is not None:
+        x0, x1 = obs.branch
+        lo, hi = x0 + obs.ally_half_width, x1 - obs.ally_half_width
+        x = (x0 + x1) / 2.0 if lo > hi else min(hi, max(lo, x))
+    return x
+
+
 def aim_action(obs: BattleObservation) -> MoveAction:
     """Aim at the closest enemy group, or return to the center with no groups."""
     if not obs.groups:
@@ -107,14 +118,9 @@ def scripted_panel_index(obs: BattleObservation, strip: StripObs) -> int:
     ]
     if not candidates:
         candidates = list(range(len(strip.panels)))
-    preferred = [
-        index for index in candidates
-        if not _panel_is_deferred_flip(strip.panels[index])
-    ]
-    if preferred:
-        candidates = preferred
-    if obs.branch is not None:
-        # ADR-0023: inside a branch road only the panels overlapping the branch are reachable.
+    if obs.branch is not None and (obs.branch_z is None or strip.z <= obs.branch_z):
+        # ADR-0023: a strip that meets the army inside its branch road: only the panels
+        # overlapping the branch are reachable (filtered before the flip preference).
         x0, x1 = obs.branch
         reachable = [
             index for index in candidates
@@ -122,6 +128,12 @@ def scripted_panel_index(obs: BattleObservation, strip: StripObs) -> int:
         ]
         if reachable:
             candidates = reachable
+    preferred = [
+        index for index in candidates
+        if not _panel_is_deferred_flip(strip.panels[index])
+    ]
+    if preferred:
+        candidates = preferred
 
     def choice_key(index: int) -> tuple[int, float, int, int]:
         panel = strip.panels[index]
@@ -164,7 +176,12 @@ def _dodge_target(obs: BattleObservation) -> float | None:
         lower = upper = 0.5
     else:
         lower, upper = half_width, 1.0 - half_width
-    current = clamp_formation_x(obs.ally_x, half_width)
+    if obs.branch is not None:
+        # The army cannot leave its branch road: dodge inside it.
+        b0, b1 = obs.branch
+        if b0 + half_width <= b1 - half_width:
+            lower, upper = max(lower, b0 + half_width), min(upper, b1 - half_width)
+    current = min(upper, max(lower, clamp_formation_x(obs.ally_x, half_width)))
     candidates = [lower, upper, current]
     for shell in soon:
         blast_left, blast_right = _blast_bounds(shell)
@@ -389,9 +406,7 @@ class ScriptedBattlePolicy(_BattlePolicy):
         bombers = [group for group in obs.groups if group.kind == "bomber" and group.z < 0.6]
         if bombers:
             target_group = min(bombers, key=lambda group: (group.z, group.id))
-            return MoveAction(
-                target_x=clamp_formation_x(target_group.x, obs.ally_half_width)
-            )
+            return MoveAction(target_x=clamp_to_road(obs, target_group.x))
         gunners = [group for group in obs.groups if group.kind == "gunner"]
         if gunners:
             target_group = min(gunners, key=lambda group: (group.z, group.id))
@@ -402,9 +417,7 @@ class ScriptedBattlePolicy(_BattlePolicy):
             target_group = min(
                 enemies, key=lambda group: (-group.count, group.z, group.id)
             )
-        return MoveAction(
-            target_x=clamp_formation_x(target_group.x, obs.ally_half_width)
-        )
+        return MoveAction(target_x=clamp_to_road(obs, target_group.x))
 
     def _fork_decision(
         self, obs: BattleObservation, fork_z: float, routes: Sequence[str]
@@ -426,6 +439,15 @@ class ScriptedBattlePolicy(_BattlePolicy):
             return BattleDecision(
                 MoveAction(target_x=dodge_target),
                 {**self._base_info(), "reason": "dodge"},
+            )
+
+        # ADR-0023 review: a bomber pack about to reach the army outranks any gate.
+        urgent = [g for g in obs.groups if g.kind == "bomber" and g.z < URGENT_BOMBER_Z]
+        if urgent:
+            target_group = min(urgent, key=lambda group: (group.z, group.id))
+            return BattleDecision(
+                MoveAction(target_x=clamp_to_road(obs, target_group.x)),
+                {**self._base_info(), "reason": "bomber"},
             )
 
         strip = obs.next_strip()

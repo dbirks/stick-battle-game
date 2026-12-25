@@ -17,7 +17,7 @@ static func update(state: BattleState) -> void:
 		if state.forks and state.fork == null and state.route == -1 and state.wave >= BattleRules.FORK_FROM_WAVE:
 			# A wave cleared before its fork could spawn (review): spawn it now, spaced like a strip.
 			if not _strip_too_close(state):
-				_spawn_fork(state)
+				_spawn_fork(state, state.wave)  # check_clear already counted the wave
 			return
 		if state.fork != null:
 			return  # the next wave waits for the army to take a route
@@ -25,12 +25,12 @@ static func update(state: BattleState) -> void:
 	_emit_due(state)
 	if state.forks and state.pending.is_empty() and state.fork == null and state.route == -1 \
 			and state.wave + 1 >= BattleRules.FORK_FROM_WAVE and not _strip_too_close(state):
-		_spawn_fork(state)
+		_spawn_fork(state, state.wave + 1)
 	state.wave_tick += 1
 
 ## ADR-0022: the fork for the next wave, 2 routes (3 from FORK_THREE_WAVE), distinct, drawn in order.
-static func _spawn_fork(state: BattleState) -> void:
-	var k: int = 3 if state.wave + 1 >= BattleRules.FORK_THREE_WAVE else 2
+static func _spawn_fork(state: BattleState, next_wave: int) -> void:
+	var k: int = 3 if next_wave >= BattleRules.FORK_THREE_WAVE else 2
 	var left: Array[int] = []
 	for r: int in BattleRules.ROUTE_NAMES.size():
 		left.append(r)
@@ -45,6 +45,9 @@ static func _move_branch(state: BattleState) -> void:
 	if state.branch == -1:
 		return
 	state.branch_z -= state.march_speed
+	if state.fork != null:
+		# v7 review: the branch rejoins the main road BRANCH_REJOIN_GAP before the next fork.
+		state.branch_z = mini(state.branch_z, state.fork.z - BattleRules.BRANCH_REJOIN_GAP)
 	if state.branch_z <= 0:
 		state.branch = -1
 		state.branch_k = 0
@@ -166,7 +169,12 @@ static func _spawn_group(state: BattleState, ev: Dictionary) -> void:
 
 static func _spawn_strip(state: BattleState, panels: Array, slide: Array = []) -> void:
 	var sid: int = state.new_id()
-	var strip: GateStrip = GateStrip.make(sid, BattleRules.STRIP_SPAWN_Z, state.wave, panels)
+	var span := Vector2i(0, BattleRules.TRACK_W)
+	if _meets_in_branch(state):
+		# ADR-0023: a strip that meets the army on its branch road is built across that road only.
+		span = BattleState.branch_span(state.branch, state.branch_k)
+		slide = []
+	var strip: GateStrip = GateStrip.make(sid, BattleRules.STRIP_SPAWN_Z, state.wave, panels, span.x, span.y)
 	strip.spawn_tick = state.tick
 	if slide.size() == 2:
 		strip.slide_amp = int(slide[0])
@@ -175,10 +183,23 @@ static func _spawn_strip(state: BattleState, panels: Array, slide: Array = []) -
 	Gates.on_strip_spawned(state, strip)
 	state.emit("strip_spawn", {"id": sid})
 
+## ADR-0023: something spawned at STRIP_SPAWN_Z now reaches the army before its branch rejoins.
+static func _meets_in_branch(state: BattleState) -> bool:
+	return state.blitz and state.branch != -1 \
+		and state.branch_z >= BattleRules.STRIP_SPAWN_Z + BattleRules.BRANCH_STRIP_SLACK
+
 static func _spawn_pickup(state: BattleState, ev: Dictionary) -> void:
 	var weapon: int = BattleRules.WEAPON_NAMES.find(String(ev["weapon"]))
 	var id: int = state.new_id()
-	var pickup: Pickup = Pickup.new(id, BattleRules.STRIP_SPAWN_Z, int(ev["x"]), weapon)
+	var px: int = int(ev["x"])
+	if _meets_in_branch(state):
+		# ADR-0023: a pickup that meets the army on its branch road lies on that road.
+		var sp: Vector2i = BattleState.branch_span(state.branch, state.branch_k)
+		if sp.y - sp.x <= BattleRules.PICKUP_W:
+			px = (sp.x + sp.y) / 2
+		else:
+			px = clampi(px, sp.x + BattleRules.PICKUP_W / 2, sp.y - BattleRules.PICKUP_W / 2)
+	var pickup: Pickup = Pickup.new(id, BattleRules.STRIP_SPAWN_Z, px, weapon)
 	pickup.ticks = int(ev.get("ticks", BattleRules.WEAPON_TICKS))
 	state.pickups.append(pickup)
 	state.emit("pickup_spawn", {"id": id, "weapon": weapon})

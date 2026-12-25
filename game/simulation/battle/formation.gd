@@ -77,7 +77,7 @@ static func march_groups(state: BattleState) -> void:
 			continue
 		if state.blitz and not g.engaged and g.z <= BattleRules.TRACK_START_Z and g.z > BattleRules.TRACK_STOP_Z:
 			_evade(state, g)
-		elif state.blitz and g.engaged and (g.mixed or BattleRules.KIND_TRACK_SPEED[g.kind] > 0):
+		elif state.blitz and g.engaged:  # v7 review: every engaged group (shield walls, bosses too) closes in
 			g.x += clampi(state.squad_x - g.x, -BattleRules.CLOSE_SPEED, BattleRules.CLOSE_SPEED)
 		_clamp_group_x(g)
 		if g.engaged:

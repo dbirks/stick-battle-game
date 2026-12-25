@@ -28,12 +28,16 @@ func _init(p_id: int, p_z: int, p_wave: int) -> void:
 
 ## Builds k equal panels from [[op, n], ...] per the contract's panel geometry.
 ## A spec is [op, n] or {"op", "n", optional "alt": [op, n], "flip": period, "flip_offset": k, "golden": true}.
-static func make(p_id: int, p_z: int, p_wave: int, specs: Array) -> GateStrip:
+## ADR-0023: span_x0/span_x1 lay the panels over one branch road instead of the whole track; soldiers
+## outside a narrow strip's span pass it untouched (panel_index -1).
+static func make(p_id: int, p_z: int, p_wave: int, specs: Array, span_x0: int = 0,
+		span_x1: int = BattleRules.TRACK_W) -> GateStrip:
 	var strip := GateStrip.new(p_id, p_z, p_wave)
 	var k: int = specs.size()
+	var w: int = span_x1 - span_x0
 	for j: int in k:
-		var x0: int = j * BattleRules.TRACK_W / k
-		var x1: int = (j + 1) * BattleRules.TRACK_W / k
+		var x0: int = span_x0 + j * w / k
+		var x1: int = span_x0 + (j + 1) * w / k
 		var panel: GatePanel
 		if typeof(specs[j]) == TYPE_DICTIONARY:
 			var d: Dictionary = specs[j]
@@ -86,7 +90,13 @@ func has_motion() -> bool:
 	return false
 
 ## Index of the panel whose [x0, x1) holds x; x < 0 is the first panel, x >= TRACK_W the last.
+## ADR-0023: true when the panels cover one branch road, not the whole track.
+func is_narrow() -> bool:
+	return not panels.is_empty() and (panels[0].x0 > 0 or panels[panels.size() - 1].x1 < BattleRules.TRACK_W)
+
 func panel_index(x: int) -> int:
+	if is_narrow() and (x < panels[0].x0 or x >= panels[panels.size() - 1].x1):
+		return -1  # beside a branch strip: passes it untouched
 	if x < 0:
 		return 0
 	for j: int in panels.size():

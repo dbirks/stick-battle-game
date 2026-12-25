@@ -183,6 +183,7 @@ func observation() -> Dictionary:
 		"route": _route_name(s.route), "wave_route": _route_name(s.wave_route),
 		"bounty": s.bounty_id != -1,
 		"branch": _branch_obs(s),
+		"branch_z": _norm(s.branch_z, BattleRules.SPAWN_Z) if s.branch != -1 else null,
 	}
 
 

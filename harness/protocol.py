@@ -276,6 +276,8 @@ class BattleObservation:
     bounty: bool = False
     # ADR-0023: the branch road the army is on, (x0, x1) normalized; the army cannot leave it.
     branch: tuple[float, float] | None = None
+    # How far ahead (normalized z) the branch rejoins the main road; None on the main road.
+    branch_z: float | None = None
 
     @staticmethod
     def parse(raw: Any) -> BattleObservation:
@@ -335,6 +337,7 @@ class BattleObservation:
                 route=_route(raw.get("route")), wave_route=_route(raw.get("wave_route")),
                 bounty=_bool(raw.get("bounty", False)),
                 branch=_branch(raw.get("branch")),
+                branch_z=(None if raw.get("branch_z") is None else float(raw["branch_z"])),
             )
         except (KeyError, TypeError, ValueError) as e:
             raise ProtocolError("bad_response", f"malformed battle observation: {e!r}") from e

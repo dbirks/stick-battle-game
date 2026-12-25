@@ -146,7 +146,16 @@ def test_scripted_hunts_the_nearest_bomber_before_gunners() -> None:
     )
     assert isinstance(action, MoveAction)
     assert action.target_x == pytest.approx(0.2)
-    assert info["reason"] == "hunt"
+    assert info["reason"] == "bomber"  # z 0.3 < URGENT_BOMBER_Z: the urgent check fires first
+
+
+def test_scripted_shoots_an_urgent_bomber_before_a_close_gate() -> None:
+    # v7 review: a bomber pack about to hit the army outranks a gate under the decision line.
+    bomber = GroupObs(id=4, count=2, x=0.2, z=0.2, engaged=False, kind="bomber")
+    action, info = ScriptedBattlePolicy().decide(make_obs(groups=(bomber,), strip_z=0.4))
+    assert isinstance(action, MoveAction)
+    assert info["reason"] == "bomber"
+    assert action.target_x == pytest.approx(0.2)
 
 
 def test_scripted_ignores_a_bomber_beyond_the_hunt_horizon() -> None:

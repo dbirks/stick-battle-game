@@ -41,7 +41,7 @@ func test_branch_road_squeezes_and_clamps_then_rejoins() -> void:
 	var half: int = w.state.ally_half_w()
 	assert_eq(w.state.squad_x, span.y - half, "steering right stops at the branch's right edge")
 	var ended: bool = false
-	for _i: int in 400:
+	for _i: int in 2000:
 		w.state.groups.clear()
 		for e: Dictionary in w.step():
 			if String(e["type"]) == "branch_end":
@@ -218,3 +218,36 @@ func test_compact_cols_keeps_every_soldier_once() -> void:
 		for i: int in n:
 			if keep[i] == 1:
 				assert_eq(t.id[remap[i]], 1000 + i, "trial %d: remap points at the soldier" % trial)
+
+func test_strip_on_a_branch_road_spans_only_that_road() -> void:
+	var w: BattleWorld = _world({"allies": 20, "blitz": true, "waves": []})
+	var s: BattleState = w.state
+	s.branch = 1
+	s.branch_k = 2
+	s.branch_z = BattleRules.STRIP_SPAWN_Z + BattleRules.BRANCH_STRIP_SLACK + 100
+	Waves._spawn_strip(s, [["mul", 2], ["div", 3]])
+	var strip: GateStrip = s.strips[s.strips.size() - 1]
+	var span: Vector2i = BattleState.branch_span(1, 2)
+	assert_eq(strip.panels[0].x0, span.x, "panels start at the branch road")
+	assert_eq(strip.panels[1].x1, span.y, "and end at its edge")
+	assert_true(strip.is_narrow(), "narrow strip")
+	assert_eq(strip.panel_index(1000), -1, "a soldier on the other road passes it")
+	assert_eq(strip.panel_index(span.x + 10), 0, "on the road: first panel")
+	s.branch_z = 1000
+	Waves._spawn_strip(s, [["add", 5], ["sub", 3]])
+	assert_true(not s.strips[s.strips.size() - 1].is_narrow(), "a strip arriving after the rejoin spans the track")
+
+func test_enemies_beside_a_branch_strip_pass_untouched() -> void:
+	var w: BattleWorld = _world({"allies": 5, "blitz": true, "squad_x": 8000, "waves": []})
+	var s: BattleState = w.state
+	var strip: GateStrip = GateStrip.make(s.new_id(), 20000, 0, [["mul", 3]], 6000, 10000)
+	s.strips.append(strip)
+	var g := EnemyGroup.new(s.new_id(), 2000, 20500, 200, 0)
+	for i: int in 4:
+		g.soldiers.add(s.new_id(), 2000, 20500, 30)
+	s.groups.append(g)
+	for _i: int in 4:
+		s.events = []
+		Formation.march_groups(s)
+		Gates.update(s)
+	assert_eq(g.soldiers.size(), 4, "a x3 on the other road does not multiply them")

@@ -74,17 +74,23 @@ static func _resolve_allies(state: BattleState, strip: GateStrip) -> void:
 	var crossers: Array[int] = []
 	var panels_of: Array[int] = []
 	var first: bool = not strip.ally_crossed
+	var hps: PackedInt32Array = t.hp
 	for i: int in n:
+		if hps[i] <= 0:
+			continue  # v7 review: a soldier killed earlier this tick (a bomb blast) crosses nothing
 		if strip.z <= zs[i] and gates[i] < sid:
 			if first and crossers.is_empty():
 				# ADR-0021: the first ally crossing freezes the slide offset and the allies' flip phase.
 				strip.ally_cross_tick = state.tick
 			gates[i] = sid
+			var pi_a: int = strip.panel_index_at(t.x[i], state.tick)
+			if pi_a < 0:
+				continue  # ADR-0023: beside a branch strip
 			crossers.append(i)
-			panels_of.append(strip.panel_index_at(t.x[i], state.tick))
+			panels_of.append(pi_a)
+	t.gate = gates
 	if crossers.is_empty():
 		return
-	t.gate = gates
 	strip.ally_crossed = true
 	var judged: int = _judge_panel(state, strip, panels_of) if first and state.blitz else -1
 	_apply_panels(state, strip, t, BattleRules.ALLY, -1, BattleRules.GRUNT,
@@ -114,7 +120,7 @@ static func _judge_panel(state: BattleState, strip: GateStrip, panels_of: Array[
 		if counts[j] > counts[best]:
 			best = j
 	var under: int = strip.panel_index_at(state.squad_x, state.tick)
-	if counts[under] == counts[best]:
+	if under >= 0 and counts[under] == counts[best]:
 		return under
 	return best
 
@@ -146,14 +152,20 @@ static func _resolve_group(state: BattleState, strip: GateStrip, group: EnemyGro
 	var gates: PackedInt32Array = t.gate
 	var crossers: Array[int] = []
 	var panels_of: Array[int] = []
+	var hps: PackedInt32Array = t.hp
 	for i: int in n:
+		if hps[i] <= 0:
+			continue  # v7 review: a blasted bomber crosses nothing (no zombie clones)
 		if zs[i] <= strip.z and gates[i] > sid:
 			gates[i] = sid
+			var pi_e: int = strip.panel_index_at(t.x[i], state.tick)
+			if pi_e < 0:
+				continue  # ADR-0023: beside a branch strip
 			crossers.append(i)
-			panels_of.append(strip.panel_index_at(t.x[i], state.tick))
+			panels_of.append(pi_e)
+	t.gate = gates
 	if crossers.is_empty():
 		return false
-	t.gate = gates
 	if state.blitz and not strip.sab_track.has(group.id):
 		strip.sab_track[group.id] = [n, 0]
 	_apply_panels(state, strip, t, BattleRules.ENEMY, group.id, group.kind,
@@ -254,6 +266,17 @@ static func _apply_panels(state: BattleState, strip: GateStrip, t: Troops, team:
 				if ni >= 0:
 					kept_crossers.append(ni)
 					kept_panels.append(panels_of[c])
+			if state.blitz:
+				# v7 review: compact_cols moves soldiers to lower indices; keep crossers in index order.
+				var pairs: Array = []
+				for c2: int in kept_crossers.size():
+					pairs.append([kept_crossers[c2], kept_panels[c2]])
+				pairs.sort_custom(func(a: Array, b: Array) -> bool: return int(a[0]) < int(b[0]))
+				kept_crossers.clear()
+				kept_panels.clear()
+				for pr: Array in pairs:
+					kept_crossers.append(int(pr[0]))
+					kept_panels.append(int(pr[1]))
 			crossers = kept_crossers
 			panels_of = kept_panels
 		var added: int = 0

@@ -10,8 +10,9 @@ static func update(state: BattleState) -> void:
 	var cols: int = state.ally_cols()
 	var front_x: PackedInt32Array = PackedInt32Array()
 	# Slots are renumbered in step 6, after this update; use current army indices.
-	for i: int in allies.size():
-		if i < cols:
+	var hps: PackedInt32Array = allies.hp
+	for i: int in mini(cols, allies.size()):
+		if hps[i] > 0:
 			front_x.append(xs[i])
 	var kept: Array[Pickup] = []
 	var road: int = state.road_speed()  # ADR-0022: 0 while clashing

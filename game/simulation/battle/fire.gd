@@ -218,7 +218,8 @@ static func update(state: BattleState) -> void:
 			# ADR-0023 laser: the bullet goes on past this soldier (its window starts beyond it next tick).
 			bpierce[i] -= 1
 			pierce_dirty = true
-			bz[i] = maxi(z_after, t.z[si] + BattleRules.ENEMY_MAX_SPEED + 1)
+			# v7 review: + SOLDIER_SPEED too, so a soldier stepping back (+z) next tick is still behind the window.
+			bz[i] = maxi(z_after, t.z[si] + BattleRules.ENEMY_MAX_SPEED + BattleRules.SOLDIER_SPEED + 1)
 			z_after = bz[i]
 		if z_after - bz0[i] > BattleRules.FIRE_RANGE or z_after < BattleRules.DESPAWN_Z \
 				or z_after > BattleRules.SPAWN_Z + 20000:

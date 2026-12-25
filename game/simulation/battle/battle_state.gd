@@ -60,7 +60,7 @@ func clashing() -> bool:
 func fork_index() -> int:
 	if fork == null:
 		return -1
-	return fork.route_index_at(squad_x, (Formation.cols_for(allies.size()) - 1) * BattleRules.HALF_SPACING)
+	return fork.route_index_at(squad_x, ally_half_w())
 
 ## ADR-0023: the ally formation's columns (squeezed while in a branch road).
 func ally_cols() -> int:
@@ -191,11 +191,14 @@ func _bomber_chain() -> void:
 		for g: EnemyGroup in groups:
 			var t: Troops = g.soldiers
 			var hp: PackedInt32Array = t.hp
+			var changed: bool = false
 			for i: int in hp.size():
 				if hp[i] > 0 and absi(t.x[i] - b.x) <= BattleRules.BOMB_CHAIN_R and absi(t.z[i] - b.y) <= BattleRules.BOMB_CHAIN_R:
 					hp[i] -= BattleRules.BOMB_CHAIN_DMG
 					hits += 1
-			t.hp = hp
+					changed = true
+			if changed:
+				t.hp = hp
 		emit("bomb_chain", {"x": b.x, "z": b.y, "hits": hits})
 
 func _remove_dead_from(t: Troops, dead_ids: Dictionary) -> void:

@@ -45,7 +45,7 @@ const BRUTE := 1
 const GIANT := 2
 const BOSS := 3
 const GUNNER := 4  # ADR-0021: stands off at GUNNER_STAND_Z and fires shells
-const SHIELD := 5  # ADR-0023: bullets do a quarter damage
+const SHIELD := 5  # ADR-0023: rifle-class bullets do half damage (WEAPON_SHIELD_PCT)
 const BOMBER := 6  # ADR-0023: charges the army, never evades, explodes on contact
 const KIND_NAMES: Array[String] = ["grunt", "brute", "giant", "boss", "gunner", "shield", "bomber"]
 const KIND_HP: Array[int] = [30, 300, 1000, 3000, 240, 90, 50]
@@ -128,7 +128,7 @@ const FRENZY_SQUAD_SPEED := 250
 ## ADR-0022 Crossroads (blitz only). Clash: while a group is engaged every soldier of both sides
 ## pushes. Per tick each ally adds CLASH_ALLY centi-hp to the ally pool (x3/2 in FRENZY), each engaged
 ## enemy soldier adds KIND_CLASH[kind]; pools kill the other side front-first (slot order).
-const CLASH_ALLY := 28
+const CLASH_ALLY := 30
 const KIND_CLASH: Array[int] = [10, 50, 120, 400, 0, 18, 0]
 ## Forks: once a forks game's wave has spawned every event, the fork for the next wave spawns at
 ## STRIP_SPAWN_Z (spaced like a strip); the next wave starts only after the army has crossed it.
@@ -149,7 +149,9 @@ const FLOW_MIN := 130
 const FLOW_DROP := 8
 ## Branch roads: entered at the fork crossing, BRANCH_LEN long (moves with the road); the army squeezes to
 ## (TRACK_W / k - BRANCH_MARGIN) / SPACING + 1 columns and stays inside its branch.
-const BRANCH_LEN := 45000
+const BRANCH_LEN := 75000  # long enough that the wave's first gates and pickups meet the army on its branch
+const BRANCH_REJOIN_GAP := 8000  # a branch always rejoins this far before the next fork
+const BRANCH_STRIP_SLACK := 2000  # a strip/pickup is built on the branch road when it arrives this far before the rejoin
 const BRANCH_MARGIN := 200  # slack between the squeezed formation and its branch road's edges
 const BRANCH_MEDIAN_W := 1200  # the grass median between two branch roads (no soldier stands on it)
 const BRANCH_COL_SPACING := 300  # column spacing in a branch (shoulder to shoulder)

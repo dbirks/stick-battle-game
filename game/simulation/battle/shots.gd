@@ -9,7 +9,7 @@ var owner: PackedInt32Array = PackedInt32Array()
 var dmg: PackedInt32Array = PackedInt32Array()
 var pierce: PackedInt32Array = PackedInt32Array()  # ADR-0023: hits left after the next one
 var splash: PackedInt32Array = PackedInt32Array()  # ADR-0023: splash damage on hit
-var armor: PackedInt32Array = PackedInt32Array()  # ADR-0023: percent dealt to shields (0 = a quarter)
+var armor: PackedInt32Array = PackedInt32Array()  # ADR-0023: percent dealt to shields (0 = half)
 
 func size() -> int:
 	return id.size()
