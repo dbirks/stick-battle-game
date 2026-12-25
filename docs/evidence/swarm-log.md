@@ -166,3 +166,10 @@ a private PulseAudio null sink showed both modes audible, so 39fdcec reverted it
 
 Evidence: [battle-v5-report.md](battle-v5-report.md).
 
+
+## Battle v6: Crossroads (2026-12-24)
+
+- Orchestrator: measured the v5 stalemate from ladder traces, wrote ADR-0022, the contract section and all simulation rules (clash, road stop, merge, forks, routes, bounty), the review fixes and the balance ladder; protocol parser for the new observation fields.
+- Workers (two at a time): qwen4 `v6-fork-view`, `v6-view-fix`, `v6-ux-polish`; mistral-5-nano `v6-hud-audio`, `v6-harness` (blocked on protocol.py, finished by orchestrator), `v6-clash-fx`, `v6-scenario-retune`.
+- agy (Gemini Neon): plan review (rebalanced routes, merge traps: formation width, hit radius, boss checks) and implementation review (fork skip on fast clear, parked gates in a clash, bounty via gate, posthumous fire, 3-way thumb travel, sign overflow, balance too easy). All sim items fixed with tests.
+- Lesson: whole-army attrition is square-law; per-soldier ally strength must exceed grunts or a small early army can never win, and enemy add-gates must scale by kind hp.
