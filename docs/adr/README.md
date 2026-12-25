@@ -36,4 +36,6 @@ Record choices such as engine/version/renderer, deterministic simulation and tic
 - [0020 – Difficulty follows the wave and the player's army](0020-difficulty-follows-army.md) — Accepted.
 - [0021 – Blitz rules: escalating pace, enemies that dodge and shoot, living gates, FRENZY](0021-blitz-rules.md) — Accepted.
 - [0022 – Crossroads: clashes that stop the road, merged hordes, route forks](0022-crossroads-clash-forks.md) — Accepted.
+- [0023 – Feel: stable crowd spots and branch roads](0023-feel-stable-crowd-branch-roads.md) — Accepted.
+- [0024 – Several game modes behind one shell, on a shared kit](0024-modes-shell-and-kit.md) — Proposed; design and `RoadGraph` only.
 - [ADR template](template.md).

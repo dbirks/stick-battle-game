@@ -28,11 +28,9 @@ func _run_all() -> void:
 	OS.add_logger(errors)
 	var passed := 0
 	var failed := 0
-	var files := Array(DirAccess.get_files_at("res://tests")).filter(
-		func(f: String) -> bool: return f.begins_with("test_") and f.ends_with(".gd"))
-	files.sort()
-	for file: String in files:
-		var script: GDScript = load("res://tests/" + file)
+	for path: String in _test_paths():
+		var file: String = path.get_file()
+		var script: GDScript = load(path)
 		if script == null:
 			printerr("LOAD-ERROR %s" % file)
 			failed += 1
@@ -55,3 +53,22 @@ func _run_all() -> void:
 					printerr("FAIL %s:%s %s" % [file, name, f])
 	print("RESULT passed=%d failed=%d" % [passed, failed])
 	quit(0 if failed == 0 and passed > 0 else 1)
+
+
+## Test files: res://tests/test_*.gd, then every res://modes/<id>/tests/test_*.gd and
+## res://kit/tests/test_*.gd (ADR-0024: each mode owns its tests). Sorted, so the order is stable.
+func _test_paths() -> Array[String]:
+	var dirs: Array[String] = ["res://tests", "res://kit/tests"]
+	if DirAccess.dir_exists_absolute("res://modes"):
+		for mode: String in DirAccess.get_directories_at("res://modes"):
+			dirs.append("res://modes/%s/tests" % mode)
+	var paths: Array[String] = []
+	for dir: String in dirs:
+		if not DirAccess.dir_exists_absolute(dir):
+			continue
+		var names: Array = Array(DirAccess.get_files_at(dir))
+		names.sort()
+		for f: String in names:
+			if f.begins_with("test_") and f.ends_with(".gd"):
+				paths.append(dir + "/" + f)
+	return paths
