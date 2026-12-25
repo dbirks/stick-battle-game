@@ -829,13 +829,14 @@ func test_unpicked_branch_roads_dim_while_the_chosen_stays_bright() -> void:
 	assert_true(is_equal_approx(lane.x, 0.0) and is_equal_approx(lane.y, 5.0),
 			"the chosen lane is road 1 of 2: %s" % str(lane))
 	var span: Vector2 = mat.get_shader_parameter("branch_z")
-	assert_true(is_equal_approx(span.x, 0.0) and is_equal_approx(span.y, -45.0),
+	var len_m: float = float(BattleRules.BRANCH_LEN) / 1000.0
+	assert_true(is_equal_approx(span.x, 0.0) and is_equal_approx(span.y, -len_m),
 			"the dimmed span runs from the nose to the rejoin: %s" % str(span))
 	# As the branch scrolls, the dimmed span moves with the road.
 	world.state.branch_z = 25000
 	arena.refresh([])
 	span = mat.get_shader_parameter("branch_z")
-	assert_true(is_equal_approx(span.x, 20.0) and is_equal_approx(span.y, -25.0),
+	assert_true(is_equal_approx(span.x, len_m - 25.0) and is_equal_approx(span.y, -25.0),
 			"the span scrolls with the branch: %s" % str(span))
 	# After the rejoin everything is bright again.
 	world.state.branch = -1
