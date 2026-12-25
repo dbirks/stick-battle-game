@@ -31,6 +31,11 @@ static func update(state: BattleState) -> void:
 		return
 	var shots: Shots = state.bullets
 	# Contract keeps bullets in id order; hand-built fixtures may not. Process in id order.
+	if shots.pierce.size() != shots.size() or shots.armor.size() != shots.size():
+		# Hand-built fixtures may set the base columns only (ADR-0023 columns default to 0).
+		shots.pierce.resize(shots.size())
+		shots.splash.resize(shots.size())
+		shots.armor.resize(shots.size())
 	if not _ids_ordered(shots.id):
 		_reorder_by_id(shots)
 	var bn: int = shots.size()
@@ -107,6 +112,10 @@ static func update(state: BattleState) -> void:
 	var bx: PackedInt32Array = shots.x
 	var bid: PackedInt32Array = shots.id
 	var bdmg: PackedInt32Array = shots.dmg
+	var bpierce: PackedInt32Array = shots.pierce
+	var bsplash: PackedInt32Array = shots.splash
+	var barmor: PackedInt32Array = shots.armor
+	var pierce_dirty: bool = false
 	var keep := PackedByteArray()
 	keep.resize(bn)
 	var kept: int = 0
@@ -199,10 +208,18 @@ static func update(state: BattleState) -> void:
 			var si: int = hit & GROUP_MASK
 			var t: Troops = state.groups[gi].soldiers
 			var hps: PackedInt32Array = hp_locals[gi]
-			hps[si] -= bdmg[i]
+			hps[si] -= _hit_damage(bdmg[i], t.kind[si], barmor[i])
 			hp_dirty[gi] = true
 			state.emit("hit", {"bullet": bid[i], "target": t.id[si]})
-			continue
+			if bsplash[i] > 0:
+				_splash(state, t, hps, si, bsplash[i], barmor[i])
+			if bpierce[i] <= 0:
+				continue
+			# ADR-0023 laser: the bullet goes on past this soldier (its window starts beyond it next tick).
+			bpierce[i] -= 1
+			pierce_dirty = true
+			bz[i] = maxi(z_after, t.z[si] + BattleRules.ENEMY_MAX_SPEED + 1)
+			z_after = bz[i]
 		if z_after - bz0[i] > BattleRules.FIRE_RANGE or z_after < BattleRules.DESPAWN_Z \
 				or z_after > BattleRules.SPAWN_Z + 20000:
 			continue
@@ -213,8 +230,30 @@ static func update(state: BattleState) -> void:
 		if hp_dirty[gi]:
 			state.groups[gi].soldiers.hp = hp_locals[gi]
 	shots.z = bz
+	if pierce_dirty:
+		shots.pierce = bpierce
 	if kept != bn:
 		shots.compact(keep)
+
+## ADR-0023: a shield soldier takes armor percent of bullet damage (0 = half), at least 1.
+static func _hit_damage(dmg: int, kind: int, armor: int = 0) -> int:
+	if kind != BattleRules.SHIELD:
+		return dmg
+	return maxi(1, dmg / 2) if armor <= 0 else maxi(1, dmg * armor / 100)
+
+## ADR-0023 rocket splash: every other living soldier of the hit group within SPLASH_R (x and z) of
+## the hit soldier takes splash damage (hit order: index order).
+static func _splash(state: BattleState, t: Troops, hps: PackedInt32Array, si: int, dmg: int, armor: int) -> void:
+	var hx: int = t.x[si]
+	var hz: int = t.z[si]
+	var hits: int = 0
+	for j: int in hps.size():
+		if j == si or hps[j] <= 0:
+			continue
+		if absi(t.x[j] - hx) <= BattleRules.SPLASH_R and absi(t.z[j] - hz) <= BattleRules.SPLASH_R:
+			hps[j] -= _hit_damage(dmg, t.kind[j], armor)
+			hits += 1
+	state.emit("splash", {"x": hx, "z": hz, "hits": hits})
 
 ## Front-rank allies fire in id order when foe == -1 and the cadence matches, whether
 ## or not enemies are near (contract "Fire (always firing, v2)").
@@ -224,7 +263,7 @@ static func _fire_allies(state: BattleState) -> void:
 	if n == 0:
 		return
 	# Slots are compact and in order, so the eligible allies are a prefix of the columns.
-	var fire_count: int = mini(n, BattleRules.FIRE_ROWS * Formation.cols_for(n))
+	var fire_count: int = mini(n, BattleRules.FIRE_ROWS * Formation.cols_for(n))  # ADR-0023: a squeezed column keeps its firepower
 	var ids: PackedInt32Array = allies.id
 	var xs: PackedInt32Array = allies.x
 	var zs: PackedInt32Array = allies.z
@@ -236,6 +275,9 @@ static func _fire_allies(state: BattleState) -> void:
 	var count: int = BattleRules.WEAPON_BULLETS[weapon]
 	var spread_dx: int = BattleRules.WEAPON_SPREAD_DX[weapon]
 	var dmg: int = BattleRules.WEAPON_DAMAGE[weapon]
+	var pierce: int = BattleRules.WEAPON_PIERCE[weapon]
+	var splash: int = BattleRules.WEAPON_SPLASH[weapon]
+	var armor: int = BattleRules.WEAPON_SHIELD_PCT[weapon]
 	if state.frenzy_ticks > 0:
 		interval = maxi(1, interval * 3 / 4)
 		dmg = dmg * 3 / 2
@@ -265,10 +307,26 @@ static func _fire_allies(state: BattleState) -> void:
 				# x + (b - (count - 1) / 2) * SPREAD_DX, clamped to the track (integer math).
 				var off: int = (b - (count - 1) / 2) * spread_dx
 				bullets.add(next_id, clampi(xs[i] + off, 0, BattleRules.TRACK_W),
-						zs[i], ally_id, dmg)
+						zs[i], ally_id, dmg, pierce, splash, armor)
 				state.emit("shot", {"id": next_id, "owner": ally_id})
 				next_id += 1
 		state.next_id = next_id
+		return
+	if state.blitz:
+		# ADR-0023 stable spots fill holes from the back, so ids are not in index order: fire in index order.
+		var bl: Shots = state.bullets
+		var nid: int = state.next_id
+		for i: int in range(fire_count):
+			if foes[i] != -1 or hps[i] <= 0:
+				continue
+			if (tick + ids[i] * 7) % interval != 0:
+				continue
+			for b: int in range(count):
+				var off: int = (b - (count - 1) / 2) * spread_dx
+				bl.add(nid, clampi(xs[i] + off, 0, BattleRules.TRACK_W), zs[i], ids[i], dmg, pierce, splash, armor)
+				state.emit("shot", {"id": nid, "owner": ids[i]})
+				nid += 1
+		state.next_id = nid
 		return
 	# Hand-built fixtures may violate the order invariant; fire in id order anyway.
 	var by_id: Dictionary = {}
@@ -288,7 +346,7 @@ static func _fire_allies(state: BattleState) -> void:
 		for b: int in range(count):
 			var off: int = (b - (count - 1) / 2) * spread_dx
 			bullets.add(next_id, clampi(xs[i] + off, 0, BattleRules.TRACK_W),
-					zs[i], ids[i], dmg)
+					zs[i], ids[i], dmg, pierce, splash, armor)
 			state.emit("shot", {"id": next_id, "owner": ids[i]})
 			next_id += 1
 	state.next_id = next_id
@@ -316,6 +374,10 @@ static func _reorder_by_id(shots: Shots) -> void:
 	var new_dmg := PackedInt32Array()
 	new_id.resize(n); new_x.resize(n); new_z.resize(n); new_z0.resize(n)
 	new_owner.resize(n); new_dmg.resize(n)
+	var new_pierce := PackedInt32Array()
+	var new_splash := PackedInt32Array()
+	var new_armor := PackedInt32Array()
+	new_pierce.resize(n); new_splash.resize(n); new_armor.resize(n)
 	for k: int in range(n):
 		var i: int = by_id[sorted_ids[k]]
 		new_id[k] = ids[i]
@@ -324,6 +386,12 @@ static func _reorder_by_id(shots: Shots) -> void:
 		new_z0[k] = shots.z0[i]
 		new_owner[k] = shots.owner[i]
 		new_dmg[k] = shots.dmg[i]
+		new_pierce[k] = shots.pierce[i]
+		new_splash[k] = shots.splash[i]
+		new_armor[k] = shots.armor[i]
+	shots.pierce = new_pierce
+	shots.splash = new_splash
+	shots.armor = new_armor
 	shots.id = new_id
 	shots.x = new_x
 	shots.z = new_z

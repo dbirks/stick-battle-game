@@ -7,6 +7,7 @@ static func update(state: BattleState) -> void:
 	# ADR-0022: the road and the wave clock stop while a blitz group is engaged.
 	if state.clashing():
 		return
+	_move_branch(state)
 	_move_fork(state)
 	if state.wave_tick == -1:
 		state.gap_remaining -= 1
@@ -39,6 +40,17 @@ static func _spawn_fork(state: BattleState) -> void:
 	state.fork = RouteFork.new(state.new_id(), BattleRules.STRIP_SPAWN_Z, routes)
 	state.emit("fork_spawn", {"id": state.fork.id, "routes": routes.duplicate()})
 
+## ADR-0023: the branch road scrolls past; at its end it rejoins the main road.
+static func _move_branch(state: BattleState) -> void:
+	if state.branch == -1:
+		return
+	state.branch_z -= state.march_speed
+	if state.branch_z <= 0:
+		state.branch = -1
+		state.branch_k = 0
+		state.branch_z = 0
+		state.emit("branch_end")
+
 ## The fork moves with the road; when it reaches the army front the route under squad_x is taken.
 static func _move_fork(state: BattleState) -> void:
 	if state.fork == null:
@@ -49,6 +61,11 @@ static func _move_fork(state: BattleState) -> void:
 	var i: int = state.fork_index()
 	state.route = state.fork.routes[i]
 	state.emit("route", {"id": state.fork.id, "route": state.route, "index": i})
+	# ADR-0023: the army takes the branch road of that sign.
+	state.branch = i
+	state.branch_k = state.fork.routes.size()
+	state.branch_z = BattleRules.BRANCH_LEN
+	state.emit("branch", {"index": i, "k": state.branch_k})
 	state.fork = null
 
 static func _start_wave(state: BattleState) -> void:
@@ -211,6 +228,16 @@ static func _generate(state: BattleState) -> Array:
 		var brutes: int = maxi(1, w - 1) * (2 if route == BattleRules.ARMORY else 1)
 		events.append({"t": 60, "kind": "group", "count": mini(BattleRules.KIND_GROUP_CAP[BattleRules.BRUTE], brutes),
 			"x": brute_x, "speed": _kind_speed(BattleRules.BRUTE, march, blitz), "enemy": "brute"})
+	if blitz and w >= 3:
+		# ADR-0023: a pack of bombers charges the army; shoot them before they arrive.
+		var bomber_x: int = 1500 + state.rng.next() % 7001
+		events.append({"t": 50 + state.rng.next() % 60, "kind": "group", "count": mini(BattleRules.KIND_GROUP_CAP[BattleRules.BOMBER], 1 + w / 3),
+			"x": bomber_x, "speed": _kind_speed(BattleRules.BOMBER, march, blitz), "enemy": "bomber"})
+	if blitz and w >= 4 and route != BattleRules.SAFE:
+		# ADR-0023: a shield wall shrugs off bullets; break it in a clash or with heavy weapons.
+		var shield_x: int = 1500 + state.rng.next() % 7001
+		events.append({"t": 30, "kind": "group", "count": mini(BattleRules.KIND_GROUP_CAP[BattleRules.SHIELD], 3 + 2 * (w - 4)),
+			"x": shield_x, "speed": _kind_speed(BattleRules.SHIELD, march, blitz), "enemy": "shield"})
 	if w >= 5:
 		var giant_x: int = 1500 + state.rng.next() % 7001
 		events.append({"t": 100, "kind": "group", "count": mini(6, (w - 2) / 3),
@@ -294,10 +321,10 @@ static func _generate(state: BattleState) -> Array:
 			ev["slide"] = [mini(1300, 600 + 100 * (w - 3)), maxi(130, 200 - 8 * (w - 3))]
 		events.append(ev)
 	if route == BattleRules.ARMORY:
-		var armory_weapon: String = "heavy" if state.rng.next() % 2 == 0 else "spread"
+		var armory_weapon: String = ["heavy", "spread", "laser", "rocket"][state.rng.next() % 4]
 		events.append({"t": 20, "kind": "pickup", "x": 3500 + state.rng.next() % 3001, "weapon": armory_weapon, "ticks": BattleRules.ARMORY_WEAPON_TICKS})
 	if w >= 1:
-		var weapon: String = String(BattleRules.WEAPON_NAMES[1 + state.rng.next() % 3])
+		var weapon: String = String(BattleRules.WEAPON_NAMES[1 + state.rng.next() % (5 if blitz else 3)])  # ADR-0023: laser and rocket in blitz
 		var pickup_x: int = 1500 + state.rng.next() % 7001
 		events.append({"t": 60, "kind": "pickup", "x": pickup_x, "weapon": weapon})
 	return events

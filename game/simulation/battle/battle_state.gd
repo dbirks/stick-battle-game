@@ -33,6 +33,11 @@ var forks: bool = false  # generated blitz games (or a fixture with "forks": tru
 var fork: RouteFork = null
 var route: int = -1  # picked at the last fork, consumed when the next wave starts
 var wave_route: int = -1  # the route of the running wave
+## ADR-0023 branch road: the sign index the army took (-1 when on the main road), the number of signs
+## of that fork and the remaining branch length (moves with the road; the branch rejoins at <= 0).
+var branch: int = -1
+var branch_k: int = 0
+var branch_z: int = 0
 var bounty_id: int = -1  # soldier id of the BOUNTY boss of this wave, -1 if none
 var weapon_ticks: int = 0  # ticks left on a pickup weapon; at 0 the army has the rifle
 var kills: int = 0
@@ -56,6 +61,36 @@ func fork_index() -> int:
 	if fork == null:
 		return -1
 	return fork.route_index_at(squad_x, (Formation.cols_for(allies.size()) - 1) * BattleRules.HALF_SPACING)
+
+## ADR-0023: the ally formation's columns (squeezed while in a branch road).
+func ally_cols() -> int:
+	var c: int = Formation.cols_for(allies.size())
+	if branch != -1:
+		c = mini(c, BattleState.branch_cols(branch_k))
+	return c
+
+## ADR-0023: ally column spacing (shoulder to shoulder in a branch road).
+func ally_col_sp() -> int:
+	return BattleRules.BRANCH_COL_SPACING if branch != -1 else BattleRules.SPACING
+
+## ADR-0023: ally row spacing; blitz rows compress so the army stays about MAX_ARMY_DEPTH deep.
+func ally_row_sp() -> int:
+	if not blitz:
+		return BattleRules.SPACING
+	var cols: int = ally_cols()
+	var rows: int = (allies.size() + cols - 1) / cols
+	return clampi(BattleRules.MAX_ARMY_DEPTH / maxi(1, rows), BattleRules.ROW_SP_MIN, BattleRules.SPACING)
+
+## Half the ally formation's width (squad_x to the outer column).
+func ally_half_w() -> int:
+	return (ally_cols() - 1) * ally_col_sp() / 2
+
+static func branch_cols(k: int) -> int:
+	return maxi(1, (BattleRules.TRACK_W / k - BattleRules.BRANCH_MARGIN) / BattleRules.BRANCH_COL_SPACING + 1)
+
+## [x0, x1) of branch i of k (equal widths over the track).
+static func branch_span(i: int, k: int) -> Vector2i:
+	return Vector2i(i * BattleRules.TRACK_W / k, (i + 1) * BattleRules.TRACK_W / k)
 
 ## Per-tick z step of strips, pickups and the fork: 0 while clashing (ADR-0022).
 func road_speed() -> int:
@@ -93,6 +128,8 @@ func find_group(group_id: int) -> EnemyGroup:
 func remove_dead() -> void:
 	if not _any_dead():
 		return
+	if blitz:
+		_bomber_chain()
 	var dead_ids: Dictionary = {}
 	_remove_dead_from(allies, dead_ids)
 	var kept_groups: Array[EnemyGroup] = []
@@ -129,6 +166,32 @@ func pay_bounty() -> void:
 		allies.add(new_id(), squad_x, back_z, BattleRules.ALLY_HP, BattleRules.GRUNT, gate_id)
 	emit("bounty", {"allies": n})
 
+## ADR-0023: a bomber shot down before it reached the army (its group is above CONTACT_Z) explodes
+## on the enemies around it: BOMB_CHAIN_DMG to every living enemy within BOMB_CHAIN_R (x and z).
+## One pass: chained deaths do not chain again.
+func _bomber_chain() -> void:
+	var blasts: Array[Vector2i] = []
+	for g: EnemyGroup in groups:
+		if g.z <= BattleRules.CONTACT_Z:
+			continue
+		var t: Troops = g.soldiers
+		for i: int in t.size():
+			if t.hp[i] <= 0 and t.kind[i] == BattleRules.BOMBER:
+				blasts.append(Vector2i(t.x[i], t.z[i]))
+	if blasts.is_empty():
+		return
+	for b: Vector2i in blasts:
+		var hits: int = 0
+		for g: EnemyGroup in groups:
+			var t: Troops = g.soldiers
+			var hp: PackedInt32Array = t.hp
+			for i: int in hp.size():
+				if hp[i] > 0 and absi(t.x[i] - b.x) <= BattleRules.BOMB_CHAIN_R and absi(t.z[i] - b.y) <= BattleRules.BOMB_CHAIN_R:
+					hp[i] -= BattleRules.BOMB_CHAIN_DMG
+					hits += 1
+			t.hp = hp
+		emit("bomb_chain", {"x": b.x, "z": b.y, "hits": hits})
+
 func _remove_dead_from(t: Troops, dead_ids: Dictionary) -> void:
 	if not t.any_dead():
 		return
@@ -147,7 +210,10 @@ func _remove_dead_from(t: Troops, dead_ids: Dictionary) -> void:
 			emit("kill", {"id": sid, "team": t.team})
 		else:
 			keep[i] = 1
-	t.compact(keep)
+	if blitz:
+		t.compact_cols(keep, ally_cols() if ally else Formation.cols_for(hp.size()))  # ADR-0023 stable spots
+	else:
+		t.compact(keep)
 
 ## Sets foe = -1 for every soldier of t whose foe id is in gone_ids.
 static func clear_foes(t: Troops, gone_ids: Dictionary) -> void:
@@ -208,6 +274,8 @@ func canonical() -> Dictionary:
 		out["wave_route"] = wave_route
 	if fork != null:
 		out["fork"] = fork.row()
+	if branch != -1:
+		out["branch"] = [branch, branch_k, branch_z]
 	if bounty_id != -1:
 		out["bounty_id"] = bounty_id
 	return out

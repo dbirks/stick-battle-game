@@ -7,7 +7,7 @@ static func update(state: BattleState) -> void:
 		return
 	var allies: Troops = state.allies
 	var xs: PackedInt32Array = allies.x
-	var cols: int = Formation.cols_for(allies.size())
+	var cols: int = state.ally_cols()
 	var front_x: PackedInt32Array = PackedInt32Array()
 	# Slots are renumbered in step 6, after this update; use current army indices.
 	for i: int in allies.size():

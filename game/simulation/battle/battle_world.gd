@@ -124,7 +124,7 @@ static func _parse_wave(w: Variant) -> Dictionary:
 				return {"error": "pickup needs integer x from 0 to %d" % BattleRules.TRACK_W}
 			var weapon: String = String(e.get("weapon", ""))
 			if not (weapon in BattleRules.WEAPON_NAMES) or weapon == "rifle":
-				return {"error": "pickup weapon must be rapid, spread or heavy"}
+				return {"error": "pickup weapon must be rapid, spread, heavy, laser or rocket"}
 			events.append({"t": int(e["t"]), "kind": "pickup", "x": int(e["x"]), "weapon": weapon})
 		elif kind == "strip":
 			var panels: Variant = e.get("panels")

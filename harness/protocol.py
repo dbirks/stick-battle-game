@@ -220,6 +220,17 @@ class GroupObs:
     kind: str = "grunt"
 
 
+def _branch(raw: Any) -> tuple[float, float] | None:
+    if raw is None:
+        return None
+    if not isinstance(raw, list) or len(raw) != 2:
+        raise ValueError(f"branch {raw!r}")
+    x0, x1 = _unit(raw[0]), _unit(raw[1])
+    if not x0 < x1:
+        raise ValueError(f"branch {raw!r}")
+    return (x0, x1)
+
+
 ROUTE_NAMES = ("safe", "rich", "armory", "ambush", "bounty")
 
 
@@ -263,6 +274,8 @@ class BattleObservation:
     route: str | None = None
     wave_route: str | None = None
     bounty: bool = False
+    # ADR-0023: the branch road the army is on, (x0, x1) normalized; the army cannot leave it.
+    branch: tuple[float, float] | None = None
 
     @staticmethod
     def parse(raw: Any) -> BattleObservation:
@@ -321,6 +334,7 @@ class BattleObservation:
                 clashing=_bool(raw.get("clashing", False)), fork=fork,
                 route=_route(raw.get("route")), wave_route=_route(raw.get("wave_route")),
                 bounty=_bool(raw.get("bounty", False)),
+                branch=_branch(raw.get("branch")),
             )
         except (KeyError, TypeError, ValueError) as e:
             raise ProtocolError("bad_response", f"malformed battle observation: {e!r}") from e
@@ -336,7 +350,7 @@ GROUP_CAP = 200
 MAX_ALIVE_ENEMIES = 600  # ADR-0013: most enemies alive at once
 
 # Enemy kinds (ADR-0016/0021, contract "Rules"), indexed by kind id 0..4.
-KIND_NAMES = ("grunt", "brute", "giant", "boss", "gunner")
+KIND_NAMES = ("grunt", "brute", "giant", "boss", "gunner", "shield", "bomber")
 KIND_GROUP_CAP = (200, 48, 12, 4, 4)  # most soldiers in one group of this kind
 
 

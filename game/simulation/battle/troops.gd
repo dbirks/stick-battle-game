@@ -68,6 +68,71 @@ func compact(keep: PackedByteArray) -> void:
 		w += 1
 	_resize_all(w)
 
+## ADR-0023 stable spots (column-wise; slot = index, column = index % cols): drops soldier i when
+## keep[i] == 0. Each column's survivors close up forward in order (only the soldiers behind a death step
+## one row up; nobody slides sideways); then columns longer than the new layout gives their back-most
+## soldiers to the short columns' tails, from the back. Returns old index -> new index (-1 gone).
+func compact_cols(keep: PackedByteArray, cols: int) -> PackedInt32Array:
+	var n0: int = id.size()
+	var remap := PackedInt32Array()
+	remap.resize(n0)
+	remap.fill(-1)
+	var c: int = maxi(1, cols)
+	var lists: Array[PackedInt32Array] = []
+	lists.resize(c)
+	for k: int in c:
+		lists[k] = PackedInt32Array()
+	var m: int = 0
+	for r: int in n0:
+		if keep[r] != 0:
+			lists[r % c].append(r)
+			m += 1
+	var q: int = m / c
+	var rem: int = m % c
+	# Donors: soldiers beyond their column's target length, back-most first.
+	var spare: Array[int] = []
+	for k: int in c:
+		var want: int = q + (1 if k < rem else 0)
+		var lk: PackedInt32Array = lists[k]
+		while lk.size() > want:
+			spare.append(lk[lk.size() - 1])
+			lk.resize(lk.size() - 1)
+		lists[k] = lk
+	spare.sort()
+	spare.reverse()  # back-most (highest old index) first
+	var si: int = 0
+	for k: int in c:
+		var want2: int = q + (1 if k < rem else 0)
+		var lk2: PackedInt32Array = lists[k]
+		while lk2.size() < want2:
+			lk2.append(spare[si])
+			si += 1
+		lists[k] = lk2
+	var order := PackedInt32Array()
+	order.resize(m)
+	for k: int in c:
+		var lk3: PackedInt32Array = lists[k]
+		for rr: int in lk3.size():
+			order[rr * c + k] = lk3[rr]
+	_reorder(order)
+	for ni: int in m:
+		remap[order[ni]] = ni
+	return remap
+
+## Rewrites every column so new index ni holds old soldier order[ni] (order.size() soldiers kept).
+func _reorder(order: PackedInt32Array) -> void:
+	var m: int = order.size()
+	var cols_i: Array[PackedInt32Array] = [id, x, z, hp, cd, slot, tx, tz, foe, kind, gate]
+	var out: Array[PackedInt32Array] = []
+	for col: PackedInt32Array in cols_i:
+		var nc := PackedInt32Array()
+		nc.resize(m)
+		for ni: int in m:
+			nc[ni] = col[order[ni]]
+		out.append(nc)
+	id = out[0]; x = out[1]; z = out[2]; hp = out[3]; cd = out[4]; slot = out[5]
+	tx = out[6]; tz = out[7]; foe = out[8]; kind = out[9]; gate = out[10]
+
 ## Index of the soldier with this id, or -1. Linear; for tests and rare lookups.
 func index_of(p_id: int) -> int:
 	return id.find(p_id)

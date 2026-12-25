@@ -233,16 +233,20 @@ static func _apply_panels(state: BattleState, strip: GateStrip, t: Troops, team:
 			else:
 				for g: EnemyGroup in state.groups:
 					BattleState.clear_foes(g.soldiers, gone)
-			t.compact(keep)
 			var remap := PackedInt32Array()
-			remap.resize(n0)
-			var w: int = 0
-			for i: int in n0:
-				if keep[i] != 0:
-					remap[i] = w
-					w += 1
-				else:
-					remap[i] = -1
+			if state.blitz:
+				var cols: int = state.ally_cols() if not enemy else Formation.cols_for(n0)
+				remap = t.compact_cols(keep, cols)  # ADR-0023 stable spots
+			else:
+				t.compact(keep)
+				remap.resize(n0)
+				var w: int = 0
+				for i: int in n0:
+					if keep[i] != 0:
+						remap[i] = w
+						w += 1
+					else:
+						remap[i] = -1
 			var kept_crossers: Array[int] = []
 			var kept_panels: Array[int] = []
 			for c: int in crossers.size():

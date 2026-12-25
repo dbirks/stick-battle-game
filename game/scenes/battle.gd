@@ -136,7 +136,7 @@ func restart(new_seed: int = -1) -> void:
 func observation() -> Dictionary:
 	var s: BattleState = world.state
 	var size: Vector2 = get_viewport().get_visible_rect().size if get_viewport() != null else Vector2(540, 960)
-	var cols: int = Formation.cols_for(s.allies.size())
+
 	var groups: Array = []
 	for g: EnemyGroup in s.groups:
 		groups.append({"id": g.id, "count": g.soldiers.size(), "x": _norm(g.x, BattleRules.TRACK_W), "z": _norm(g.z, BattleRules.SPAWN_Z),
@@ -176,13 +176,22 @@ func observation() -> Dictionary:
 	return {
 		"tick": s.tick, "viewport": [int(size.x), int(size.y)], "phase": s.phase, "wave": s.wave,
 		"kills": s.kills, "ally_losses": s.ally_losses, "over": s.phase == "defeat",
-		"allies": {"count": s.allies.size(), "x": _norm(s.squad_x, BattleRules.TRACK_W), "half_width": _norm((cols - 1) * BattleRules.HALF_SPACING, BattleRules.TRACK_W)},
+		"allies": {"count": s.allies.size(), "x": _norm(s.squad_x, BattleRules.TRACK_W), "half_width": _norm(s.ally_half_w(), BattleRules.TRACK_W)},
 		"groups": groups, "strips": strips, "shells": shells,
 		"streak": s.streak, "frenzy_ticks": s.frenzy_ticks,
 		"clashing": s.clashing(), "fork": fork_obs,
 		"route": _route_name(s.route), "wave_route": _route_name(s.wave_route),
 		"bounty": s.bounty_id != -1,
+		"branch": _branch_obs(s),
 	}
+
+
+## ADR-0023: the branch road the army is on ([x0, x1] normalized, the reachable track) or null.
+func _branch_obs(s: BattleState) -> Variant:
+	if s.branch == -1:
+		return null
+	var span: Vector2i = BattleState.branch_span(s.branch, s.branch_k)
+	return [_norm(span.x, BattleRules.TRACK_W), _norm(span.y, BattleRules.TRACK_W)]
 
 
 func _route_name(route: int) -> Variant:

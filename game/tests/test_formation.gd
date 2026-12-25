@@ -86,9 +86,10 @@ func test_assign_slots_recompacts_after_removal() -> void:
 ## Orchestrator: assign_slots no longer sorts; it relies on every mutation keeping slot order.
 ## This proves that invariant over long seeded runs with gates, melee, fire and deaths.
 func test_slot_order_invariant_holds_in_play() -> void:
+	# Plain (non-blitz) games: blitz fills holes from the back (ADR-0023 stable spots), see test_feel.gd.
 	for seed: int in [1, 2, 3, 4]:
 		var w: BattleWorld = BattleWorld.new()
-		w.reset(seed, {"allies": 40})
+		w.reset(seed, {"allies": 40, "blitz": false})
 		for i: int in 2500:
 			if i % 200 == 0:
 				w.set_target_x((i * 53 + seed * 1700) % 10001)

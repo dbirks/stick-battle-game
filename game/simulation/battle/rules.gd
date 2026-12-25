@@ -45,27 +45,46 @@ const BRUTE := 1
 const GIANT := 2
 const BOSS := 3
 const GUNNER := 4  # ADR-0021: stands off at GUNNER_STAND_Z and fires shells
-const KIND_NAMES: Array[String] = ["grunt", "brute", "giant", "boss", "gunner"]
-const KIND_HP: Array[int] = [30, 300, 1000, 3000, 240]
-const KIND_DAMAGE: Array[int] = [10, 30, 60, 100, 10]
-const KIND_INTERVAL: Array[int] = [33, 45, 60, 60, 45]
-const KIND_SIZE: Array[int] = [1, 2, 3, 4, 2]  # formation spacing and view scale multiplier
-const KIND_RADIUS: Array[int] = [0, 300, 600, 900, 300]  # extra bullet hit radius
-const KIND_SPEED: Array[int] = [0, 130, 110, 100, 140]  # ADR-0019 (was 110, 90, 80)  # generated big groups' speed (grunts draw theirs)
+const SHIELD := 5  # ADR-0023: bullets do a quarter damage
+const BOMBER := 6  # ADR-0023: charges the army, never evades, explodes on contact
+const KIND_NAMES: Array[String] = ["grunt", "brute", "giant", "boss", "gunner", "shield", "bomber"]
+const KIND_HP: Array[int] = [30, 300, 1000, 3000, 240, 90, 50]
+const KIND_DAMAGE: Array[int] = [10, 30, 60, 100, 10, 15, 0]
+const KIND_INTERVAL: Array[int] = [33, 45, 60, 60, 45, 40, 33]
+const KIND_SIZE: Array[int] = [1, 2, 3, 4, 2, 2, 2]  # formation spacing and view scale multiplier
+const KIND_RADIUS: Array[int] = [0, 300, 600, 900, 300, 250, 250]  # extra bullet hit radius
+const KIND_SPEED: Array[int] = [0, 130, 110, 100, 140, 120, 160]  # ADR-0019 (was 110, 90, 80)  # generated big groups' speed (grunts draw theirs)
 ## Most soldiers in one group of each kind, so a group of big enemies always fits on the track
 ## (independent review 2026-12-20: a 200-brute group stood off the track, out of bullet reach).
-const KIND_GROUP_CAP: Array[int] = [200, 48, 12, 4, 4]
+const KIND_GROUP_CAP: Array[int] = [200, 48, 12, 4, 4, 16, 6]
 
 ## Weapons (ADR-0016), indexed by weapon: fire interval, bullets per shot, x step between them, damage.
 const RIFLE := 0
 const RAPID := 1
 const SPREAD := 2
 const HEAVY := 3
-const WEAPON_NAMES: Array[String] = ["rifle", "rapid", "spread", "heavy"]
-const WEAPON_INTERVAL: Array[int] = [40, 16, 40, 60]
-const WEAPON_BULLETS: Array[int] = [1, 1, 3, 1]
-const WEAPON_SPREAD_DX: Array[int] = [0, 0, 400, 0]
-const WEAPON_DAMAGE: Array[int] = [10, 10, 10, 40]
+const LASER := 4  # ADR-0023: pierces
+const ROCKET := 5  # ADR-0023: splash
+const WEAPON_NAMES: Array[String] = ["rifle", "rapid", "spread", "heavy", "laser", "rocket"]
+const WEAPON_INTERVAL: Array[int] = [40, 16, 40, 60, 32, 72]
+const WEAPON_BULLETS: Array[int] = [1, 1, 3, 1, 1, 1]
+const WEAPON_SPREAD_DX: Array[int] = [0, 0, 400, 0, 0, 0]
+const WEAPON_DAMAGE: Array[int] = [10, 10, 10, 40, 12, 35]
+## ADR-0023 shield armor: percent of bullet damage a shield soldier takes, per weapon (heavy, laser and
+## rocket punch through; the rest half). Bullets carry their weapon's percent as `armor`.
+## 0 means the default half (so rifle bullets keep the plain canonical row).
+const WEAPON_SHIELD_PCT: Array[int] = [0, 0, 0, 100, 100, 100]
+const WEAPON_PIERCE: Array[int] = [0, 0, 0, 0, 3, 0]  # extra soldiers a bullet hits after the first
+const WEAPON_SPLASH: Array[int] = [0, 0, 0, 0, 0, 20]  # damage to the hit group's soldiers within SPLASH_R
+const SPLASH_R := 950
+const BOMB_CHAIN_R := 900
+const BOMB_CHAIN_DMG := 60
+## ADR-0023 bomber blast: each living bomber reaching CONTACT_Z hits allies with |x - its x| <= BOMB_R
+## and z >= ALLY_FRONT_Z - BOMB_DEPTH for BOMB_DMG, then dies. Unengaged bombers steer toward squad_x.
+const BOMB_R := 650
+const BOMB_DEPTH := 1350
+const BOMB_DMG := 30
+const BOMBER_STEER := 50
 const WEAPON_TICKS := 900  # a pickup's weapon lasts this long, then the army returns to the rifle
 const PICKUP_W := 2400  # pickup lane width in x
 ## ADR-0020: difficulty follows the wave and the player's army, so a capped army can't coast.
@@ -91,7 +110,7 @@ const MARCH_START := 150
 const MARCH_RAMP := 10
 const MARCH_MAX := 250
 ## A generated group's speed is march_speed + its kind's relative speed (grunts draw 30 + rng % 26).
-const KIND_REL_SPEED: Array[int] = [30, 20, 15, 10, 25]
+const KIND_REL_SPEED: Array[int] = [30, 20, 15, 10, 25, 20, 65]
 ## Evasion: an unengaged non-gunner group in (TRACK_STOP_Z, TRACK_START_Z] inside the army's fire
 ## lanes slides out of them by at most KIND_TRACK_SPEED per tick (EVADE_MARGIN beyond both half-widths).
 const EVADE_MARGIN := 600
@@ -100,7 +119,7 @@ const EVADE_MARGIN := 600
 const CLOSE_SPEED := 120  # ADR-0022 review (was 60): clashing armies meet face to face fast
 const TRACK_START_Z := 56000
 const TRACK_STOP_Z := 4000
-const KIND_TRACK_SPEED: Array[int] = [38, 22, 12, 0, 0]
+const KIND_TRACK_SPEED: Array[int] = [38, 22, 12, 0, 0, 0, 0]
 ## Streak and FRENZY.
 const FRENZY_STREAK := 4
 const FRENZY_TICKS := 240
@@ -109,8 +128,8 @@ const FRENZY_SQUAD_SPEED := 250
 ## ADR-0022 Crossroads (blitz only). Clash: while a group is engaged every soldier of both sides
 ## pushes. Per tick each ally adds CLASH_ALLY centi-hp to the ally pool (x3/2 in FRENZY), each engaged
 ## enemy soldier adds KIND_CLASH[kind]; pools kill the other side front-first (slot order).
-const CLASH_ALLY := 25
-const KIND_CLASH: Array[int] = [10, 50, 120, 400, 0]
+const CLASH_ALLY := 28
+const KIND_CLASH: Array[int] = [10, 50, 120, 400, 0, 18, 0]
 ## Forks: once a forks game's wave has spawned every event, the fork for the next wave spawns at
 ## STRIP_SPAWN_Z (spaced like a strip); the next wave starts only after the army has crossed it.
 const FORK_FROM_WAVE := 1  # the first wave that has a route (its fork spawns during wave FORK_FROM_WAVE - 1)
@@ -124,6 +143,18 @@ const ROUTE_NAMES: Array[String] = ["safe", "rich", "armory", "ambush", "bounty"
 const ROUTE_BUDGET_PCT: Array[int] = [65, 125, 75, 145, 70]
 const BOUNTY_ALLIES := 25  # a BOUNTY target pays max(BOUNTY_ALLIES, allies / 3) recruits and FRENZY
 const ARMORY_WEAPON_TICKS := 1800  # the ARMORY pickup lasts twice as long (carries into the next wave)
+
+## ADR-0023 feel. Flowing columns: lateral step max(FLOW_MIN, SOLDIER_SPEED - row * FLOW_DROP) in blitz.
+const FLOW_MIN := 130
+const FLOW_DROP := 8
+## Branch roads: entered at the fork crossing, BRANCH_LEN long (moves with the road); the army squeezes to
+## (TRACK_W / k - BRANCH_MARGIN) / SPACING + 1 columns and stays inside its branch.
+const BRANCH_LEN := 22000
+const BRANCH_MARGIN := 700
+const BRANCH_COL_SPACING := 340  # column spacing in a branch (shoulder to shoulder)
+## Blitz ally rows compress so a big army stays about MAX_ARMY_DEPTH deep (row spacing never below ROW_SP_MIN).
+const MAX_ARMY_DEPTH := 13500
+const ROW_SP_MIN := 180
 
 static func kind_hp(kind: int, wave: int) -> int:
 	return KIND_HP[kind] * (100 + HP_GROWTH_PCT * maxi(wave - 1, 0)) / 100

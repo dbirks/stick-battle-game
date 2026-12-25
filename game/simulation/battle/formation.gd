@@ -34,11 +34,18 @@ static func move_squad(state: BattleState) -> void:
 			state.squad_x += mini(speed, state.target_x - state.squad_x)
 		elif state.target_x < state.squad_x:
 			state.squad_x -= mini(speed, state.squad_x - state.target_x)
-	var half_w: int = (cols_for(state.allies.size()) - 1) * BattleRules.HALF_SPACING
-	if 2 * half_w > BattleRules.TRACK_W:
-		state.squad_x = BattleRules.TRACK_W / 2
+	var half_w: int = state.ally_half_w()
+	var lo: int = 0
+	var hi: int = BattleRules.TRACK_W
+	if state.branch != -1:
+		# ADR-0023: the army stays on its branch road.
+		var span: Vector2i = BattleState.branch_span(state.branch, state.branch_k)
+		lo = span.x
+		hi = span.y
+	if 2 * half_w > hi - lo:
+		state.squad_x = (lo + hi) / 2
 	else:
-		state.squad_x = clampi(state.squad_x, half_w, BattleRules.TRACK_W - half_w)
+		state.squad_x = clampi(state.squad_x, lo + half_w, hi - half_w)
 
 static func march_groups(state: BattleState) -> void:
 	# ADR-0022: the earliest group already engaged hosts blitz merges (groups are in id order).
@@ -58,6 +65,15 @@ static func march_groups(state: BattleState) -> void:
 				var post: int = state.squad_x + (BattleRules.GUNNER_OFFSET if g.x >= state.squad_x else -BattleRules.GUNNER_OFFSET)
 				g.x += clampi(post - g.x, -BattleRules.GUNNER_DRIFT, BattleRules.GUNNER_DRIFT)
 			_clamp_group_x(g)
+			continue
+		if g.kind == BattleRules.BOMBER:
+			# ADR-0023: bombers charge the army: steer at squad_x, blow up on contact, never engage.
+			g.x += clampi(state.squad_x - g.x, -BattleRules.BOMBER_STEER, BattleRules.BOMBER_STEER)
+			_clamp_group_x(g)
+			g.z -= g.speed
+			if g.z <= BattleRules.CONTACT_Z:
+				g.z = BattleRules.CONTACT_Z
+				Clash.blast(state, g)
 			continue
 		if state.blitz and not g.engaged and g.z <= BattleRules.TRACK_START_Z and g.z > BattleRules.TRACK_STOP_Z:
 			_evade(state, g)
@@ -99,7 +115,7 @@ static func _evade(state: BattleState, g: EnemyGroup) -> void:
 	var ts: int = BattleRules.KIND_TRACK_SPEED[g.kind]
 	if ts <= 0:
 		return
-	var a_half: int = (cols_for(state.allies.size()) - 1) * BattleRules.HALF_SPACING
+	var a_half: int = state.ally_half_w()
 	var g_half: int = (cols_for(g.soldiers.size()) - 1) * BattleRules.HALF_SPACING * BattleRules.KIND_SIZE[g.kind]
 	var clear: int = a_half + g_half + BattleRules.EVADE_MARGIN
 	var dx: int = g.x - state.squad_x
@@ -125,15 +141,17 @@ static func _clamp_group_x(g: EnemyGroup) -> void:
 ## Every mutation keeps each army in slot order (remove_dead and gate losses keep order, gate gains
 ## append), so re-slotting is a renumbering by index with no sort. Hot path: no per-soldier calls.
 static func assign_slots(state: BattleState) -> void:
-	_assign(state.allies, state.squad_x, BattleRules.ALLY_FRONT_Z, -1, 1)
+	_assign(state.allies, state.squad_x, BattleRules.ALLY_FRONT_Z, -1, 1, state.ally_cols(),
+		state.ally_col_sp() / 2, state.ally_row_sp())
 	for g: EnemyGroup in state.groups:
 		_assign(g.soldiers, g.x, g.z, 1, BattleRules.KIND_SIZE[g.kind])
 
-static func _assign(t: Troops, center_x: int, front_z: int, z_sign: int, size: int) -> void:
+static func _assign(t: Troops, center_x: int, front_z: int, z_sign: int, size: int, p_cols: int = -1,
+		p_hs: int = -1, p_sp: int = -1) -> void:
 	var n: int = t.size()
-	var cols: int = cols_for(n)
-	var hs: int = BattleRules.HALF_SPACING * size
-	var sp: int = BattleRules.SPACING * size
+	var cols: int = cols_for(n) if p_cols < 0 else p_cols
+	var hs: int = BattleRules.HALF_SPACING * size if p_hs < 0 else p_hs
+	var sp: int = BattleRules.SPACING * size if p_sp < 0 else p_sp
 	var slots: PackedInt32Array = t.slot
 	var txs: PackedInt32Array = t.tx
 	var tzs: PackedInt32Array = t.tz
@@ -148,9 +166,35 @@ static func _assign(t: Troops, center_x: int, front_z: int, z_sign: int, size: i
 	t.tz = tzs
 
 static func move_soldiers(state: BattleState) -> void:
+	if state.blitz:
+		# ADR-0023 flowing columns: back rows step sideways slower, so the army streams when it steers.
+		_move_flow(state.allies, state.ally_cols())
+		for g: EnemyGroup in state.groups:
+			_move_all(g.soldiers)
+		return
 	_move_all(state.allies)
 	for g: EnemyGroup in state.groups:
 		_move_all(g.soldiers)
+
+static func _move_flow(t: Troops, cols: int) -> void:
+	var v: int = BattleRules.SOLDIER_SPEED
+	var xs: PackedInt32Array = t.x
+	var zs: PackedInt32Array = t.z
+	var txs: PackedInt32Array = t.tx
+	var tzs: PackedInt32Array = t.tz
+	var n: int = t.size()
+	for i: int in n:
+		var lat: int = maxi(BattleRules.FLOW_MIN, v - (i / cols) * BattleRules.FLOW_DROP)
+		var dx: int = txs[i] - xs[i]
+		if dx > lat: dx = lat
+		elif dx < -lat: dx = -lat
+		xs[i] += dx
+		var dz: int = tzs[i] - zs[i]
+		if dz > v: dz = v
+		elif dz < -v: dz = -v
+		zs[i] += dz
+	t.x = xs
+	t.z = zs
 
 static func _move_all(t: Troops) -> void:
 	var v: int = BattleRules.SOLDIER_SPEED

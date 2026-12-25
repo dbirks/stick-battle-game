@@ -113,6 +113,15 @@ def scripted_panel_index(obs: BattleObservation, strip: StripObs) -> int:
     ]
     if preferred:
         candidates = preferred
+    if obs.branch is not None:
+        # ADR-0023: inside a branch road only the panels overlapping the branch are reachable.
+        x0, x1 = obs.branch
+        reachable = [
+            index for index in candidates
+            if strip.panels[index].x1 > x0 and strip.panels[index].x0 < x1
+        ]
+        if reachable:
+            candidates = reachable
 
     def choice_key(index: int) -> tuple[int, float, int, int]:
         panel = strip.panels[index]

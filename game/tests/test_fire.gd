@@ -145,7 +145,7 @@ func test_heavy_cadence_and_damage() -> void:
 	dmg_state.tick = 53
 	dmg_state.allies.add(1, 5000, 0, BattleRules.ALLY_HP)
 	Fire.update(dmg_state)
-	assert_eq(dmg_state.bullets.rows(), [[1000, 5000, 1200, 0, 1, BattleRules.WEAPON_DAMAGE[3]]],
+	assert_eq(dmg_state.bullets.rows(), [[1000, 5000, 1200, 0, 1, BattleRules.WEAPON_DAMAGE[3], 0, 0, 100]],
 		"heavy bullet carries WEAPON_DAMAGE[heavy] = 40")
 
 func test_spread_bullet_pattern() -> void:

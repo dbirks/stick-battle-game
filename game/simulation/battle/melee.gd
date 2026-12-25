@@ -81,7 +81,7 @@ static func _target_pair(state: BattleState, akey: int, ekey: int) -> void:
 ## Contract steps 1-5: for each engaged group in id order, pair front rows by
 ## (x, id) order and override the paired soldiers' movement targets.
 static func _pair(state: BattleState, by_id: Dictionary) -> void:
-	var ally_cols: int = Formation.cols_for(state.allies.size())
+	var ally_cols: int = state.ally_cols()
 	var engaged: Array[int] = []
 	for gi: int in state.groups.size():
 		var g: EnemyGroup = state.groups[gi]

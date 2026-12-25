@@ -21,7 +21,7 @@ from harness.protocol import BATTLE_SCENE, MAX_STEP_TICKS
 from harness.scenario import _render_wrapper
 
 _LABEL = {"add": "+", "sub": "-", "mul": "x", "div": "/"}
-_KIND = {0: "grunt", 1: "brute", 2: "giant", 3: "boss", 4: "gunner"}
+_KIND = {0: "grunt", 1: "brute", 2: "giant", 3: "boss", 4: "gunner", 5: "shield", 6: "bomber"}
 _WEAPON = {0: "rifle", 1: "rapid", 2: "spread", 3: "heavy"}
 _BOSS_MAX_HP = 3000  # KIND_HP[BOSS] (docs/contracts/battle.md); scaled per wave below (ADR-0020)
 

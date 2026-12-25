@@ -61,6 +61,30 @@ static func _apply(t: Troops, pool: int) -> int:
 	t.hp = hp
 	return pool
 
+## ADR-0023 bomber blast: every living bomber of g hits the allies with |x - its x| <= BOMB_R and
+## z >= ALLY_FRONT_Z - BOMB_DEPTH for BOMB_DMG, then dies (removed in remove_dead with a kill event).
+static func blast(state: BattleState, g: EnemyGroup) -> void:
+	var b: Troops = g.soldiers
+	var a: Troops = state.allies
+	var ahp: PackedInt32Array = a.hp
+	var axs: PackedInt32Array = a.x
+	var azs: PackedInt32Array = a.z
+	var bhp: PackedInt32Array = b.hp
+	var hits: int = 0
+	for k: int in bhp.size():
+		if bhp[k] <= 0 or b.kind[k] != BattleRules.BOMBER:
+			continue
+		var bx: int = b.x[k]
+		for i: int in ahp.size():
+			if ahp[i] > 0 and absi(axs[i] - bx) <= BattleRules.BOMB_R \
+					and azs[i] >= BattleRules.ALLY_FRONT_Z - BattleRules.BOMB_DEPTH:
+				ahp[i] -= BattleRules.BOMB_DMG
+				hits += 1
+		bhp[k] = 0
+	a.hp = ahp
+	b.hp = bhp
+	state.emit("bomb", {"group": g.id, "x": g.x, "hits": hits})
+
 ## Moves every soldier of `from` into `into` (ids, positions, hp, cd, foe, kind, gate kept),
 ## keeps the wave bookkeeping on the host and gives it the larger formation size. The caller
 ## removes `from` from state.groups.

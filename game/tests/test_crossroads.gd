@@ -36,10 +36,10 @@ func test_clash_pools_hand_arithmetic() -> void:
 	var w: BattleWorld = _world({"allies": 10, "blitz": true, "waves": []})
 	var g: EnemyGroup = _engaged_group(w, 4)
 	Clash.update(w.state)
-	# Ally pool 10 * 25 = 250 centi: 2 hp off the front enemy, 50 carried.
+	# Ally pool 10 * 28 = 280 centi: 2 hp off the front enemy, 80 carried.
 	assert_eq(g.soldiers.hp[0], 28, "front enemy took 2 hp")
 	assert_eq(g.soldiers.hp[1], 30, "second enemy untouched")
-	assert_eq(w.state.clash_ally_pool, 50, "ally remainder")
+	assert_eq(w.state.clash_ally_pool, 80, "ally remainder")
 	# Enemy pool 4 * 10 = 40 < 100: no damage yet, carried.
 	assert_eq(w.state.clash_enemy_pool, 40, "enemy remainder")
 	Clash.update(w.state)
@@ -52,7 +52,7 @@ func test_clash_pools_hand_arithmetic() -> void:
 func test_clash_kills_front_first_and_carries_across_soldiers() -> void:
 	var w: BattleWorld = _world({"allies": 1000, "blitz": true, "waves": []})
 	var g: EnemyGroup = _engaged_group(w, 3, BattleRules.GRUNT, 30)
-	g.soldiers.hp[0] = 130  # pool 25000 centi = 250 hp: 130 + 30 + 30 kills three, 60 hp left over
+	g.soldiers.hp[0] = 130  # pool 28000 centi = 280 hp: 130 + 30 + 30 kills three, 60 hp left over
 	Clash.update(w.state)
 	assert_eq(Array(g.soldiers.hp), [0, 0, 0], "all three dead, front first")
 	assert_eq(w.state.clash_ally_pool, 0, "a pool that outlived every target is dropped")
@@ -62,8 +62,8 @@ func test_frenzy_clash_bonus_and_kind_weight() -> void:
 	_engaged_group(w, 1, BattleRules.BRUTE, 300)
 	w.state.frenzy_ticks = 10
 	Clash.update(w.state)
-	assert_eq(w.state.clash_ally_pool, 70, "10 * 37 = 370: 3 hp dealt, 70 left")
-	assert_eq(w.state.groups[0].soldiers.hp[0], 297, "the brute took 3 hp")
+	assert_eq(w.state.clash_ally_pool, 20, "10 * 42 = 420: 4 hp dealt, 20 left")
+	assert_eq(w.state.groups[0].soldiers.hp[0], 296, "the brute took 4 hp")
 	assert_eq(w.state.clash_enemy_pool, BattleRules.KIND_CLASH[BattleRules.BRUTE] - 0, "a brute pushes 50")
 
 func test_plain_fixture_has_no_clash_or_merge() -> void:
@@ -241,8 +241,8 @@ func test_route_modifiers() -> void:
 	var early_pickup: bool = false
 	for e: Dictionary in armory:
 		if String(e["kind"]) == "pickup" and int(e["t"]) == 20:
-			early_pickup = String(e["weapon"]) in ["heavy", "spread"]
-	assert_true(early_pickup, "ARMORY: an early heavy or spread pickup")
+			early_pickup = String(e["weapon"]) in ["heavy", "spread", "laser", "rocket"]
+	assert_true(early_pickup, "ARMORY: an early special weapon pickup")
 	var ambush: Array = _gen(BattleRules.AMBUSH)
 	assert_eq(_count(ambush, "group", "gunner"), _count(plain, "group", "gunner") + 1, "AMBUSH: an extra gunner group")
 	var bounty: Array = _gen(BattleRules.BOUNTY)

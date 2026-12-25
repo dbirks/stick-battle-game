@@ -383,7 +383,7 @@ Commands: `make test-gd`, or one file with `.tools/godot/4.7.2/godot --headless 
 
 [ADR-0022](../adr/0022-crossroads-clash-forks.md) is the source; code in `clash.gd`, `route_fork.gd`, `formation.gd`, `waves.gd`, `gates.gd`, `pickups.gd`, `battle_state.gd`. Blitz games only; plain fixtures are unchanged.
 
-- **Clash (tick step 7b, `Clash.update`, after Melee):** while any group is engaged, `clash_ally_pool += living allies * CLASH_ALLY` (25; x3/2 in FRENZY) and `clash_enemy_pool += sum over engaged living enemy soldiers of KIND_CLASH[kind]` ([10, 50, 120, 400, 0]), in centi-hp. The ally pool damages engaged groups in group order, each soldier in index (slot) order, `min(pool / 100, hp)` at a time; the enemy pool damages allies the same way. Remainders carry; an ally pool left over after every engaged enemy took damage is dropped; with no engaged group both pools reset to 0. Canonical `clash_pool: [ally, enemy]` only when either is non-zero.
+- **Clash (tick step 7b, `Clash.update`, after Melee):** while any group is engaged, `clash_ally_pool += living allies * CLASH_ALLY` (28 since ADR-0023, was 25; x3/2 in FRENZY) and `clash_enemy_pool += sum over engaged living enemy soldiers of KIND_CLASH[kind]` ([10, 50, 120, 400, 0, 18, 0]), in centi-hp. The ally pool damages engaged groups in group order, each soldier in index (slot) order, `min(pool / 100, hp)` at a time; the enemy pool damages allies the same way. Remainders carry; an ally pool left over after every engaged enemy took damage is dropped; with no engaged group both pools reset to 0. Canonical `clash_pool: [ally, enemy]` only when either is non-zero.
 - **The road stops:** `state.clashing()` is true while a blitz group is engaged; `state.road_speed()` is 0 then, else `march_speed`. While clashing `Gates.update` and `Pickups.update` return at once (parked strips and pickups neither move nor resolve). `Waves.update` returns at once while clashing (no fork motion, gap countdown, spawning or `wave_tick`). Groups keep marching. **View: scroll the road and scenery by `road_speed()`, not `march_speed`.**
 - **Merge (step 4):** the earliest already-engaged group is the host. A blitz group that reaches `CONTACT_Z` while a host exists is engaged and merged into it at the end of step 4 (`Clash.merge`): soldiers appended with id, x, z, hp, cd, foe, kind, gate kept; the host takes the joiner's kind when its `KIND_SIZE` is larger; the host joins `wave_group_ids` if the joiner was in it; the joiner leaves `groups`. Emits `merge {into, from, count}` instead of `engage`. A group may hold mixed soldier kinds: draw each soldier by `soldiers.kind[i]`.
 - **Forks:** `state.forks` (generated blitz games, or fixture `"forks": true`). Once a wave has emitted all its events and no fork or picked route exists, and no strip is too close (`_strip_too_close`), a `RouteFork` spawns at `STRIP_SPAWN_Z` with 2 distinct routes (3 when `wave + 1 >= FORK_THREE_WAVE` 4), drawn by `rng`, emitting `fork_spawn {id, routes}`. The fork moves by `march_speed` inside `Waves.update`; at `z <= ALLY_FRONT_Z` the route at `state.fork_index()` is taken: signs are drawn in equal widths over the track, but the choice maps the army's playable range `[half_w, TRACK_W - half_w]` (`half_w = (cols - 1) * HALF_SPACING`) onto them, `clamp((squad_x - half_w) * k / (TRACK_W - 2 half_w), 0, k - 1)`; views highlight `fork_index()`: `state.route = routes[i]`, `route {id, route, index}`, fork removed. The next wave does not start while a fork is on the road; if a wave clears before its fork spawned, the gap spawns it (spaced like a strip) and waits. At wave start `wave_route = route`, `route = -1`. Canonical (forks games) adds `forks`, `route`, `wave_route`, and `fork: [id, z, routes]` while one exists.
@@ -403,3 +403,40 @@ Commands: `make test-gd`, or one file with `.tools/godot/4.7.2/godot --headless 
 
 - Orchestrator: everything under `game/simulation/`, this contract, ADR-0022, `test_crossroads.gd`, `test_battle_world.gd`.
 - Workers: per their brief only.
+
+## Feel (ADR-0023)
+
+[ADR-0023](../adr/0023-feel-stable-crowd-branch-roads.md). Blitz/forks games only unless noted.
+
+- **Branch roads:** at the fork crossing the army enters the branch of the sign it took: `state.branch` (index),
+  `state.branch_k` (2 or 3), `state.branch_z = BRANCH_LEN` (30000), event `branch {index, k}`. `branch_z` moves down by
+  `march_speed` each tick in `Waves.update` (so not while clashing); at `<= 0` the branch ends (`branch_end`, branch -1).
+  Canonical `branch: [index, k, z]` while in one. `BattleState.ally_cols()` is the ally formation's columns:
+  `min(cols_for(n), branch_cols(k))` in a branch (`branch_cols(k) = (TRACK_W / k - BRANCH_MARGIN 700) / BRANCH_COL_SPACING + 1`),
+  else `cols_for(n)`; every ally-columns use (slots, fire rows, melee front, pickups, squad clamp, evasion, observation
+  half width) uses it. In a branch the army packs shoulder to shoulder: `ally_col_sp()` = BRANCH_COL_SPACING 340 (else SPACING), `ally_half_w() = (ally_cols() - 1) * ally_col_sp() / 2`; blitz ally rows compress: `ally_row_sp() = clamp(MAX_ARMY_DEPTH 13500 / rows, ROW_SP_MIN 180, SPACING)`; firepower stays `FIRE_ROWS * cols_for(n)` (a squeezed column keeps its guns). In a branch `squad_x` is clamped inside `BattleState.branch_span(i, k)` (`[i*W/k, (i+1)*W/k)`).
+  **View:** the road splits at the fork's z into k branch roads separated by grass medians that run `BRANCH_LEN` from
+  the fork z; after crossing, the medians keep scrolling with the road until `branch_z` reaches 0 (the rejoin point is
+  `branch_z` ahead of the army front). Views use `state.ally_cols()` for ally columns.
+- **Stable spots:** in blitz, removals (deaths in `remove_dead`, gate sub/div) use `Troops.compact_cols(keep, cols)`
+  (cols = `ally_cols()` for allies, `cols_for(n_before)` for a group): each column (`index % cols`) closes up forward
+  in order; columns longer than the new even layout give their back-most soldiers (highest old index first) to the
+  short columns' tails. Returns old->new index (Gates remaps its crossers with it). Plain games keep `compact`.
+  Ally fire in blitz walks indices `0..fire_count` (ids are not in index order).
+- **Rows and flow:** blitz ally row spacing `ally_row_sp() = clamp(MAX_ARMY_DEPTH 13500 / rows, ROW_SP_MIN 180, SPACING)`.
+  Blitz allies step sideways at most `max(FLOW_MIN 130, SOLDIER_SPEED - row * FLOW_DROP 8)` per tick (row =
+  index / ally_cols()); forward/back and enemy steps are unchanged.
+- **SHIELD (kind 5):** hp 90, size 2, radius 250, never evades (track speed 0), clash 18, cap 16. Bullets deal
+  `armor`% (`Shots.armor`, per weapon `WEAPON_SHIELD_PCT`; 0 = half), min 1: rifle/rapid/spread half,
+  heavy/laser/rocket full. Generated from wave 4 (not on SAFE): `3 + 2 * (w - 4)` at t 30.
+- **BOMBER (kind 6):** hp 50, size 2, rel speed 65, cap 6, clash 0, never engages or merges. `march_groups` steers it
+  `BOMBER_STEER 50`/tick toward `squad_x` and moves it down by its speed; at `CONTACT_Z` `Clash.blast`: every living
+  bomber hits allies with `|x - bx| <= BOMB_R 650` and `z >= ALLY_FRONT_Z - BOMB_DEPTH 1350` for `BOMB_DMG 30`, dies,
+  event `bomb {group, x, hits}`. Shot down above CONTACT_Z: `remove_dead` first chains it: `BOMB_CHAIN_DMG 60` to
+  every living enemy within `BOMB_CHAIN_R 900` (x and z), event `bomb_chain {x, z, hits}` (one pass).
+  Generated from wave 3: `1 + w / 3` at t 50..109.
+- **Weapons:** LASER (4): interval 32, dmg 12, `pierce` 3: after a hit the bullet keeps going (its z jumps past the
+  target + ENEMY_MAX_SPEED + 1, so it never hits that soldier again). ROCKET (5): interval 72, dmg 35, `splash` 20 to
+  the hit group's other living soldiers within `SPLASH_R 950` (x and z), event `splash {x, z, hits}`.
+  `Shots` gains `pierce`, `splash`, `armor` columns; a canonical bullet row gains `[pierce, splash, armor]` only when
+  any is non-zero. Pickups and ARMORY draw from rapid/spread/heavy/laser/rocket (ARMORY: heavy/spread/laser/rocket).
