@@ -514,12 +514,22 @@ func _make_branch_world(arena: ArenaView, branch: int, k: int, z: int) -> Battle
 	return world
 
 
-func _median_rigs(arena: ArenaView) -> Array[Node3D]:
+func _rigs(arena: ArenaView, prefix: String) -> Array[Node3D]:
 	var rigs: Array[Node3D] = []
 	for child: Node in arena.get_children():
-		if child.name.begins_with("Median_"):
+		if child.name.begins_with(prefix):
 			rigs.append(child as Node3D)
 	return rigs
+
+
+## The pooled medians for the fork ahead and for the branch on the road are
+## independent pools (a branch and the next fork can show at once).
+func _fork_rigs(arena: ArenaView) -> Array[Node3D]:
+	return _rigs(arena, "ForkMedian_")
+
+
+func _branch_rigs(arena: ArenaView) -> Array[Node3D]:
+	return _rigs(arena, "BranchMedian_")
 
 
 ## MultiMesh.get_instance_transform does not round-trip on this Godot build
@@ -534,9 +544,13 @@ func _instance_origin(mm: MultiMeshInstance3D, i: int) -> Vector3:
 func test_medians_hidden_on_the_main_road() -> void:
 	var fixture: Dictionary = _make_view()
 	var arena: ArenaView = fixture["arena"] as ArenaView
-	var rigs: Array[Node3D] = _median_rigs(arena)
-	assert_eq(rigs.size(), ArenaView.MEDIAN_RIG_COUNT, "two pooled median rigs exist")
-	for rig: Node3D in rigs:
+	var fork_pool: Array[Node3D] = _fork_rigs(arena)
+	var branch_pool: Array[Node3D] = _branch_rigs(arena)
+	assert_eq(fork_pool.size(), ArenaView.MEDIAN_RIG_COUNT,
+			"two pooled fork median rigs exist")
+	assert_eq(branch_pool.size(), ArenaView.MEDIAN_RIG_COUNT,
+			"two pooled branch median rigs exist")
+	for rig: Node3D in fork_pool + branch_pool:
 		assert_true(not rig.visible, "no median on the main road")
 	viewport_free(fixture)
 
@@ -547,7 +561,7 @@ func test_median_appears_at_the_fork_and_spans_to_the_rejoin() -> void:
 	var world: BattleWorld = fixture["world"] as BattleWorld
 	world.state.fork = RouteFork.new(3, 30000, [BattleRules.SAFE, BattleRules.RICH])
 	arena.refresh([])
-	var rigs: Array[Node3D] = _median_rigs(arena)
+	var rigs: Array[Node3D] = _fork_rigs(arena)
 	assert_eq(rigs.size(), 2, "two rigs pooled")
 	assert_true(rigs[0].visible, "a two-sign fork shows one inner median")
 	assert_true(not rigs[1].visible, "the spare rig stays hidden")
@@ -601,14 +615,23 @@ func test_median_borders_match_the_sim_branch_spans() -> void:
 	world.state.fork = RouteFork.new(4, 20000,
 			[BattleRules.SAFE, BattleRules.RICH, BattleRules.AMBUSH])
 	arena.refresh([])
-	var rigs: Array[Node3D] = _median_rigs(arena)
+	var rigs: Array[Node3D] = _fork_rigs(arena)
 	assert_true(rigs[0].visible and rigs[1].visible, "a three-sign fork shows two medians")
 	for i: int in 2:
-		var span: Vector2i = BattleState.branch_span(i + 1, 3)
-		var expected_x: float = (float(span.x) - float(BattleRules.TRACK_W) * 0.5) / 1000.0
+		# The median island is centred ON the inner border (x = (i+1)*TRACK_W/k):
+		# the branch roads' spans stop half a median width short of it, so the
+		# 1.2 m island fits exactly between them and nobody stands on it.
+		var border: int = (i + 1) * BattleRules.TRACK_W / 3
+		var expected_x: float = float(border) / 1000.0 - float(BattleRules.TRACK_W) * 0.5 / 1000.0
 		assert_true(is_equal_approx(rigs[i].position.x, expected_x),
-				"median %d sits on branch border x=%d: %.3f vs %.3f"
-				% [i, span.x, rigs[i].position.x, expected_x])
+				"median %d is centred on the branch border x=%d: %.3f vs %.3f"
+				% [i, border, rigs[i].position.x, expected_x])
+		var left_span: Vector2i = BattleState.branch_span(i, 3)
+		var right_span: Vector2i = BattleState.branch_span(i + 1, 3)
+		assert_eq(left_span.y, border - BattleRules.BRANCH_MEDIAN_W / 2,
+				"the road left of the median stops at its left curb")
+		assert_eq(right_span.x, border + BattleRules.BRANCH_MEDIAN_W / 2,
+				"the road right of the median starts at its right curb")
 		assert_true(is_equal_approx(rigs[i].position.z, -20.0), "the nose sits at the fork z")
 	viewport_free(fixture)
 
@@ -621,13 +644,17 @@ func test_medians_scroll_with_the_branch_and_hide_at_the_rejoin() -> void:
 	world.state.branch_k = 2
 	world.state.branch_z = BattleRules.BRANCH_LEN
 	arena.refresh([])
-	var rigs: Array[Node3D] = _median_rigs(arena)
+	var rigs: Array[Node3D] = _branch_rigs(arena)
 	assert_true(rigs[0].visible, "the median shows while in a branch")
 	# At entry the nose is at the army front (z=0); the rejoin is BRANCH_LEN ahead.
 	assert_true(is_equal_approx(rigs[0].position.z, 0.0),
 			"the nose starts at the army front: %.2f" % rigs[0].position.z)
+	assert_true(is_equal_approx(rigs[0].scale.z, 1.0),
+			"a full-length branch median is not scaled")
 	# As branch_z counts down the whole median (nose and rejoin together) moves
-	# toward the army with the road: nose z = (BRANCH_LEN - branch_z)/1000.
+	# toward the army with the road: nose z = branch_run / 1000, and the sim
+	# keeps branch_run + branch_z = BRANCH_LEN while the branch scrolls.
+	world.state.branch_run = BattleRules.BRANCH_LEN - 12000
 	world.state.branch_z = 12000
 	arena.refresh([])
 	var expected_z: float = float(BattleRules.BRANCH_LEN - 12000) / 1000.0
@@ -636,8 +663,81 @@ func test_medians_scroll_with_the_branch_and_hide_at_the_rejoin() -> void:
 	world.state.branch = -1
 	world.state.branch_k = 0
 	world.state.branch_z = 0
+	world.state.branch_run = 0
 	arena.refresh([])
 	assert_true(not rigs[0].visible, "the road is whole again after branch_end")
+	assert_true(not _fork_rigs(arena)[0].visible,
+			"the fork pool stays hidden without a fork ahead")
+	viewport_free(fixture)
+
+
+func test_branch_and_next_fork_medians_show_at_once() -> void:
+	# v7 bugfix (seed 1, tick ~960): the army is on its branch road and the
+	# NEXT fork is already ahead on the road. The branch median must stay on
+	# the current branch instead of jumping to the fork, and both splits show
+	# at once from two independent pools.
+	var fixture: Dictionary = _make_view()
+	var arena: ArenaView = fixture["arena"] as ArenaView
+	var world: BattleWorld = fixture["world"] as BattleWorld
+	world.state.branch = 1
+	world.state.branch_k = 2
+	world.state.branch_z = 22680
+	world.state.branch_run = 52320
+	world.state.fork = RouteFork.new(31, 52880, [BattleRules.SAFE, BattleRules.RICH])
+	arena.refresh([])
+	var branch: Array[Node3D] = _branch_rigs(arena)
+	var fork: Array[Node3D] = _fork_rigs(arena)
+	assert_true(branch[0].visible, "the current branch keeps its median")
+	assert_true(fork[0].visible, "the next fork shows its own median ahead")
+	assert_true(not branch[1].visible and not fork[1].visible,
+			"the spare rigs of both pools stay hidden")
+	# The branch nose is branch_run behind the army front; the fork split sits
+	# at the fork z ahead.
+	assert_true(is_equal_approx(branch[0].position.z, 52.32),
+			"the branch median nose sits branch_run behind: %.2f" % branch[0].position.z)
+	assert_true(is_equal_approx(fork[0].position.z, -52.88),
+			"the fork median nose sits at the fork z: %.2f" % fork[0].position.z)
+	# Both medians sit centred on the same inner border (x = TRACK_W / 2 for a
+	# two-sign fork), the island the two branch roads stop short of.
+	var border_x: float = float(BattleRules.TRACK_W / 2) / 1000.0 - 5.0
+	assert_true(is_equal_approx(branch[0].position.x, border_x)
+			and is_equal_approx(fork[0].position.x, border_x),
+			"both medians are centred on the inner border x=%.2f" % border_x)
+	assert_true(is_equal_approx(branch[0].scale.z, 1.0)
+			and is_equal_approx(fork[0].scale.z, 1.0),
+			"both splits run the full BRANCH_LEN in this state")
+	viewport_free(fixture)
+
+
+func test_branch_median_shortens_when_a_fork_caps_the_rejoin() -> void:
+	# v7: while a fork exists the sim caps branch_z at fork.z - BRANCH_REJOIN_GAP,
+	# so the branch can end early. The median must scale to branch_run +
+	# branch_z instead of keeping a BRANCH_LEN-long strip that overshoots the
+	# early rejoin.
+	var fixture: Dictionary = _make_view()
+	var arena: ArenaView = fixture["arena"] as ArenaView
+	var world: BattleWorld = fixture["world"] as BattleWorld
+	world.state.branch = 0
+	world.state.branch_k = 3
+	world.state.branch_run = 30000
+	world.state.branch_z = 26000  # capped by a fork ahead at z = 34000
+	world.state.fork = RouteFork.new(32, 34000,
+			[BattleRules.SAFE, BattleRules.RICH, BattleRules.AMBUSH])
+	arena.refresh([])
+	var rigs: Array[Node3D] = _branch_rigs(arena)
+	assert_eq(rigs.size(), ArenaView.MEDIAN_RIG_COUNT, "two branch rigs pooled")
+	assert_true(rigs[0].visible and rigs[1].visible, "a three-road branch shows two medians")
+	var expected_scale: float = float(30000 + 26000) / float(BattleRules.BRANCH_LEN)
+	assert_true(is_equal_approx(rigs[0].scale.z, expected_scale),
+			"the median scales to branch_run + branch_z: %.3f vs %.3f"
+			% [rigs[0].scale.z, expected_scale])
+	assert_true(is_equal_approx(rigs[0].position.z, 30.0),
+			"the nose sits branch_run behind the army front")
+	# The rejoin taper lands at -branch_z / 1000 in view space: nose minus the
+	# scaled BRANCH_LEN reach.
+	var tail_z: float = rigs[0].position.z - ArenaView.BRANCH_LEN_M * rigs[0].scale.z
+	assert_true(is_equal_approx(tail_z, -26.0),
+			"the rejoin taper lands branch_z ahead: %.2f" % tail_z)
 	viewport_free(fixture)
 
 
@@ -647,7 +747,7 @@ func test_median_props_are_physical_and_ride_the_rig() -> void:
 	var world: BattleWorld = fixture["world"] as BattleWorld
 	world.state.fork = RouteFork.new(5, 15000, [BattleRules.SAFE, BattleRules.RICH])
 	arena.refresh([])
-	var rigs: Array[Node3D] = _median_rigs(arena)
+	var rigs: Array[Node3D] = _fork_rigs(arena)
 	var rig: Node3D = rigs[0]
 	var layers: Array[String] = ["Fences", "Rocks", "Hedges", "Bushes", "Pines"]
 	var total: int = 0
@@ -712,7 +812,7 @@ func test_median_carries_white_edge_lines_for_each_road() -> void:
 	var world: BattleWorld = fixture["world"] as BattleWorld
 	world.state.fork = RouteFork.new(21, 20000, [BattleRules.SAFE, BattleRules.RICH])
 	arena.refresh([])
-	var rig: Node3D = _median_rigs(arena)[0]
+	var rig: Node3D = _fork_rigs(arena)[0]
 	var lines: Node3D = rig.get_node_or_null("MedianLines") as Node3D
 	assert_true(lines != null, "the rig carries road edge lines")
 	if lines == null:
@@ -747,7 +847,7 @@ func test_median_nose_and_tail_carry_signposts() -> void:
 	world.state.fork = RouteFork.new(22, 20000,
 			[BattleRules.SAFE, BattleRules.RICH, BattleRules.AMBUSH])
 	arena.refresh([])
-	var rig: Node3D = _median_rigs(arena)[0]
+	var rig: Node3D = _fork_rigs(arena)[0]
 	var nose: Node3D = rig.get_node_or_null("NoseSign") as Node3D
 	assert_true(nose != null, "the split nose carries a signpost")
 	var tail: Node3D = rig.get_node_or_null("TailSign") as Node3D
@@ -784,7 +884,7 @@ func test_median_hedges_are_dense_near_the_nose() -> void:
 	var world: BattleWorld = fixture["world"] as BattleWorld
 	world.state.fork = RouteFork.new(23, 20000, [BattleRules.SAFE, BattleRules.RICH])
 	arena.refresh([])
-	var rig: Node3D = _median_rigs(arena)[0]
+	var rig: Node3D = _fork_rigs(arena)[0]
 	var hedges: MultiMeshInstance3D = rig.get_node_or_null("Hedges") as MultiMeshInstance3D
 	assert_true(hedges != null, "the median carries a hedge row")
 	if hedges == null:
@@ -821,6 +921,7 @@ func test_unpicked_branch_roads_dim_while_the_chosen_stays_bright() -> void:
 	world.state.branch = 1
 	world.state.branch_k = 2
 	world.state.branch_z = BattleRules.BRANCH_LEN
+	world.state.branch_run = 0
 	for _i: int in 40:
 		arena.refresh([])
 	var dim: float = float(mat.get_shader_parameter("branch_dim"))
@@ -832,12 +933,22 @@ func test_unpicked_branch_roads_dim_while_the_chosen_stays_bright() -> void:
 	var len_m: float = float(BattleRules.BRANCH_LEN) / 1000.0
 	assert_true(is_equal_approx(span.x, 0.0) and is_equal_approx(span.y, -len_m),
 			"the dimmed span runs from the nose to the rejoin: %s" % str(span))
-	# As the branch scrolls, the dimmed span moves with the road.
+	# As the branch scrolls, the dimmed span moves with the road: the nose is
+	# branch_run behind the army front, the rejoin branch_z ahead.
+	world.state.branch_run = 50000
 	world.state.branch_z = 25000
 	arena.refresh([])
 	span = mat.get_shader_parameter("branch_z")
-	assert_true(is_equal_approx(span.x, len_m - 25.0) and is_equal_approx(span.y, -25.0),
+	assert_true(is_equal_approx(span.x, 50.0) and is_equal_approx(span.y, -25.0),
 			"the span scrolls with the branch: %s" % str(span))
+	# An early rejoin (the fork cap) shortens the dimmed span instead of
+	# keeping it BRANCH_LEN long.
+	world.state.branch_run = 10000
+	world.state.branch_z = 9000
+	arena.refresh([])
+	span = mat.get_shader_parameter("branch_z")
+	assert_true(is_equal_approx(span.x, 10.0) and is_equal_approx(span.y, -9.0),
+			"an early rejoin shortens the dimmed span: %s" % str(span))
 	# After the rejoin everything is bright again.
 	world.state.branch = -1
 	world.state.branch_k = 0
@@ -879,8 +990,10 @@ func test_median_rigs_are_built_once_and_never_replaced() -> void:
 	var arena: ArenaView = fixture["arena"] as ArenaView
 	var world: BattleWorld = fixture["world"] as BattleWorld
 	arena.refresh([])
-	var rigs: Array[Node3D] = _median_rigs(arena)
-	assert_eq(rigs.size(), 2, "rigs exist after bind")
+	var forks: Array[Node3D] = _fork_rigs(arena)
+	var branches: Array[Node3D] = _branch_rigs(arena)
+	assert_eq(forks.size(), ArenaView.MEDIAN_RIG_COUNT, "fork rigs exist after bind")
+	assert_eq(branches.size(), ArenaView.MEDIAN_RIG_COUNT, "branch rigs exist after bind")
 	# Run a whole fork + branch episode; the same rig nodes must be reused.
 	world.state.fork = RouteFork.new(6, 30000, [BattleRules.SAFE, BattleRules.RICH])
 	for _i: int in 60:
@@ -891,7 +1004,9 @@ func test_median_rigs_are_built_once_and_never_replaced() -> void:
 	world.state.branch_z = 20000
 	for _i: int in 60:
 		arena.refresh([])
-	assert_eq(_median_rigs(arena), rigs, "the same pooled rigs are reused across the episode")
+	assert_eq(_fork_rigs(arena), forks, "the same pooled fork rigs are reused across the episode")
+	assert_eq(_branch_rigs(arena), branches,
+			"the same pooled branch rigs are reused across the episode")
 	var node_count: int = arena.get_child_count()
 	for _i: int in 120:
 		arena.refresh([])

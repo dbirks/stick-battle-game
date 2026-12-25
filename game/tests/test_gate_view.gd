@@ -1102,3 +1102,67 @@ func test_golden_star_and_enemy_shatter_state() -> void:
 	assert_true(sparkles != null and sparkles.multimesh.visible_instance_count > 0,
 			"enemy golden claim emits a shatter burst")
 	view.free()
+
+
+func test_narrow_branch_strip_draws_only_over_its_span() -> void:
+	# ADR-0023: a strip built on one branch road divides branch_span only.
+	# Its panels and frames must stay inside that span; no full-width frame or
+	# post may poke onto the road the army did not take.
+	var world: BattleWorld = _make_world()
+	var s: BattleState = world.state
+	var span: Vector2i = BattleState.branch_span(1, 2)
+	s.strips[0] = GateStrip.make(s.new_id(), 12000, 0,
+			[["add", 12], ["mul", 2]], span.x, span.y)
+	var view: GateView = _make_view(world)
+	view.refresh([])
+	var strip: GateStrip = s.strips[0]
+	var strip_node: Node3D = view.get_node_or_null("Strip_%d" % strip.id) as Node3D
+	assert_true(strip_node != null, "the branch strip is drawn")
+	if strip_node == null:
+		view.free()
+		return
+	var x0: float = (float(span.x) - 5000.0) / 1000.0
+	var x1: float = (float(span.y) - 5000.0) / 1000.0
+	# Every direct mesh child of the strip node is a panel: no strip-level
+	# full-width frame or post exists to poke onto the other road.
+	for child: Node in strip_node.get_children():
+		if child is MeshInstance3D:
+			assert_true(String(child.name).begins_with("Panel"),
+					"strip-level mesh %s would span the whole track" % child.name)
+	var checked: int = 0
+	for i: int in strip.panels.size():
+		var panel: MeshInstance3D = strip_node.get_node_or_null("Panel%d" % i) as MeshInstance3D
+		assert_true(panel != null and panel.mesh is BoxMesh, "panel %d is drawn" % i)
+		if panel == null or not (panel.mesh is BoxMesh):
+			continue
+		checked += 1
+		var mesh: BoxMesh = panel.mesh as BoxMesh
+		var half: float = mesh.size.x * panel.scale.x * 0.5
+		assert_true(panel.position.x - half >= x0 - 0.001
+				and panel.position.x + half <= x1 + 0.001,
+				"panel %d stays inside the branch span [%.2f, %.2f]: [%.2f, %.2f]"
+				% [i, x0, x1, panel.position.x - half, panel.position.x + half])
+		var frame: MeshInstance3D = panel.get_node_or_null("TopFrame") as MeshInstance3D
+		if frame != null and frame.mesh is BoxMesh:
+			var frame_mesh: BoxMesh = frame.mesh as BoxMesh
+			var frame_half: float = frame_mesh.size.x * frame.scale.x * 0.5
+			var frame_x: float = panel.position.x + frame.position.x * panel.scale.x
+			assert_true(frame_x - frame_half >= x0 - 0.001
+					and frame_x + frame_half <= x1 + 0.001,
+					"the frame of panel %d stays inside the branch span" % i)
+	assert_eq(checked, strip.panels.size(), "every panel was checked")
+	# The panels divide the span: the row starts at the span's left border and
+	# ends at its right border (panel gaps aside).
+	var first: MeshInstance3D = strip_node.get_node_or_null("Panel0") as MeshInstance3D
+	var last: MeshInstance3D = strip_node.get_node_or_null(
+			"Panel%d" % (strip.panels.size() - 1)) as MeshInstance3D
+	if first != null and last != null:
+		var gap_m: float = float(GateView.PANEL_GAP) / 1000.0
+		var first_left: float = (first.position.x
+				- (first.mesh as BoxMesh).size.x * first.scale.x * 0.5 - gap_m)
+		var last_right: float = (last.position.x
+				+ (last.mesh as BoxMesh).size.x * last.scale.x * 0.5 + gap_m)
+		assert_true(absf(first_left - x0) < 0.05 and absf(last_right - x1) < 0.05,
+				"the panels divide branch_span exactly: [%.2f, %.2f] vs [%.2f, %.2f]"
+				% [first_left, last_right, x0, x1])
+	view.free()

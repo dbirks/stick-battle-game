@@ -27,8 +27,12 @@ const CLASH_ZOOM_BLEND: float = 0.06
 const ROUTE_MOOD_BLEND: float = 0.012
 # ADR-0023 branch roads: a 2-sign fork leaves one inner border between the
 # branch roads, a 3-sign fork two; the median rigs are built once and only
-# re-transformed every frame (no per-frame node creation).
+# re-transformed every frame (no per-frame node creation). Two independent
+# pools exist: one for the upcoming fork ahead (full BRANCH_LEN) and one for
+# the branch the army is already on (scaled to branch_run + branch_z, so an
+# early rejoin before the next fork shortens it); both can show at once.
 const MEDIAN_RIG_COUNT: int = 2
+const BRANCH_LEN_M: float = float(BattleRules.BRANCH_LEN) / 1000.0
 # ADR-0023: white edge lines hug the median curb (just outside the 1.2 m
 # footprint, flat on the dirt); the nose signpost stands on the split wedge.
 const MEDIAN_LINE_OFFSET: float = 0.72
@@ -83,7 +87,8 @@ var _fov_bonus: float = 0.0
 var _fov_punch: float = 0.0
 var _clash_zoom: float = 1.0
 var _branch_mood: float = 0.0  # ADR-0023: eased 0..1 weight of the branch squeeze cue
-var _median_rigs: Array[Node3D] = []  # ADR-0023: pooled branch-road medians
+var _fork_rigs: Array[Node3D] = []  # ADR-0023: pooled medians for the fork ahead
+var _branch_rigs: Array[Node3D] = []  # ADR-0023: pooled medians for the branch on the road
 var _route_ground_color: Color = Color.WHITE
 var _route_ground_mix: float = 0.0
 var _terrain_material: StandardMaterial3D
@@ -470,21 +475,28 @@ func _build_scenery() -> void:
 	_scenery.setup(self)
 
 
-## ADR-0023: one pooled rig per possible inner branch border. Each rig is the
-## whole median (nose wedge, straight strip, rejoin wedge), the white edge
-## lines hugging it, the nose signpost and tail sign, plus static prop
-## layers; only the rig's transform is rewritten while a fork or branch is
-## on the road, so there is no per-frame node creation.
+## ADR-0023: one pooled rig per possible inner branch border, for the fork
+## ahead and for the branch on the road. Each rig is the whole median (nose
+## wedge, straight strip, rejoin wedge), the white edge lines hugging it, the
+## nose signpost and tail sign, plus static prop layers; only the rig's
+## transform is rewritten while a fork or branch is on the road, so there is
+## no per-frame node creation.
 func _build_medians() -> void:
+	_build_median_pool(_fork_rigs, "ForkMedian")
+	_build_median_pool(_branch_rigs, "BranchMedian")
+
+
+## Builds MEDIAN_RIG_COUNT pooled median rigs into `rigs` under `prefix`.
+func _build_median_pool(rigs: Array[Node3D], prefix: String) -> void:
 	var material: StandardMaterial3D = ArenaGeometry.median_material()
-	var length: float = float(BattleRules.BRANCH_LEN) / 1000.0
+	var length: float = BRANCH_LEN_M
 	var median: ArrayMesh = ArenaGeometry.median_mesh(length)
 	var sign_material: StandardMaterial3D = ArenaGeometry.sign_material()
 	var arrow_mesh: ArrayMesh = ArenaGeometry.arrow_board_mesh()
 	var line_material: StandardMaterial3D = ArenaGeometry.line_material()
 	for i: int in MEDIAN_RIG_COUNT:
 		var rig: Node3D = Node3D.new()
-		rig.name = "Median_%d" % i
+		rig.name = "%s_%d" % [prefix, i]
 		rig.visible = false
 		var strip: MeshInstance3D = MeshInstance3D.new()
 		strip.name = "MedianStrip"
@@ -497,7 +509,7 @@ func _build_medians() -> void:
 		_build_nose_sign(rig, arrow_mesh, sign_material)
 		_build_tail_sign(rig, length, arrow_mesh, sign_material)
 		add_child(rig)
-		_median_rigs.append(rig)
+		rigs.append(rig)
 
 
 ## ADR-0023: white edge lines along both sides of the median, one per
@@ -637,28 +649,64 @@ func _add_median_props(rig: Node3D, layer_name: String, mesh: Mesh, salt: int,
 	rig.add_child(instance)
 
 
-## ADR-0023: place the rigs on the branch borders. While a fork is on the
-## road the split starts at the fork's z; inside a branch the split point has
-## scrolled past the army, so it sits at branch_z - BRANCH_LEN (the nose is
-## behind the army front) and the rejoin taper lands branch_z ahead. Both
-## borders sit exactly on the sim's branch borders (x = i * TRACK_W / k).
+## ADR-0023: place the rigs on the branch borders. The fork pool and the
+## branch pool are independent: while the army is on a branch road the NEXT
+## fork can already be ahead on the road, and both splits show at once.
+## Both pools sit exactly on the sim's branch borders (x = i * TRACK_W / k).
 func _update_medians(s: BattleState) -> void:
+	_update_fork_medians(s)
+	_update_branch_medians(s)
+
+
+## ADR-0023: the upcoming fork splits the road at the fork's z; its medians
+## always run the full BRANCH_LEN from there (into the fog if need be).
+func _update_fork_medians(s: BattleState) -> void:
 	var z0: int = 0
 	var k: int = 0
 	if s.fork != null:
 		z0 = s.fork.z
 		k = s.fork.routes.size()
-	elif s.branch != -1:
-		z0 = s.branch_z - BattleRules.BRANCH_LEN
-		k = s.branch_k
-	for i: int in _median_rigs.size():
-		var rig: Node3D = _median_rigs[i]
+	for i: int in _fork_rigs.size():
+		var rig: Node3D = _fork_rigs[i]
 		var active: bool = i < k - 1
 		rig.visible = active
 		if active:
-			var border: Vector2i = BattleState.branch_span(i + 1, k)
-			rig.position = Vector3(float(border.x) / 1000.0 - TRACK_WIDTH * 0.5,
-					0.0, -float(z0) / 1000.0)
+			rig.position = Vector3(_border_x(i + 1, k), 0.0, -float(z0) / 1000.0)
+			rig.scale = Vector3.ONE
+
+
+## ADR-0023: the branch the army is on. The split nose has scrolled past the
+## army and sits branch_run behind it (view z = +branch_run / 1000); the
+## rejoin taper lands branch_z ahead (view z = -branch_z / 1000). The sim can
+## end a branch early (branch_z = min(branch_z, fork.z - BRANCH_REJOIN_GAP)
+## while the next fork is ahead), so the strip length is branch_run +
+## branch_z, not BRANCH_LEN: the rig is built once at BRANCH_LEN and scaled
+## along z to the current length every frame.
+func _update_branch_medians(s: BattleState) -> void:
+	var k: int = 0
+	var nose_z: float = 0.0
+	var length_m: float = 0.0
+	if s.branch != -1 and s.branch_k > 0:
+		k = s.branch_k
+		nose_z = float(s.branch_run) / 1000.0
+		length_m = float(s.branch_run + s.branch_z) / 1000.0
+	for i: int in _branch_rigs.size():
+		var rig: Node3D = _branch_rigs[i]
+		var active: bool = i < k - 1
+		rig.visible = active
+		if active:
+			rig.position = Vector3(_border_x(i + 1, k), 0.0, nose_z)
+			rig.scale.z = maxf(length_m / BRANCH_LEN_M, 0.001)
+
+
+## ADR-0023: the median rig for border `border_index` of a k-way split is
+## centred ON the sim's inner border (x = border_index * TRACK_W / k), the
+## BRANCH_MEDIAN_W-wide island the two branch roads' spans stop short of:
+## branch_span already excludes half a median width at each inner border, so
+## nobody stands on the median and the white edge lines (just outside the
+## 1.2 m footprint) hug the curb from both roads.
+func _border_x(border_index: int, k: int) -> float:
+	return float(border_index * BattleRules.TRACK_W / k) / 1000.0 - TRACK_WIDTH * 0.5
 
 
 ## ADR-0023: once the army has picked a branch road, the roads it did not
@@ -677,8 +725,11 @@ func _update_branch_dim(s: BattleState) -> void:
 		dim = _branch_mood
 		lane_x0 = float(s.branch * BattleRules.TRACK_W / s.branch_k) / 1000.0 - TRACK_WIDTH * 0.5
 		lane_x1 = float((s.branch + 1) * BattleRules.TRACK_W / s.branch_k) / 1000.0 - TRACK_WIDTH * 0.5
-		nose_z = float(BattleRules.BRANCH_LEN - s.branch_z) / 1000.0
-		rejoin_z = nose_z - float(BattleRules.BRANCH_LEN) / 1000.0
+		# ADR-0023: the nose is branch_run behind the army front and the rejoin
+		# branch_z ahead; an early rejoin (fork cap) shortens the span instead
+		# of keeping it BRANCH_LEN long.
+		nose_z = float(s.branch_run) / 1000.0
+		rejoin_z = -float(s.branch_z) / 1000.0
 	_ground_material.set_shader_parameter("branch_dim", dim)
 	_ground_material.set_shader_parameter("branch_lane", Vector2(lane_x0, lane_x1))
 	_ground_material.set_shader_parameter("branch_z", Vector2(nose_z, rejoin_z))
