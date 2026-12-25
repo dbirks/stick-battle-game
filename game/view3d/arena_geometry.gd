@@ -3,10 +3,14 @@ extends RefCounted
 ## Small procedural meshes shared by the arena's instanced scenery layers.
 
 # ADR-0023 branch roads: the grass median between two branch roads is
-# BRANCH_MEDIAN_UNITS (1200 sim units = 1.2 m) wide, a low raised strip with
-# a wedge nose at the split and a wedge tail at the rejoin.
+# BRANCH_MEDIAN_UNITS (1200 sim units = 1.2 m) wide: a raised island with a
+# stone curb all round, a grass crown inside it, a wedge nose at the split
+# and a wedge tail at the rejoin. Everything the army could touch stays
+# inside the 1.2 m footprint.
 const MEDIAN_WIDTH: float = float(BattleRules.BRANCH_MEDIAN_W) / 1000.0
-const MEDIAN_HEIGHT: float = 0.18
+const MEDIAN_HEIGHT: float = 0.38
+const MEDIAN_CURB_H: float = 0.30
+const MEDIAN_GRASS_INSET: float = 0.13
 const MEDIAN_NOSE_LEN: float = 2.5
 
 static func prop_material() -> StandardMaterial3D:
@@ -218,39 +222,115 @@ static func fence_mesh() -> ArrayMesh:
 	return st.commit()
 
 
-## ADR-0023: one whole branch median as a lofted prism along local -Z from the
-## nose tip (z=0) to the rejoin tip (z=-length): the width ramps up over the
-## nose, stays full, then ramps back to a point. Grass top, darker sides so
-## the strip reads as an edge line against the dirt. Built once per rig.
+## ADR-0023: one whole branch median as a lofted island along local -Z from
+## the nose tip (z=0) to the rejoin tip (z=-length): a stone curb with a
+## grass crown, the width and height ramping up over the nose wedge, full
+## along the strip, then ramping back to a point at the rejoin. Built once
+## per rig; vertex colours carry the stone/green split.
 static func median_mesh(length: float) -> ArrayMesh:
 	var st: SurfaceTool = SurfaceTool.new()
 	st.begin(Mesh.PRIMITIVE_TRIANGLES)
 	var half: float = MEDIAN_WIDTH * 0.5
+	# (z offset, half width, grass crown height); the curb follows at 0.30 m.
 	var stations: Array[Vector3] = [
-		Vector3(0.0, 0.0, 0.05),
-		Vector3(-0.9, 0.24, 0.12),
-		Vector3(-1.8, 0.44, 0.16),
+		Vector3(0.0, 0.0, 0.06),
+		Vector3(-0.9, 0.24, 0.20),
+		Vector3(-1.8, 0.44, 0.30),
 		Vector3(-MEDIAN_NOSE_LEN, half, MEDIAN_HEIGHT),
 		Vector3(-(length - MEDIAN_NOSE_LEN), half, MEDIAN_HEIGHT),
-		Vector3(-(length - 1.8), 0.44, 0.16),
-		Vector3(-(length - 0.9), 0.24, 0.12),
-		Vector3(-length, 0.0, 0.05),
+		Vector3(-(length - 1.8), 0.44, 0.30),
+		Vector3(-(length - 0.9), 0.24, 0.20),
+		Vector3(-length, 0.0, 0.06),
 	]
-	var top_color: Color = Color("#5f9e52")
-	var side_color: Color = Color("#4c7a40")
 	for i: int in range(stations.size() - 1):
-		var a: Vector3 = stations[i]
-		var b: Vector3 = stations[i + 1]
-		var tint: float = 0.5 + 0.5 * sin(float(i) * 1.7)
-		var top: Color = top_color.lerp(top_color.darkened(0.14), tint)
-		_median_band(st, a, b, top, side_color)
+		_median_band(st, stations[i], stations[i + 1], i)
 	return st.commit()
+
+
+## Grass crown half-width at a given full half-width (the curb ring keeps its
+## inset all along the taper).
+static func _median_grass_half(half_width: float) -> float:
+	return half_width * (MEDIAN_WIDTH * 0.5 - MEDIAN_GRASS_INSET) / (MEDIAN_WIDTH * 0.5)
 
 
 static func median_material() -> StandardMaterial3D:
 	var material: StandardMaterial3D = prop_material()
 	material.cull_mode = BaseMaterial3D.CULL_DISABLED
 	return material
+
+
+## ADR-0023: the white edge lines that hug each side of the median so every
+## branch road reads as its own painted road. Flat on the dirt, no height.
+static func line_material() -> StandardMaterial3D:
+	var material: StandardMaterial3D = StandardMaterial3D.new()
+	material.albedo_color = Color("#eae4d2")
+	material.roughness = 0.85
+	material.emission_enabled = true
+	material.emission = Color("#eae4d2")
+	material.emission_energy_multiplier = 0.22
+	material.cull_mode = BaseMaterial3D.CULL_DISABLED
+	return material
+
+
+## ADR-0023: wooden sign material for the fork nose signposts (vertex colours
+## are the board/pole colours; two-sided so the arrows read from either side).
+static func sign_material() -> StandardMaterial3D:
+	var material: StandardMaterial3D = prop_material()
+	material.cull_mode = BaseMaterial3D.CULL_DISABLED
+	return material
+
+
+## ADR-0023: a cream arrow board with a pointed tip, pointing +X in local
+## space. One per adjacent branch road on the fork nose signpost; the tall
+## route boards in GateView stay above the lanes.
+static func arrow_board_mesh() -> ArrayMesh:
+	var st: SurfaceTool = SurfaceTool.new()
+	st.begin(Mesh.PRIMITIVE_TRIANGLES)
+	var face: Color = Color("#ece5d0")
+	var rim: Color = Color("#8a6a48")
+	var h: float = 0.11
+	var x0: float = -0.32
+	var x1: float = 0.18
+	var x2: float = 0.50
+	var hd: float = 0.025
+	var outline: Array[Vector3] = [
+		Vector3(x0, -h, 0.0), Vector3(x1, -h, 0.0), Vector3(x2, 0.0, 0.0),
+		Vector3(x1, h, 0.0), Vector3(x0, h, 0.0),
+	]
+	for side_z: float in [hd, -hd]:
+		var face_normal: Vector3 = Vector3(0.0, 0.0, 1.0 if side_z > 0.0 else -1.0)
+		for i: int in range(1, outline.size() - 1):
+			_arrow_tri(st, outline[0] + Vector3(0.0, 0.0, side_z),
+					outline[i] + Vector3(0.0, 0.0, side_z),
+					outline[i + 1] + Vector3(0.0, 0.0, side_z), face, face_normal)
+	for i: int in range(outline.size()):
+		var p: Vector3 = outline[i] + Vector3(0.0, 0.0, hd)
+		var q: Vector3 = outline[(i + 1) % outline.size()] + Vector3(0.0, 0.0, hd)
+		var edge_normal: Vector3 = (q - p).cross(Vector3(0.0, 0.0, 1.0)).normalized()
+		if edge_normal.length_squared() < 0.5:
+			edge_normal = Vector3(0.0, 0.0, 1.0)
+		_arrow_quad(st, p, q,
+				q + Vector3(0.0, 0.0, -2.0 * hd), p + Vector3(0.0, 0.0, -2.0 * hd),
+				rim, edge_normal)
+	return st.commit()
+
+
+static func _arrow_tri(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3,
+		color: Color, normal: Vector3) -> void:
+	for point: Vector3 in [a, b, c]:
+		st.set_color(color)
+		st.set_normal(normal)
+		st.set_uv(Vector2(point.x, point.y) * 0.5)
+		st.add_vertex(point)
+
+
+static func _arrow_quad(st: SurfaceTool, p0: Vector3, p1: Vector3, p2: Vector3,
+		p3: Vector3, color: Color, normal: Vector3) -> void:
+	for point: Vector3 in [p0, p1, p2, p0, p2, p3]:
+		st.set_color(color)
+		st.set_normal(normal)
+		st.set_uv(Vector2(point.x, point.y) * 0.5)
+		st.add_vertex(point)
 
 
 ## Deterministic 0..1 noise for prop placement (same LCG as the scenery layer).
@@ -261,20 +341,49 @@ static func noise01(index: int, salt: int) -> float:
 	return float(value) / 2147483647.0
 
 
-static func _median_band(st: SurfaceTool, a: Vector3, b: Vector3, top: Color, side: Color) -> void:
-	# One lofted segment between stations a (z, half-width, top height) and b.
+static func _median_band(st: SurfaceTool, a: Vector3, b: Vector3, band_index: int) -> void:
+	# One lofted segment between stations a (z, half-width, crown height) and b.
+	var tint: float = 0.5 + 0.5 * sin(float(band_index) * 1.7)
+	var grass_top: Color = Color("#5f9e52").lerp(Color("#548f49"), tint)
+	var grass_side: Color = Color("#3f6b39")
+	var curb_top: Color = Color("#b3ab99").lerp(Color("#9d9584"), tint * 0.6)
+	var curb_side: Color = Color("#87806f")
+	var ga: float = _median_grass_half(a.y)
+	var gb: float = _median_grass_half(b.y)
+	var ca: float = minf(MEDIAN_CURB_H, a.z * 0.8)
+	var cb: float = minf(MEDIAN_CURB_H, b.z * 0.8)
+	# Grass crown.
 	_median_quad(st,
-			Vector3(-a.y, a.z, a.x), Vector3(a.y, a.z, a.x),
-			Vector3(b.y, b.z, b.x), Vector3(-b.y, b.z, b.x),
-			top, Vector3.UP)
+			Vector3(-ga, a.z, a.x), Vector3(ga, a.z, a.x),
+			Vector3(gb, b.z, b.x), Vector3(-gb, b.z, b.x),
+			grass_top, Vector3.UP)
+	# Stone curb tops, left and right of the crown.
 	_median_quad(st,
-			Vector3(-a.y, 0.0, a.x), Vector3(-a.y, a.z, a.x),
-			Vector3(-b.y, b.z, b.x), Vector3(-b.y, 0.0, b.x),
-			side, Vector3(-1.0, 0.0, 0.0))
+			Vector3(-a.y, ca, a.x), Vector3(-ga, a.z, a.x),
+			Vector3(-gb, b.z, b.x), Vector3(-b.y, cb, b.x),
+			curb_top, Vector3.UP)
 	_median_quad(st,
-			Vector3(a.y, 0.0, a.x), Vector3(a.y, a.z, a.x),
-			Vector3(b.y, b.z, b.x), Vector3(b.y, 0.0, b.x),
-			side, Vector3(1.0, 0.0, 0.0))
+			Vector3(ga, a.z, a.x), Vector3(a.y, ca, a.x),
+			Vector3(b.y, cb, b.x), Vector3(gb, b.z, b.x),
+			curb_top, Vector3.UP)
+	# Grass flanks between the curb tops and the crown.
+	_median_quad(st,
+			Vector3(-ga, ca, a.x), Vector3(-ga, a.z, a.x),
+			Vector3(-gb, b.z, b.x), Vector3(-gb, cb, b.x),
+			grass_side, Vector3(-1.0, 0.0, 0.0))
+	_median_quad(st,
+			Vector3(ga, a.z, a.x), Vector3(ga, ca, a.x),
+			Vector3(gb, cb, b.x), Vector3(gb, b.z, b.x),
+			grass_side, Vector3(1.0, 0.0, 0.0))
+	# Stone curb faces.
+	_median_quad(st,
+			Vector3(-a.y, 0.0, a.x), Vector3(-a.y, ca, a.x),
+			Vector3(-b.y, cb, b.x), Vector3(-b.y, 0.0, b.x),
+			curb_side, Vector3(-1.0, 0.0, 0.0))
+	_median_quad(st,
+			Vector3(a.y, ca, a.x), Vector3(a.y, 0.0, a.x),
+			Vector3(b.y, 0.0, b.x), Vector3(b.y, cb, b.x),
+			curb_side, Vector3(1.0, 0.0, 0.0))
 
 
 static func _median_quad(st: SurfaceTool, p0: Vector3, p1: Vector3, p2: Vector3, p3: Vector3,

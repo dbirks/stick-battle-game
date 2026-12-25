@@ -13,8 +13,15 @@ uniform float scroll = 0.0;
 // stays a dirt road; the theme lives in sky, fog, horizon and grass.
 uniform vec3 theme_color = vec3(0.0);
 uniform float theme_amount = 0.0;
+// ADR-0023: once the army is inside a branch road, the roads it did not take
+// dim and desaturate; branch_dim is the eased 0..1 strength, branch_lane the
+// chosen road's world-x span and branch_z its view-z span (nose, rejoin).
+uniform float branch_dim = 0.0;
+uniform vec2 branch_lane = vec2(-5.0, 5.0);
+uniform vec2 branch_z = vec2(0.0, -45.0);
 
 varying vec2 road_uv;
+varying vec3 v_world;
 
 float hash21(vec2 p) {
 	p = fract(p * vec2(123.34, 456.21));
@@ -35,6 +42,7 @@ float noise21(vec2 p) {
 
 void vertex() {
 	road_uv = UV;
+	v_world = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
 }
 
 void fragment() {
@@ -78,6 +86,18 @@ void fragment() {
 	// Capped tint: at most a quarter of the way toward the theme colour, so
 	// the dirt grain, ruts and edge darkening stay clearly visible.
 	color = mix(color, theme_color, clamp(theme_amount, 0.0, 1.0));
+
+	// ADR-0023: the branch roads the army did not take dim, desaturate and
+	// cool slightly while it is inside its branch; the chosen road stays
+	// bright. branch_z.x is the nose (near), branch_z.y the rejoin (far).
+	float in_span = smoothstep(branch_z.y - 1.5, branch_z.y + 1.5, v_world.z);
+	in_span *= 1.0 - smoothstep(branch_z.x - 1.5, branch_z.x + 1.5, v_world.z);
+	float off_lane = smoothstep(-0.3, 0.3,
+			max(branch_lane.x - v_world.x, v_world.x - branch_lane.y));
+	float dim = clamp(branch_dim, 0.0, 1.0) * in_span * off_lane;
+	float luma = dot(color, vec3(0.299, 0.587, 0.114));
+	color = mix(color, vec3(luma) * vec3(0.60, 0.64, 0.70), dim * 0.70);
+	color *= 1.0 - dim * 0.20;
 
 	ALBEDO = color;
 	ROUGHNESS = 0.96;

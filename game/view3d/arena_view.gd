@@ -29,6 +29,13 @@ const ROUTE_MOOD_BLEND: float = 0.012
 # branch roads, a 3-sign fork two; the median rigs are built once and only
 # re-transformed every frame (no per-frame node creation).
 const MEDIAN_RIG_COUNT: int = 2
+# ADR-0023: white edge lines hug the median curb (just outside the 1.2 m
+# footprint, flat on the dirt); the nose signpost stands on the split wedge.
+const MEDIAN_LINE_OFFSET: float = 0.72
+const MEDIAN_LINE_WIDTH: float = 0.09
+const MEDIAN_LINE_Y: float = 0.016
+const MEDIAN_NOSE_SIGN_Z: float = -1.55
+const MEDIAN_TAIL_SIGN_BACK: float = 1.5
 # ADR-0023 camera cue: while the army is inside a branch road the camera
 # drops a little and the FOV narrows for the squeeze; both ease back out at
 # branch_end. The squeeze keeps the FOV at or above FOV_MIN at full mood.
@@ -105,6 +112,7 @@ func bind(world: BattleWorld) -> void:
 		_update_ground()
 		_scenery.refresh(_world.state.tick, _scroll)
 		_update_medians(_world.state)
+		_update_branch_dim(_world.state)
 		_update_speed_lines()
 		_update_frenzy_mood()
 		_update_mood()
@@ -114,6 +122,7 @@ func bind(world: BattleWorld) -> void:
 	_build_scenery()
 	_build_medians()
 	_update_medians(_world.state)
+	_update_branch_dim(_world.state)
 	_build_speed_lines()
 	_camera_x = _desired_camera_x()
 	_build_camera()
@@ -140,6 +149,7 @@ func on_restart() -> void:
 	if _world != null:
 		_scenery.refresh(_world.state.tick, _scroll)
 		_update_medians(_world.state)
+		_update_branch_dim(_world.state)
 	_update_speed_lines()
 	_update_frenzy_mood()
 	_update_mood()
@@ -190,6 +200,7 @@ func refresh(events: Array[Dictionary]) -> void:
 	# and eases back out when the branch rejoins the main road.
 	var branch_target: float = 1.0 if _world.state.branch != -1 else 0.0
 	_branch_mood = clampf(lerpf(_branch_mood, branch_target, BRANCH_MOOD_BLEND), 0.0, 1.0)
+	_update_branch_dim(_world.state)
 	_update_camera()
 
 
@@ -460,12 +471,17 @@ func _build_scenery() -> void:
 
 
 ## ADR-0023: one pooled rig per possible inner branch border. Each rig is the
-## whole median (nose wedge, straight strip, rejoin wedge) plus static prop
+## whole median (nose wedge, straight strip, rejoin wedge), the white edge
+## lines hugging it, the nose signpost and tail sign, plus static prop
 ## layers; only the rig's transform is rewritten while a fork or branch is
 ## on the road, so there is no per-frame node creation.
 func _build_medians() -> void:
 	var material: StandardMaterial3D = ArenaGeometry.median_material()
-	var median: ArrayMesh = ArenaGeometry.median_mesh(float(BattleRules.BRANCH_LEN) / 1000.0)
+	var length: float = float(BattleRules.BRANCH_LEN) / 1000.0
+	var median: ArrayMesh = ArenaGeometry.median_mesh(length)
+	var sign_material: StandardMaterial3D = ArenaGeometry.sign_material()
+	var arrow_mesh: ArrayMesh = ArenaGeometry.arrow_board_mesh()
+	var line_material: StandardMaterial3D = ArenaGeometry.line_material()
 	for i: int in MEDIAN_RIG_COUNT:
 		var rig: Node3D = Node3D.new()
 		rig.name = "Median_%d" % i
@@ -477,18 +493,100 @@ func _build_medians() -> void:
 		strip.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 		rig.add_child(strip)
 		_build_median_props(rig, i + 1)
+		_build_median_lines(rig, length, line_material)
+		_build_nose_sign(rig, arrow_mesh, sign_material)
+		_build_tail_sign(rig, length, arrow_mesh, sign_material)
 		add_child(rig)
 		_median_rigs.append(rig)
 
 
-## Physical median dressing: low fences, rocks, bushes and a few small pines
-## at fixed road offsets inside the straight section, so the borders read as
-## "separate roads" and not painted lines. Built once, deterministic.
+## ADR-0023: white edge lines along both sides of the median, one per
+## adjacent branch road, so the split reads as two or three separately
+## painted roads. Flat paint on the dirt, no physical height.
+func _build_median_lines(rig: Node3D, length: float, material: StandardMaterial3D) -> void:
+	var lines: Node3D = Node3D.new()
+	lines.name = "MedianLines"
+	var line_length: float = length - 2.0 * ArenaGeometry.MEDIAN_NOSE_LEN
+	for side: float in [-1.0, 1.0]:
+		var line: MeshInstance3D = MeshInstance3D.new()
+		line.name = "Line_%d" % int(side)
+		var quad: PlaneMesh = PlaneMesh.new()
+		quad.size = Vector2(MEDIAN_LINE_WIDTH, line_length)
+		line.mesh = quad
+		line.material_override = material
+		line.position = Vector3(side * MEDIAN_LINE_OFFSET, MEDIAN_LINE_Y,
+				-(ArenaGeometry.MEDIAN_NOSE_LEN + line_length * 0.5))
+		line.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		lines.add_child(line)
+	rig.add_child(lines)
+
+
+## ADR-0023: the split nose is a big wedge island carrying a signpost with an
+## arrow board per adjacent road (the tall route boards in GateView stay
+## above the lanes).
+func _build_nose_sign(rig: Node3D, arrow_mesh: Mesh, material: StandardMaterial3D) -> void:
+	var sign_node: Node3D = Node3D.new()
+	sign_node.name = "NoseSign"
+	sign_node.position = Vector3(0.0, 0.0, MEDIAN_NOSE_SIGN_Z)
+	var post: MeshInstance3D = _median_sign_post(1.6, material)
+	post.position.y = 0.95
+	sign_node.add_child(post)
+	for side: float in [-1.0, 1.0]:
+		var board: MeshInstance3D = MeshInstance3D.new()
+		board.name = "Arrow_%d" % int(side)
+		board.mesh = arrow_mesh
+		board.material_override = material
+		board.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+		board.position = Vector3(side * 0.14, 1.42 if side > 0.0 else 1.14, 0.0)
+		board.basis = Basis.from_euler(Vector3(0.0, (PI - 0.5) if side < 0.0 else 0.5, 0.0))
+		sign_node.add_child(board)
+	rig.add_child(sign_node)
+
+
+## ADR-0023: the rejoin gets a matching wedge with a small signpost whose
+## arrow points on, marking where the branch roads merge back.
+func _build_tail_sign(rig: Node3D, length: float, arrow_mesh: Mesh,
+		material: StandardMaterial3D) -> void:
+	var sign_node: Node3D = Node3D.new()
+	sign_node.name = "TailSign"
+	sign_node.position = Vector3(0.0, 0.0, -(length - MEDIAN_TAIL_SIGN_BACK))
+	var post: MeshInstance3D = _median_sign_post(1.05, material)
+	post.position.y = 0.62
+	sign_node.add_child(post)
+	var board: MeshInstance3D = MeshInstance3D.new()
+	board.name = "Arrow_Fwd"
+	board.mesh = arrow_mesh
+	board.material_override = material
+	board.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	board.position = Vector3(0.0, 1.0, 0.0)
+	board.basis = Basis.from_euler(Vector3(0.0, PI * 0.5, 0.0))
+	sign_node.add_child(board)
+	rig.add_child(sign_node)
+
+
+func _median_sign_post(height: float, material: StandardMaterial3D) -> MeshInstance3D:
+	var post: MeshInstance3D = MeshInstance3D.new()
+	post.name = "Post"
+	var post_mesh: BoxMesh = BoxMesh.new()
+	post_mesh.size = Vector3(0.09, height, 0.09)
+	post.mesh = post_mesh
+	post.material_override = material
+	post.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	return post
+
+
+## Physical median dressing: a hedge row dense near the nose, low fences,
+## rocks, bushes and a few small pines at fixed road offsets inside the
+## straight section, so the borders read as "separate roads" and not painted
+## lines. Built once, deterministic.
 func _build_median_props(rig: Node3D, salt: int) -> void:
 	_add_median_props(rig, "Fences", ArenaGeometry.fence_mesh(), salt, 1,
 			[-4.5, -11.0, -17.5, -24.0], 0.08, 0.80, 0.95, 0.24)
 	_add_median_props(rig, "Rocks", ArenaGeometry.rock_mesh(), salt, 2,
-			[-6.5, -9.5, -14.0, -20.0, -25.5], 0.22, 0.40, 0.60, TAU)
+			[-2.2, -6.5, -9.5, -14.0, -20.0, -25.5], 0.22, 0.40, 0.60, TAU)
+	_add_median_props(rig, "Hedges", ArenaGeometry.bush_mesh(), salt, 5,
+			[-2.9, -4.1, -5.4, -6.8, -8.4, -10.2, -12.3, -14.7, -17.4, -20.5, -24.0],
+			0.20, 0.42, 0.62, TAU)
 	_add_median_props(rig, "Bushes", ArenaGeometry.bush_mesh(), salt, 3,
 			[-3.5, -12.5, -16.5, -22.0], 0.18, 0.45, 0.65, TAU)
 	_add_median_props(rig, "Pines", ArenaGeometry.pine_mesh(), salt, 4,
@@ -498,21 +596,39 @@ func _build_median_props(rig: Node3D, salt: int) -> void:
 func _add_median_props(rig: Node3D, layer_name: String, mesh: Mesh, salt: int,
 		layer_salt: int, offsets: Array[float], jitter: float,
 		scale_lo: float, scale_hi: float, yaw_spread: float) -> void:
+	var count: int = offsets.size()
 	var multimesh: MultiMesh = MultiMesh.new()
 	multimesh.transform_format = MultiMesh.TRANSFORM_3D
 	multimesh.mesh = mesh
-	multimesh.instance_count = offsets.size()
-	multimesh.visible_instance_count = offsets.size()
+	multimesh.instance_count = count
+	multimesh.visible_instance_count = count
 	multimesh.custom_aabb = AABB(Vector3(-1.0, 0.0, -31.0), Vector3(2.0, 3.4, 32.0))
-	for i: int in offsets.size():
+	# MultiMesh.set_instance_transform does not round-trip on this Godot
+	# build; write the 12-float-per-instance buffer directly, the same layout
+	# ArenaScenery._write_transform uses.
+	var buffer: PackedFloat32Array = PackedFloat32Array()
+	buffer.resize(count * 12)
+	for i: int in count:
 		var seed_index: int = salt * 1000 + layer_salt * 100 + i
 		var x: float = (ArenaGeometry.noise01(seed_index, layer_salt + 7) - 0.5) * 2.0 * jitter
 		var yaw: float = (ArenaGeometry.noise01(seed_index, layer_salt + 13) - 0.5) * yaw_spread
 		var scale_amount: float = lerpf(scale_lo, scale_hi,
 				ArenaGeometry.noise01(seed_index, layer_salt + 29))
 		var basis: Basis = Basis.from_euler(Vector3(0.0, yaw, 0.0)).scaled(Vector3.ONE * scale_amount)
-		multimesh.set_instance_transform(i,
-				Transform3D(basis, Vector3(x, ArenaGeometry.MEDIAN_HEIGHT, offsets[i])))
+		var offset: int = i * 12
+		buffer[offset + 0] = basis.x.x
+		buffer[offset + 1] = basis.y.x
+		buffer[offset + 2] = basis.z.x
+		buffer[offset + 3] = x
+		buffer[offset + 4] = ArenaGeometry.MEDIAN_HEIGHT
+		buffer[offset + 5] = offsets[i]
+		buffer[offset + 6] = basis.x.y
+		buffer[offset + 7] = basis.y.y
+		buffer[offset + 8] = basis.z.y
+		buffer[offset + 9] = basis.x.z
+		buffer[offset + 10] = basis.y.z
+		buffer[offset + 11] = basis.z.z
+	multimesh.buffer = buffer
 	var instance: MultiMeshInstance3D = MultiMeshInstance3D.new()
 	instance.name = layer_name
 	instance.multimesh = multimesh
@@ -543,6 +659,29 @@ func _update_medians(s: BattleState) -> void:
 			var border: Vector2i = BattleState.branch_span(i + 1, k)
 			rig.position = Vector3(float(border.x) / 1000.0 - TRACK_WIDTH * 0.5,
 					0.0, -float(z0) / 1000.0)
+
+
+## ADR-0023: once the army has picked a branch road, the roads it did not
+## take dim and desaturate while the branch is on the road ("this is your
+## road"); the chosen lane stays bright. Only shader uniforms change per
+## frame; the span is the picked road's full share of the track.
+func _update_branch_dim(s: BattleState) -> void:
+	if _ground_material == null:
+		return
+	var dim: float = 0.0
+	var lane_x0: float = -TRACK_WIDTH * 0.5
+	var lane_x1: float = TRACK_WIDTH * 0.5
+	var nose_z: float = 0.0
+	var rejoin_z: float = -float(BattleRules.BRANCH_LEN) / 1000.0
+	if s.branch != -1 and s.branch_k > 0:
+		dim = _branch_mood
+		lane_x0 = float(s.branch * BattleRules.TRACK_W / s.branch_k) / 1000.0 - TRACK_WIDTH * 0.5
+		lane_x1 = float((s.branch + 1) * BattleRules.TRACK_W / s.branch_k) / 1000.0 - TRACK_WIDTH * 0.5
+		nose_z = float(BattleRules.BRANCH_LEN - s.branch_z) / 1000.0
+		rejoin_z = nose_z - float(BattleRules.BRANCH_LEN) / 1000.0
+	_ground_material.set_shader_parameter("branch_dim", dim)
+	_ground_material.set_shader_parameter("branch_lane", Vector2(lane_x0, lane_x1))
+	_ground_material.set_shader_parameter("branch_z", Vector2(nose_z, rejoin_z))
 
 
 func _build_speed_lines() -> void:

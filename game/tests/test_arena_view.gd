@@ -522,6 +522,15 @@ func _median_rigs(arena: ArenaView) -> Array[Node3D]:
 	return rigs
 
 
+## MultiMesh.get_instance_transform does not round-trip on this Godot build
+## (it returns zero even for buffer-written layers), so read the origins back
+## from the 12-float-per-instance buffer instead.
+func _instance_origin(mm: MultiMeshInstance3D, i: int) -> Vector3:
+	var buffer: PackedFloat32Array = mm.multimesh.buffer
+	var offset: int = i * 12
+	return Vector3(buffer[offset + 3], buffer[offset + 4], buffer[offset + 5])
+
+
 func test_medians_hidden_on_the_main_road() -> void:
 	var fixture: Dictionary = _make_view()
 	var arena: ArenaView = fixture["arena"] as ArenaView
@@ -640,7 +649,7 @@ func test_median_props_are_physical_and_ride_the_rig() -> void:
 	arena.refresh([])
 	var rigs: Array[Node3D] = _median_rigs(arena)
 	var rig: Node3D = rigs[0]
-	var layers: Array[String] = ["Fences", "Rocks", "Bushes", "Pines"]
+	var layers: Array[String] = ["Fences", "Rocks", "Hedges", "Bushes", "Pines"]
 	var total: int = 0
 	for layer_name: String in layers:
 		var mm: MultiMeshInstance3D = rig.get_node_or_null(layer_name) as MultiMeshInstance3D
@@ -648,10 +657,14 @@ func test_median_props_are_physical_and_ride_the_rig() -> void:
 		if mm == null:
 			continue
 		total += mm.multimesh.instance_count
+		var deepest: float = 0.0
 		for i: int in mm.multimesh.instance_count:
-			var origin: Vector3 = mm.multimesh.get_instance_transform(i).origin
+			var origin: Vector3 = _instance_origin(mm, i)
 			assert_true(absf(origin.x) < 0.6 and origin.z <= 0.0 and origin.z >= -30.0,
 					"%s stays on the median strip" % layer_name)
+			deepest = minf(deepest, origin.z)
+		# Not stacked at the nose: the layer reaches down the strip.
+		assert_true(deepest <= -4.0, "%s spreads along the median: %.1f" % [layer_name, deepest])
 	assert_true(total >= 12, "the median is dressed with physical props: %d" % total)
 	# Props are static children of the rig: moving the rig moves them all.
 	var before: Vector3 = rig.position
@@ -661,6 +674,177 @@ func test_median_props_are_physical_and_ride_the_rig() -> void:
 			fence.transform.origin.z + before.z - 1.0),
 			"props ride the rig transform")
 	rig.position = before
+	viewport_free(fixture)
+
+
+func test_median_is_a_raised_curbed_island() -> void:
+	# v7: the median reads as a physical island: a stone curb ring with a
+	# grass crown inside it, 0.25-0.4 m tall, not a flat painted strip.
+	var mesh: ArrayMesh = ArenaGeometry.median_mesh(30.0)
+	var arrays: Array = mesh.surface_get_arrays(0)
+	var colors: PackedColorArray = arrays[Mesh.ARRAY_COLOR]
+	var verts: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
+	var stone: int = 0
+	var grass: int = 0
+	for i: int in verts.size():
+		var c: Color = colors[i]
+		if c.g > c.r + 0.02:
+			grass += 1
+		elif absf(c.r - c.g) < 0.15 and c.r > 0.05:
+			stone += 1
+	assert_true(grass > 20, "the median carries a grass crown: %d verts" % grass)
+	assert_true(stone > 20, "the median has a visible stone curb: %d verts" % stone)
+	assert_true(ArenaGeometry.MEDIAN_HEIGHT >= 0.25 and ArenaGeometry.MEDIAN_HEIGHT <= 0.4,
+			"the island is 0.25-0.4 m tall: %.2f" % ArenaGeometry.MEDIAN_HEIGHT)
+	assert_true(ArenaGeometry.MEDIAN_CURB_H < ArenaGeometry.MEDIAN_HEIGHT,
+			"the curb ring sits below the grass crown")
+	assert_true(ArenaGeometry.MEDIAN_GRASS_INSET > 0.0
+			and ArenaGeometry._median_grass_half(ArenaGeometry.MEDIAN_WIDTH * 0.5)
+				< ArenaGeometry.MEDIAN_WIDTH * 0.5,
+			"the crown is inset inside the curb")
+
+
+func test_median_carries_white_edge_lines_for_each_road() -> void:
+	# v7: every branch road gets its own painted edge line along the median,
+	# flat on the dirt and just outside the 1.2 m footprint.
+	var fixture: Dictionary = _make_view()
+	var arena: ArenaView = fixture["arena"] as ArenaView
+	var world: BattleWorld = fixture["world"] as BattleWorld
+	world.state.fork = RouteFork.new(21, 20000, [BattleRules.SAFE, BattleRules.RICH])
+	arena.refresh([])
+	var rig: Node3D = _median_rigs(arena)[0]
+	var lines: Node3D = rig.get_node_or_null("MedianLines") as Node3D
+	assert_true(lines != null, "the rig carries road edge lines")
+	if lines == null:
+		viewport_free(fixture)
+		return
+	assert_eq(lines.get_child_count(), 2, "one edge line per side of the median")
+	var min_abs_x: float = 1e9
+	for child: Node in lines.get_children():
+		var line: MeshInstance3D = child as MeshInstance3D
+		assert_true(line != null and line.mesh is PlaneMesh, "the edge line is flat paint")
+		if line == null or not (line.mesh is PlaneMesh):
+			continue
+		min_abs_x = minf(min_abs_x, absf(line.position.x))
+		var quad: PlaneMesh = line.mesh as PlaneMesh
+		assert_true(is_equal_approx(quad.size.y,
+				float(BattleRules.BRANCH_LEN) / 1000.0 - 2.0 * ArenaGeometry.MEDIAN_NOSE_LEN),
+				"the line runs along the straight section")
+		assert_true(line.position.y <= 0.05, "the paint stays flat on the road")
+	assert_true(min_abs_x > ArenaGeometry.MEDIAN_WIDTH * 0.5,
+			"the lines sit just outside the median footprint")
+	assert_true(min_abs_x < 0.85, "the lines hug the curb: %.2f" % min_abs_x)
+	viewport_free(fixture)
+
+
+func test_median_nose_and_tail_carry_signposts() -> void:
+	# v7: the split nose is a wedge island with a signpost and one arrow board
+	# per adjacent road; the rejoin wedge gets a matching signpost. The tall
+	# route boards (GateView) stay above the lanes, above the signposts too.
+	var fixture: Dictionary = _make_view()
+	var arena: ArenaView = fixture["arena"] as ArenaView
+	var world: BattleWorld = fixture["world"] as BattleWorld
+	world.state.fork = RouteFork.new(22, 20000,
+			[BattleRules.SAFE, BattleRules.RICH, BattleRules.AMBUSH])
+	arena.refresh([])
+	var rig: Node3D = _median_rigs(arena)[0]
+	var nose: Node3D = rig.get_node_or_null("NoseSign") as Node3D
+	assert_true(nose != null, "the split nose carries a signpost")
+	var tail: Node3D = rig.get_node_or_null("TailSign") as Node3D
+	assert_true(tail != null, "the rejoin wedge carries a matching signpost")
+	if nose == null or tail == null:
+		viewport_free(fixture)
+		return
+	assert_true(is_equal_approx(nose.position.z, ArenaView.MEDIAN_NOSE_SIGN_Z),
+			"the nose sign stands on the split wedge")
+	assert_true(is_equal_approx(tail.position.z,
+			-(float(BattleRules.BRANCH_LEN) / 1000.0 - ArenaView.MEDIAN_TAIL_SIGN_BACK)),
+			"the tail sign stands on the rejoin wedge")
+	var arrows: int = 0
+	for child: Node in nose.get_children():
+		if child.name.begins_with("Arrow_"):
+			arrows += 1
+	assert_eq(arrows, 2, "one arrow board per adjacent branch road")
+	var tail_arrows: int = 0
+	for child: Node in tail.get_children():
+		if child.name.begins_with("Arrow_"):
+			tail_arrows += 1
+	assert_eq(tail_arrows, 1, "the rejoin sign points the road on")
+	var post: MeshInstance3D = nose.get_node_or_null("Post") as MeshInstance3D
+	assert_true(post != null and post.mesh is BoxMesh, "the signpost has a pole")
+	if post != null and post.mesh is BoxMesh:
+		var top: float = post.position.y + (post.mesh as BoxMesh).size.y * 0.5
+		assert_true(top < 2.0, "the nose sign stays below the tall route boards: %.2f" % top)
+	viewport_free(fixture)
+
+
+func test_median_hedges_are_dense_near_the_nose() -> void:
+	var fixture: Dictionary = _make_view()
+	var arena: ArenaView = fixture["arena"] as ArenaView
+	var world: BattleWorld = fixture["world"] as BattleWorld
+	world.state.fork = RouteFork.new(23, 20000, [BattleRules.SAFE, BattleRules.RICH])
+	arena.refresh([])
+	var rig: Node3D = _median_rigs(arena)[0]
+	var hedges: MultiMeshInstance3D = rig.get_node_or_null("Hedges") as MultiMeshInstance3D
+	assert_true(hedges != null, "the median carries a hedge row")
+	if hedges == null:
+		viewport_free(fixture)
+		return
+	var near: int = 0
+	var far: int = 0
+	for i: int in hedges.multimesh.instance_count:
+		var z: float = _instance_origin(hedges, i).z
+		if z >= -12.0:
+			near += 1
+		else:
+			far += 1
+	assert_true(near >= 6, "the hedge is dense near the nose: %d" % near)
+	assert_true(far > 0, "and thins toward the rejoin: %d" % far)
+	viewport_free(fixture)
+
+
+func test_unpicked_branch_roads_dim_while_the_chosen_stays_bright() -> void:
+	# v7: after the army picks, the ground shader dims and desaturates the
+	# roads it did not take; the chosen lane stays bright. Uniforms only.
+	var fixture: Dictionary = _make_view()
+	var arena: ArenaView = fixture["arena"] as ArenaView
+	var world: BattleWorld = fixture["world"] as BattleWorld
+	var track: MeshInstance3D = arena.get_node("Track") as MeshInstance3D
+	var mat: ShaderMaterial = track.material_override as ShaderMaterial
+	assert_true(mat != null, "the road carries the ground shader")
+	if mat == null:
+		viewport_free(fixture)
+		return
+	arena.refresh([])
+	assert_true(is_equal_approx(float(mat.get_shader_parameter("branch_dim")), 0.0),
+			"no dimming on the main road")
+	world.state.branch = 1
+	world.state.branch_k = 2
+	world.state.branch_z = BattleRules.BRANCH_LEN
+	for _i: int in 40:
+		arena.refresh([])
+	var dim: float = float(mat.get_shader_parameter("branch_dim"))
+	assert_true(dim > 0.8, "the dim eases in with the branch mood: %.2f" % dim)
+	var lane: Vector2 = mat.get_shader_parameter("branch_lane")
+	assert_true(is_equal_approx(lane.x, 0.0) and is_equal_approx(lane.y, 5.0),
+			"the chosen lane is road 1 of 2: %s" % str(lane))
+	var span: Vector2 = mat.get_shader_parameter("branch_z")
+	assert_true(is_equal_approx(span.x, 0.0) and is_equal_approx(span.y, -45.0),
+			"the dimmed span runs from the nose to the rejoin: %s" % str(span))
+	# As the branch scrolls, the dimmed span moves with the road.
+	world.state.branch_z = 25000
+	arena.refresh([])
+	span = mat.get_shader_parameter("branch_z")
+	assert_true(is_equal_approx(span.x, 20.0) and is_equal_approx(span.y, -25.0),
+			"the span scrolls with the branch: %s" % str(span))
+	# After the rejoin everything is bright again.
+	world.state.branch = -1
+	world.state.branch_k = 0
+	world.state.branch_z = 0
+	for _i: int in 120:
+		arena.refresh([])
+	dim = float(mat.get_shader_parameter("branch_dim"))
+	assert_true(dim < 0.1, "the dim eases back out after branch_end: %.2f" % dim)
 	viewport_free(fixture)
 
 
