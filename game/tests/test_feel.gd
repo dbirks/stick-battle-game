@@ -194,3 +194,27 @@ func test_big_army_rows_compress() -> void:
 	for v: int in w.state.allies.tz:
 		min_z = mini(min_z, v)
 	assert_true(-min_z <= BattleRules.MAX_ARMY_DEPTH + BattleRules.SPACING, "900 allies stay about MAX_ARMY_DEPTH deep (%d)" % -min_z)
+
+func test_compact_cols_keeps_every_soldier_once() -> void:
+	var rng := RandomNumberGenerator.new()
+	rng.seed = 7
+	for trial: int in 30:
+		var n: int = 1 + rng.randi() % 120
+		var cols: int = 1 + rng.randi() % 12
+		var t := Troops.new()
+		for i: int in n:
+			t.add(1000 + i, i, 0, 30)
+		var keep := PackedByteArray()
+		keep.resize(n)
+		var kept: Array = []
+		for i: int in n:
+			keep[i] = 1 if rng.randi() % 3 != 0 else 0
+			if keep[i] == 1:
+				kept.append(1000 + i)
+		var remap: PackedInt32Array = t.compact_cols(keep, cols)
+		var got: Array = Array(t.id)
+		got.sort()
+		assert_eq(got, kept, "trial %d: survivors kept exactly once" % trial)
+		for i: int in n:
+			if keep[i] == 1:
+				assert_eq(t.id[remap[i]], 1000 + i, "trial %d: remap points at the soldier" % trial)

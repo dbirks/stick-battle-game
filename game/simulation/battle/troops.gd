@@ -119,19 +119,19 @@ func compact_cols(keep: PackedByteArray, cols: int) -> PackedInt32Array:
 		remap[order[ni]] = ni
 	return remap
 
-## Rewrites every column so new index ni holds old soldier order[ni] (order.size() soldiers kept).
+## Rewrites the columns so new index ni holds old soldier order[ni], then drops the rest. order[ni] >= ni
+## always holds for compact_cols (soldiers only move to lower indices), so this copies in place, ascending,
+## and touches only the soldiers that move.
 func _reorder(order: PackedInt32Array) -> void:
 	var m: int = order.size()
-	var cols_i: Array[PackedInt32Array] = [id, x, z, hp, cd, slot, tx, tz, foe, kind, gate]
-	var out: Array[PackedInt32Array] = []
-	for col: PackedInt32Array in cols_i:
-		var nc := PackedInt32Array()
-		nc.resize(m)
-		for ni: int in m:
-			nc[ni] = col[order[ni]]
-		out.append(nc)
-	id = out[0]; x = out[1]; z = out[2]; hp = out[3]; cd = out[4]; slot = out[5]
-	tx = out[6]; tz = out[7]; foe = out[8]; kind = out[9]; gate = out[10]
+	for ni: int in m:
+		var src: int = order[ni]
+		if src == ni:
+			continue
+		id[ni] = id[src]; x[ni] = x[src]; z[ni] = z[src]; hp[ni] = hp[src]; cd[ni] = cd[src]
+		slot[ni] = slot[src]; tx[ni] = tx[src]; tz[ni] = tz[src]; foe[ni] = foe[src]
+		kind[ni] = kind[src]; gate[ni] = gate[src]
+	_resize_all(m)
 
 ## Index of the soldier with this id, or -1. Linear; for tests and rare lookups.
 func index_of(p_id: int) -> int:
