@@ -4,7 +4,7 @@
 - Date: 2026-12-25
 - Owner / reviewers: orchestrator (Claude Code); agy (Gemini Neon) second opinion; pi workers (qwen4, mistral-5-nano)
 - Related: owner feedback 2026-12-25; ADR-0022 (forks), ADR-0014 (per-soldier gates), ADR-0015 (SoA), ADR-0016 (kinds/weapons)
-- Implementation verification: Not started
+- Implementation verification: verified at 6da383a, see docs/evidence/battle-v7-report.md
 
 ## Context and problem
 
