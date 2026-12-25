@@ -34,18 +34,24 @@ static func update(state: BattleState) -> void:
 	_pair(state, by_id)
 	_attack(state, by_id)
 
-## id -> army key over allies and all group soldiers, for partner lookups.
-## Built once per update; ids are unique within a run.
+## id -> army key for partner lookups. Pairs are mutual (both foe columns are set together and
+## clear_foes resets the survivor when a partner leaves), so every looked-up partner has foe != -1:
+## only paired soldiers are indexed (v7 perf). Built once per update; ids are unique within a run.
 static func _index(state: BattleState) -> Dictionary:
 	var by_id: Dictionary = {}
 	var aid: PackedInt32Array = state.allies.id
+	var afoe: PackedInt32Array = state.allies.foe
 	for i: int in aid.size():
-		by_id[aid[i]] = i
+		if afoe[i] != -1:
+			by_id[aid[i]] = i
 	for gi: int in state.groups.size():
-		var gid: PackedInt32Array = state.groups[gi].soldiers.id
+		var t: Troops = state.groups[gi].soldiers
+		var gid: PackedInt32Array = t.id
+		var gfoe: PackedInt32Array = t.foe
 		var base: int = (gi + 1) << INDEX_BITS
 		for i: int in gid.size():
-			by_id[gid[i]] = base | i
+			if gfoe[i] != -1:
+				by_id[gid[i]] = base | i
 	return by_id
 
 ## The army an army key points at.
@@ -63,7 +69,7 @@ static func _hold_pairs(state: BattleState, by_id: Dictionary) -> void:
 	var foe: PackedInt32Array = t.foe
 	for i: int in t.size():
 		# _pairable is false only when the ally has a live partner in the index.
-		if hp[i] <= 0 or _pairable(state, by_id, i):
+		if foe[i] == -1 or hp[i] <= 0 or _pairable(state, by_id, i):
 			continue
 		_target_pair(state, i, by_id[foe[i]])
 
@@ -104,6 +110,9 @@ static func _pair(state: BattleState, by_id: Dictionary) -> void:
 			var aid: int = allies_t.id[ai]
 			allies_t.foe[ai] = g.soldiers.id[ei]
 			g.soldiers.foe[ei] = aid
+			# The index holds paired soldiers only: add the new pair for later groups and attacks.
+			by_id[aid] = akey
+			by_id[g.soldiers.id[ei]] = ekey
 			_target_pair(state, akey, ekey)
 
 ## Alive soldiers of the front row (slot < cols) that may pair (foe == -1, partner

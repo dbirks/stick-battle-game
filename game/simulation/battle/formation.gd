@@ -213,14 +213,19 @@ static func _move_all(t: Troops) -> void:
 	var txs: PackedInt32Array = t.tx
 	var tzs: PackedInt32Array = t.tz
 	var n: int = t.size()
+	var moved: bool = false
 	for i: int in n:
 		var dx: int = txs[i] - xs[i]
+		var dz: int = tzs[i] - zs[i]
+		if dx == 0 and dz == 0:
+			continue  # settled: no writes
+		moved = true
 		if dx > v: dx = v
 		elif dx < -v: dx = -v
 		xs[i] += dx
-		var dz: int = tzs[i] - zs[i]
 		if dz > v: dz = v
 		elif dz < -v: dz = -v
 		zs[i] += dz
-	t.x = xs
-	t.z = zs
+	if moved:
+		t.x = xs
+		t.z = zs
