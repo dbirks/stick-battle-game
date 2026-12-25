@@ -1098,3 +1098,150 @@ func test_frenzy_tint_is_gold_not_orange_red() -> void:
 	var text: String = FileAccess.get_file_as_string(shader.resource_path)
 	assert_true(text.contains("vec3(1.0, 0.745, 0.043)"), "FRENZY tint is #ffbe0b gold-yellow")
 	assert_true(not text.contains("vec3(1.0, 0.42, 0.02)"), "old orange-red FRENZY tint is gone")
+
+
+func _clash_fixture(seed: int, engaged: bool = true) -> BattleWorld:
+	var world: BattleWorld = BattleWorld.new()
+	world.reset(seed, {"allies": 24, "blitz": true, "waves": []})
+	var group: EnemyGroup = EnemyGroup.new(world.state.new_id(), world.state.squad_x,
+			BattleRules.CONTACT_Z, 0, 0, BattleRules.GRUNT)
+	group.engaged = engaged
+	group.mixed = true
+	for i: int in 24:
+		var kind: int = BattleRules.GRUNT
+		if i == 7:
+			kind = BattleRules.BRUTE
+		elif i == 11:
+			kind = BattleRules.GUNNER
+		var offset: Vector2i = Formation.slot_offset(i, 24)
+		group.soldiers.add(world.state.new_id(), group.x + offset.x,
+				group.z + offset.y, BattleRules.KIND_HP[kind], kind)
+	world.state.groups.append(group)
+	return world
+
+
+func test_clash_front_press_and_back_jostle() -> void:
+	var world: BattleWorld = _clash_fixture(151, false)
+	var view: CrowdView = CrowdView.new()
+	view.bind(world)
+	view.refresh([])
+	var ally_base: float = view.ally_mm.buffer[11]
+	var enemy_base: float = view.enemy_mm.buffer[11]
+	world.state.groups[0].engaged = true
+	world.state.tick += 1
+	view.refresh([])
+	assert_true(view._clash_active, "engaged blitz group activates clash view")
+	assert_true(view.ally_mm.buffer[11] < ally_base - 0.01, "ally front presses toward contact")
+	assert_true(view.enemy_mm.buffer[11] > enemy_base + 0.01, "enemy front presses toward allies")
+	var first: Vector2 = view._clash_offset(world.state.allies.id[20], 2, false, 0)
+	world.state.tick += 1
+	var second: Vector2 = view._clash_offset(world.state.allies.id[20], 2, false, 0)
+	assert_true(first.distance_to(second) > 0.0001, "back rows shuffle with simulation tick")
+	assert_eq(view._clash_offset(world.state.allies.id[20], 2, false, 0), second,
+			"clash shuffle is deterministic for id and tick")
+	view.refresh([])
+	var repeat_buffer: PackedFloat32Array = view.ally_mm.buffer.duplicate()
+	view._time += 5.0
+	view.refresh([])
+	assert_eq(view.ally_mm.buffer, repeat_buffer,
+			"clash soldier motion does not depend on render delta")
+	view.free()
+
+
+func test_clash_contact_fx_follow_recent_kill_rate() -> void:
+	var quiet_world: BattleWorld = _clash_fixture(153)
+	var loud_world: BattleWorld = _clash_fixture(153)
+	var quiet: CrowdView = CrowdView.new()
+	var loud: CrowdView = CrowdView.new()
+	quiet.bind(quiet_world)
+	loud.bind(loud_world)
+	quiet.refresh([])
+	loud.refresh([])
+	quiet_world.state.tick = 2
+	loud_world.state.tick = 2
+	quiet.refresh([])
+	var events: Array[Dictionary] = []
+	for id: int in loud_world.state.allies.id:
+		events.append({"type": "kill", "id": id, "team": BattleRules.ALLY, "tick": 2})
+	loud.refresh(events)
+	assert_eq(loud._recent_clash_kills(), 24, "kill history covers the half-second window")
+	assert_true(loud.spark_effects.size() > quiet.spark_effects.size(),
+			"higher recent kill rate produces more contact sparks")
+	assert_true(loud.dust_effects.size() > quiet.dust_effects.size(),
+			"higher recent kill rate produces more contact dust")
+	quiet.free()
+	loud.free()
+
+
+func test_clash_death_knockback_and_big_kind_ring() -> void:
+	var world: BattleWorld = _clash_fixture(155)
+	var view: CrowdView = CrowdView.new()
+	view.bind(world)
+	view.refresh([])
+	var group: EnemyGroup = world.state.groups[0]
+	var ally_id: int = world.state.allies.id[0]
+	var enemy_id: int = group.soldiers.id[0]
+	var brute_id: int = group.soldiers.id[7]
+	var gunner_id: int = group.soldiers.id[11]
+	view.refresh([
+		{"type": "kill", "id": ally_id, "team": BattleRules.ALLY},
+		{"type": "kill", "id": enemy_id, "team": BattleRules.ENEMY},
+		{"type": "kill", "id": brute_id, "team": BattleRules.ENEMY},
+		{"type": "kill", "id": gunner_id, "team": BattleRules.ENEMY},
+	])
+	assert_eq(view.death_effects.size(), 4, "clash kills still spawn deaths without hit events")
+	var ally_death: Dictionary = view.death_effects[0]
+	var enemy_death: Dictionary = view.death_effects[1]
+	var brute_death: Dictionary = view.death_effects[2]
+	assert_true(bool(ally_death["clash"]) and float(ally_death["vz"]) > 0.0,
+			"ally sim -Z knock-back maps to view +Z")
+	assert_true(bool(enemy_death["clash"]) and float(enemy_death["vz"]) < 0.0,
+			"enemy sim +Z knock-back maps to view -Z")
+	assert_true(bool(brute_death["clash"]) and float(brute_death["peak_h"]) < 0.5,
+			"brute clash death uses a low slam arc")
+	assert_true(float(view.death_effects[3]["peak_h"]) > 0.5,
+			"gunner keeps a normal knockback arc rather than a big-kind slam")
+	assert_eq(view.clash_ring_effects.size(), 1, "only the big clash death emits a dust ring")
+	assert_eq(view.death_mm.buffer[17], 1.0, "death shader receives clash pose flag")
+	view.free()
+
+
+func test_breakthrough_surge_and_old_contact_ring() -> void:
+	var world: BattleWorld = _clash_fixture(157)
+	var view: CrowdView = CrowdView.new()
+	view.bind(world)
+	view.refresh([])
+	var old_contact: int = view._clash_contact_z
+	world.state.groups[0].engaged = false
+	world.state.tick += 1
+	view.refresh([])
+	assert_true(not view._clash_active, "clash ended")
+	assert_true(view._surge_amount > 0.0, "winning breakthrough starts a forward surge")
+	assert_eq(view.clash_ring_effects.size(), 1, "breakthrough leaves a ring at old contact")
+	assert_true(absf(float(view.clash_ring_effects[0]["position"].z) + float(old_contact) / 1000.0) < 0.0001,
+			"breakthrough ring uses the old contact line")
+	var material: ShaderMaterial = view.ally_instance.material_override as ShaderMaterial
+	assert_true(absf(float(material.get_shader_parameter("surge")) - view._surge_amount) < 0.0001,
+			"surge shader uniform follows view envelope")
+	world.state.tick += CrowdView.CLASH_SURGE_TICKS
+	view.refresh([])
+	assert_eq(view._surge_amount, 0.0, "surge ends after 0.4 seconds of sim ticks")
+	view.free()
+
+
+func test_mixed_group_uses_soldier_kind_for_gunner_tube() -> void:
+	var world: BattleWorld = _clash_fixture(159, false)
+	var view: CrowdView = CrowdView.new()
+	view.bind(world)
+	view.refresh([])
+	assert_eq(view.tube_mm.visible_instance_count, 1,
+			"mixed group draws a tube only for its gunner soldier")
+	assert_eq(view.health_mm.visible_instance_count, 2,
+			"mixed group health bars use brute and gunner soldier kinds")
+	var buffer: PackedFloat32Array = view.enemy_mm.buffer
+	var gunner_offset: int = 11 * CrowdView.SOLDIER_FLOATS
+	var gunner_scale: float = CrowdView.FIGURE_SCALE * float(BattleRules.KIND_SIZE[BattleRules.GUNNER])
+	var gunner_x: Vector3 = Vector3(buffer[gunner_offset], buffer[gunner_offset + 4], buffer[gunner_offset + 8])
+	assert_true(absf(gunner_x.length() - gunner_scale) < 0.0001,
+			"mixed group gunner keeps its own KIND_SIZE")
+	view.free()

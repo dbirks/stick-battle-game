@@ -37,7 +37,8 @@ vec3 hip_pivot(float part, float enemy) {
 void vertex() {
 	float part = floor(UV.x * 8.0 + 0.5);
 	float enemy = step(0.5, is_enemy);
-	float t = TIME * 8.0 + INSTANCE_CUSTOM.x * TAU;
+	float clash = clamp(INSTANCE_CUSTOM.y, 0.0, 1.0);
+	float t = TIME * 8.0 * (1.0 - 0.25 * clash) + INSTANCE_CUSTOM.x * TAU;
 	float swing = sin(t) * 0.42;
 	if (part >= 2.5 && part < 4.5) {
 		float angle = part < 3.5 ? swing : -swing;
@@ -48,7 +49,7 @@ void vertex() {
 	}
 	if (part < 2.5 || (part > 4.5 && part < 7.5)) {
 		vec3 pivot = vec3(0.0, 0.78, 0.0);
-		VERTEX = rot_x(VERTEX, pivot, -0.12);
+		VERTEX = rot_x(VERTEX, pivot, -0.12 - clash * 0.22);
 		VERTEX = rot_y(VERTEX, pivot, sin(t) * 0.08);
 	}
 	// Death effects may use the armored enemy mesh; keep tier culling safe.

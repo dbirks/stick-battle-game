@@ -56,6 +56,19 @@ const JOSTLE_X: float = 0.10
 const JOSTLE_Z: float = 0.14
 const LEAN_HISTORY_SIZE: int = 32
 const HASH_SALT: int = 0x9E3779B9
+## ADR-0022 crowd clash presentation. These are view-only distances/times; the
+## simulation remains integer and authoritative.
+const CLASH_FRONT_ROWS: int = 2
+const CLASH_PRESS: float = 0.20
+const CLASH_PRESS_BOB: float = 0.035
+const CLASH_BACK_JOSTLE_X: float = 0.055
+const CLASH_BACK_JOSTLE_Z: float = 0.075
+const CLASH_SURGE_TICKS: int = 24
+const CLASH_SURGE_DISTANCE: float = 0.55
+const CLASH_KILL_WINDOW_TICKS: int = 30
+const CLASH_FX_INTERVAL_TICKS: int = 2
+const MAX_CLASH_RINGS: int = 16
+const CLASH_RING_LIFETIME: float = 0.45
 ## TAU / 256: the jostle phases are multiples of this, and a multiply by the
 ## constant beats a divide by 256.0 per soldier (differs by <= 1 ulp).
 const PHASE_UNIT: float = TAU / 256.0
@@ -140,6 +153,7 @@ var death_effects: Array[Dictionary] = []
 var spark_effects: Array[Dictionary] = []
 var muzzle_effects: Array[Dictionary] = []
 var dust_effects: Array[Dictionary] = []
+var clash_ring_effects: Array[Dictionary] = []
 ## ADR-0021: gunner tubes, shell lanes/orbs/markers and burst rings (fixed pools).
 ## frenzy_glow eases 0..1 while state.frenzy_ticks > 0 (tests read it).
 var frenzy_glow: float = 0.0
@@ -182,6 +196,7 @@ var _evt_gate_losses: Dictionary = {}
 var _evt_hit_targets: Dictionary = {}
 var _evt_melee_targets: Dictionary = {}
 var _evt_shot_owners: Dictionary = {}
+var _evt_clash_kills: Dictionary = {}
 var _expired_ids: Array[int] = []
 var _initialized: bool = false
 var _prev_squad_x: int = 0
@@ -246,6 +261,21 @@ var _prev_enemy_zs: PackedInt32Array = PackedInt32Array()
 var _prev_enemy_kinds: PackedInt32Array = PackedInt32Array()
 var _prev_ally_count: int = 0
 var _prev_enemy_count: int = 0
+## ADR-0022 view state. Kill history is a 30-tick ring, so density follows the
+## last half second of simulation time rather than rendered frame rate.
+var _clash_active: bool = false
+var _prev_clash_active: bool = false
+var _events_clash: bool = false
+var _clash_contact_x: int = BattleRules.START_X
+var _clash_contact_z: int = BattleRules.CONTACT_Z / 2
+var _clash_min_x: int = 0
+var _clash_max_x: int = 0
+var _clash_overlap: bool = false
+var _clash_kill_ticks: PackedInt32Array = PackedInt32Array()
+var _clash_kill_counts: PackedInt32Array = PackedInt32Array()
+var _last_clash_fx_tick: int = -1
+var _surge_start_tick: int = -1
+var _surge_amount: float = 0.0
 
 static var _radial_texture_cache: ImageTexture
 static var _hazard_texture_cache: ImageTexture
@@ -278,6 +308,7 @@ func bind(world: BattleWorld) -> void:
 	_lane_scroll = 0.0
 	frenzy_glow = 0.0
 	_clear_previous()
+	_reset_clash_state()
 	_init_constants()
 	_clear_instances()
 	var ally_mesh: ArrayMesh = StickMesh.build_ally()
@@ -544,10 +575,14 @@ func refresh(events: Array[Dictionary]) -> void:
 	_advance_muzzles()
 	_advance_dust()
 	_advance_bursts(delta)
+	_advance_clash_rings(delta)
 	_advance_cancelling(delta)
 	_update_squad_lean()
 	_update_frenzy(delta)
+	_update_clash(events)
+	_update_clash_shader()
 	_process_events(events)
+	_emit_clash_fx(events)
 	_emit_marching_dust()
 	_write_allies(ally_mm)
 	_write_enemies(enemy_mm)
@@ -591,12 +626,160 @@ func on_restart() -> void:
 	if _ally_material != null:
 		_ally_material.set_shader_parameter("squad_lean", 0.0)
 		_ally_material.set_shader_parameter("frenzy_glow", 0.0)
+		_ally_material.set_shader_parameter("surge", 0.0)
 	_clear_previous()
+	_reset_clash_state()
 
 
 func _clear_previous() -> void:
 	_prev_ally_count = 0
 	_prev_enemy_count = 0
+
+
+func _reset_clash_state() -> void:
+	_clash_active = _world != null and _world.state.clashing()
+	_prev_clash_active = false
+	_events_clash = _clash_active
+	_clash_contact_x = _world.state.squad_x if _world != null else BattleRules.START_X
+	_clash_contact_z = BattleRules.CONTACT_Z / 2
+	_clash_min_x = 0
+	_clash_max_x = 0
+	_clash_overlap = false
+	_clash_kill_ticks.resize(CLASH_KILL_WINDOW_TICKS)
+	_clash_kill_ticks.fill(-1)
+	_clash_kill_counts.resize(CLASH_KILL_WINDOW_TICKS)
+	_clash_kill_counts.fill(0)
+	_last_clash_fx_tick = -1
+	_surge_start_tick = -1
+	_surge_amount = 0.0
+	clash_ring_effects.clear()
+	if _ally_material != null:
+		_ally_material.set_shader_parameter("surge", 0.0)
+
+
+## Observe the transition before writing this frame. A kill on the last clash
+## tick still belongs to the clash even though remove_dead has already removed
+## its group and clashing() is now false.
+func _update_clash(events: Array[Dictionary]) -> void:
+	var current: bool = _world.state.clashing()
+	_events_clash = _clash_active or current
+	_record_clash_kills(events)
+	if _clash_active and not current and not _world.state.allies.is_empty():
+		_surge_start_tick = _world.state.tick
+		_spawn_clash_ring(_clash_contact_x, _clash_contact_z, 1.0)
+	_clash_active = current
+	if current:
+		_update_clash_contact()
+	_update_surge()
+
+
+func _update_surge() -> void:
+	if _surge_start_tick < 0:
+		_surge_amount = 0.0
+		return
+	var elapsed: int = _world.state.tick - _surge_start_tick
+	if elapsed < 0 or elapsed >= CLASH_SURGE_TICKS:
+		_surge_start_tick = -1
+		_surge_amount = 0.0
+		return
+	var progress: float = float(elapsed) / float(CLASH_SURGE_TICKS)
+	# A non-zero opening pose makes the surge readable on the transition frame;
+	# the tail returns exactly to zero after 0.4 s at 60 simulation ticks/s.
+	_surge_amount = (1.0 - progress) * sin(PI * (0.12 + 0.88 * progress))
+
+
+func _update_clash_shader() -> void:
+	if _ally_material != null:
+		_ally_material.set_shader_parameter("surge", _surge_amount)
+
+
+## Find the actual overlap of the two front rows. Only this O(front width)
+## pass feeds the contact-line effects; the full armies are already walked by
+## the regular MultiMesh writers.
+func _update_clash_contact() -> void:
+	var allies: Troops = _world.state.allies
+	var ally_cols: int = Formation.cols_for(allies.size())
+	var ally_front: int = mini(ally_cols, allies.size())
+	var ally_min: int = BattleRules.TRACK_W
+	var ally_max: int = 0
+	var ally_front_z: int = BattleRules.ALLY_FRONT_Z
+	if ally_front > 0:
+		ally_front_z = allies.z[0]
+		ally_min = allies.x[0]
+		ally_max = allies.x[0]
+		for i: int in range(1, ally_front):
+			ally_min = mini(ally_min, allies.x[i])
+			ally_max = maxi(ally_max, allies.x[i])
+	var enemy_min: int = BattleRules.TRACK_W
+	var enemy_max: int = 0
+	var enemy_front_z: int = BattleRules.CONTACT_Z
+	var found_enemy: bool = false
+	for group: EnemyGroup in _world.state.groups:
+		if not group.engaged:
+			continue
+		var soldiers: Troops = group.soldiers
+		var cols: int = Formation.cols_for(soldiers.size())
+		var front: int = mini(cols, soldiers.size())
+		if front <= 0:
+			continue
+		if not found_enemy:
+			enemy_front_z = soldiers.z[0]
+			found_enemy = true
+		var group_min: int = soldiers.x[0]
+		var group_max: int = soldiers.x[0]
+		for i: int in range(1, front):
+			group_min = mini(group_min, soldiers.x[i])
+			group_max = maxi(group_max, soldiers.x[i])
+		enemy_min = mini(enemy_min, group_min)
+		enemy_max = maxi(enemy_max, group_max)
+	_clash_contact_z = clampi((ally_front_z + enemy_front_z) / 2,
+			BattleRules.ALLY_FRONT_Z, BattleRules.CONTACT_Z)
+	if ally_front <= 0 or not found_enemy:
+		_clash_overlap = false
+		return
+	var overlap_min: int = maxi(ally_min, enemy_min)
+	var overlap_max: int = mini(ally_max, enemy_max)
+	_clash_overlap = overlap_min <= overlap_max
+	if _clash_overlap:
+		_clash_min_x = overlap_min
+		_clash_max_x = overlap_max
+		_clash_contact_x = (overlap_min + overlap_max) / 2
+	else:
+		# Keep a useful old contact position for the breakthrough ring even if
+		# the last frame's fronts did not overlap.
+		_clash_contact_x = clampi(_world.state.squad_x, ally_min, ally_max)
+
+
+func _record_clash_kills(events: Array[Dictionary]) -> void:
+	if not _events_clash:
+		return
+	var now: int = _world.state.tick
+	var oldest: int = now - CLASH_KILL_WINDOW_TICKS + 1
+	for event: Dictionary in events:
+		if String(event.get("type", "")) != "kill":
+			continue
+		var event_tick: int = int(event.get("tick", now))
+		if event_tick < oldest or event_tick > now:
+			continue
+		var slot: int = event_tick % CLASH_KILL_WINDOW_TICKS
+		if _clash_kill_ticks[slot] != event_tick:
+			_clash_kill_ticks[slot] = event_tick
+			_clash_kill_counts[slot] = 0
+		_clash_kill_counts[slot] += 1
+
+
+func _recent_clash_kills() -> int:
+	var now: int = _world.state.tick
+	var oldest: int = now - CLASH_KILL_WINDOW_TICKS + 1
+	var total: int = 0
+	for i: int in CLASH_KILL_WINDOW_TICKS:
+		var event_tick: int = _clash_kill_ticks[i]
+		if event_tick >= oldest and event_tick <= now:
+			total += _clash_kill_counts[i]
+		elif event_tick >= 0:
+			_clash_kill_ticks[i] = -1
+			_clash_kill_counts[i] = 0
+	return total
 
 
 func _cache_previous() -> void:
@@ -636,6 +819,7 @@ func _cache_previous() -> void:
 			_prev_enemy_kinds[offset] = kinds[i]
 			offset += 1
 	_prev_enemy_count = enemy_count
+	_prev_clash_active = _clash_active
 
 
 func _basis_floats(team: int) -> PackedFloat32Array:
@@ -701,6 +885,47 @@ func _jostle(id: int) -> Vector2:
 	return Vector2(JOSTLE_X * sin(_time * r1 + p1), JOSTLE_Z * sin(_time * r2 + p2))
 
 
+## View-space push toward the contact line. The z clamp keeps paired fronts
+## from crossing the contact line when a melee pair is already close.
+func _clash_offset(id: int, row: int, enemy: bool, z: int) -> Vector2:
+	if not _clash_active:
+		return Vector2.ZERO
+	var h: int = _id_hash(id, HASH_SALT)
+	var phase: float = PHASE_UNIT * float((h >> 16) & 255)
+	var t: float = float(_world.state.tick) / 60.0
+	if row >= CLASH_FRONT_ROWS:
+		return Vector2(
+			CLASH_BACK_JOSTLE_X * sin(t * 3.1 + phase),
+			CLASH_BACK_JOSTLE_Z * cos(t * 2.7 + phase * 1.3))
+	var frontness: float = 1.0 - float(row) * 0.35
+	var pulse: float = 0.5 + 0.5 * sin(t * TAU * 2.0 + phase)
+	var press: float = CLASH_PRESS * (0.65 + 0.35 * pulse) * frontness
+	var bob: float = CLASH_PRESS_BOB * sin(t * TAU * 3.0 + phase) * frontness
+	var offset: Vector2 = Vector2(
+		0.025 * sin(t * TAU * 1.5 + phase),
+		(-press if not enemy else press) + bob)
+	var base_z: float = -float(z) / 1000.0
+	var contact_z: float = -float(BattleRules.CONTACT_Z) / 2000.0
+	var desired_z: float = base_z + offset.y
+	if not enemy:
+		desired_z = maxf(desired_z, contact_z - 0.02)
+	else:
+		desired_z = minf(desired_z, contact_z + 0.02)
+	offset.y = desired_z - base_z
+	return offset
+
+
+## Local -Z is forward for both mesh orientations (the enemy basis is yawed).
+func _clash_lean(id: int, row: int) -> float:
+	if not _clash_active or row >= CLASH_FRONT_ROWS:
+		return 0.0
+	var h: int = _id_hash(id, HASH_SALT)
+	var phase: float = PHASE_UNIT * float((h >> 16) & 255)
+	var t: float = float(_world.state.tick) / 60.0
+	var frontness: float = 1.0 - float(row) * 0.35
+	return -0.22 * frontness * (0.8 + 0.2 * sin(t * TAU * 2.0 + phase))
+
+
 func _charge_weave(id: int) -> float:
 	var h: int = _id_hash(id, 0)
 	var p1: float = TAU * float((h >> 16) & 255) / 256.0
@@ -748,6 +973,8 @@ func _process_events(events: Array[Dictionary]) -> void:
 		_evt_melee_targets.clear()
 	if not _evt_shot_owners.is_empty():
 		_evt_shot_owners.clear()
+	if not _evt_clash_kills.is_empty():
+		_evt_clash_kills.clear()
 	for event: Dictionary in events:
 		var event_type: String = String(event.get("type", ""))
 		if event_type == "hit" or event_type == "melee_hit":
@@ -762,6 +989,8 @@ func _process_events(events: Array[Dictionary]) -> void:
 			var id: int = int(event.get("id", -1))
 			if id >= 0:
 				_evt_killed[id] = int(event.get("team", BattleRules.ALLY))
+				if _events_clash:
+					_evt_clash_kills[id] = true
 		elif event_type == "gate_loss":
 			var id: int = int(event.get("id", -1))
 			if id >= 0:
@@ -806,15 +1035,18 @@ func _spawn_deaths(events: Dictionary, gate_loss: bool) -> void:
 	for i: int in _prev_ally_count:
 		var id: int = _prev_ally_ids[i]
 		if events.has(id):
-			_spawn_death(id, _prev_ally_xs[i], _prev_ally_zs[i], int(events[id]), BattleRules.GRUNT, gate_loss)
+			var clash: bool = not gate_loss and _evt_clash_kills.has(id)
+			_spawn_death(id, _prev_ally_xs[i], _prev_ally_zs[i], int(events[id]), BattleRules.GRUNT, gate_loss, clash)
 	for i: int in _prev_enemy_count:
 		var id: int = _prev_enemy_ids[i]
 		if events.has(id):
 			var kind: int = clampi(_prev_enemy_kinds[i], 0, BattleRules.KIND_SIZE.size() - 1)
-			_spawn_death(id, _prev_enemy_xs[i], _prev_enemy_zs[i], int(events[id]), kind, gate_loss)
+			var clash: bool = not gate_loss and _evt_clash_kills.has(id)
+			_spawn_death(id, _prev_enemy_xs[i], _prev_enemy_zs[i], int(events[id]), kind, gate_loss, clash)
 
 
-func _spawn_death(id: int, x: int, z: int, team: int, kind: int, gate_loss: bool) -> void:
+func _spawn_death(id: int, x: int, z: int, team: int, kind: int, gate_loss: bool,
+		clash: bool = false) -> void:
 	while death_effects.size() >= MAX_DEATHS:
 		death_effects.pop_front()
 	var side: float = -1.0 if id % 2 == 0 else 1.0
@@ -825,7 +1057,25 @@ func _spawn_death(id: int, x: int, z: int, team: int, kind: int, gate_loss: bool
 		kick *= 0.65
 	var direction: float = 1.0 if team == BattleRules.ALLY else -1.0
 	var drift: float = (0.35 + float((id * 7) % 5) * 0.1) * direction
+	var clash_knockback: bool = clash and not gate_loss
+	if clash_knockback:
+		# Simulation knock-back is ally -Z / enemy +Z. View z is negated by
+		# _map_position(), so the stored view drift has the opposite sign.
+		var sim_back: float = -1.0 if team == BattleRules.ALLY else 1.0
+		direction = -sim_back
+		drift = (0.85 + float((id * 7) % 5) * 0.12) * direction
+		peak_h = 1.0 + float((id * 17) % 7) * 0.06
+		kick *= 1.15
+		if kind >= BattleRules.BRUTE and kind <= BattleRules.BOSS:
+			# Heavy bodies have a low, fast slam instead of a long floaty arc.
+			peak_h = 0.24 + float((id * 17) % 5) * 0.04
+			drift *= 0.55
 	var pitch_direction: float = 1.0 if id % 2 == 0 else -1.0
+	var pitch: float = (1.2 + float((id * 11) % 5) * 0.3) * pitch_direction
+	var roll: float = (0.9 + float((id * 19) % 5) * 0.25) * -pitch_direction
+	if clash_knockback:
+		pitch *= 1.35
+		roll *= 1.25
 	death_effects.append({
 		"id": id,
 		"position": _map_position(x, z),
@@ -834,12 +1084,15 @@ func _spawn_death(id: int, x: int, z: int, team: int, kind: int, gate_loss: bool
 		"age": 0.0,
 		"phase": float((id * 37) % 100) / 100.0,
 		"gate_loss": gate_loss,
+		"clash": clash_knockback,
 		"vx": side * kick,
 		"vz": drift,
 		"peak_h": peak_h,
-		"pitch": (1.2 + float((id * 11) % 5) * 0.3) * pitch_direction,
-		"roll": (0.9 + float((id * 19) % 5) * 0.25) * -pitch_direction,
+		"pitch": pitch,
+		"roll": roll,
 	})
+	if clash_knockback and kind >= BattleRules.BRUTE and kind <= BattleRules.BOSS:
+		_spawn_clash_ring(x, z, 0.42 * float(BattleRules.KIND_SIZE[kind]))
 
 
 func _spawn_sparks(hit_targets: Dictionary, melee_targets: Dictionary) -> void:
@@ -975,6 +1228,7 @@ func _write_allies(mm: MultiMesh) -> void:
 	var zs: PackedInt32Array = soldiers.z
 	var foes: PackedInt32Array = soldiers.foe
 	var count: int = soldiers.size()
+	var cols: int = Formation.cols_for(count)
 	var needed: int = count * SOLDIER_FLOATS
 	var scratch: PackedFloat32Array = _grow_plain(_scratch_ally, needed)
 	var required_offsets: int = count * 2
@@ -986,18 +1240,27 @@ func _write_allies(mm: MultiMesh) -> void:
 	var has_fx: bool = not _hit_fx.is_empty()
 	var has_pops: bool = not _spawn_pops.is_empty()
 	var organic_offsets: PackedFloat32Array = _organic_offsets
+	var motion_time: float = float(_world.state.tick) / 60.0 if _clash_active else _time
 	var offset: int = 0
 	for i: int in count:
 		var id: int = ids[i]
+		var row: int = i / cols
+		var clash_rewrite: bool = (_clash_active or _prev_clash_active) and row < CLASH_FRONT_ROWS
 		# Inline _jostle() from the id hash; shadows reuse these exact offsets.
 		var h0: int = _id_hash(id, 0)
-		var jx: float = JOSTLE_X * sin(_time * (0.6 + float(h0 & 255) * (0.8 / 255.0))
+		var jx: float = JOSTLE_X * sin(motion_time * (0.6 + float(h0 & 255) * (0.8 / 255.0))
 				+ PHASE_UNIT * float((h0 >> 16) & 255))
-		var jz: float = JOSTLE_Z * sin(_time * (0.6 + float((h0 >> 8) & 255) * (0.8 / 255.0))
+		var jz: float = JOSTLE_Z * sin(motion_time * (0.6 + float((h0 >> 8) & 255) * (0.8 / 255.0))
 				+ PHASE_UNIT * float((h0 >> 24) & 255))
+		if _clash_active:
+			var push: Vector2 = _clash_offset(id, row, false, zs[i])
+			jx += push.x
+			jz += push.y
+		if _surge_amount > 0.0:
+			jz -= _surge_amount * CLASH_SURGE_DISTANCE
 		organic_offsets[i * 2] = jx
 		organic_offsets[i * 2 + 1] = jz
-		var rewrite_static: bool = i >= _prev_ally_count
+		var rewrite_static: bool = i >= _prev_ally_count or clash_rewrite
 		if not rewrite_static:
 			rewrite_static = _prev_ally_ids[i] != id
 		if rewrite_static:
@@ -1006,16 +1269,22 @@ func _write_allies(mm: MultiMesh) -> void:
 			var cy: float = cos(hashed_yaw)
 			var sy: float = sin(hashed_yaw)
 			var y_scale: float = FIGURE_SCALE * (0.94 + float((h1 >> 21) & 255) * (0.12 / 255.0))
-			scratch[offset + 0] = cy * FIGURE_SCALE
-			scratch[offset + 1] = 0.0
-			scratch[offset + 2] = sy * FIGURE_SCALE
-			scratch[offset + 4] = 0.0
-			scratch[offset + 5] = y_scale
-			scratch[offset + 6] = 0.0
-			scratch[offset + 7] = 0.0
-			scratch[offset + 8] = -sy * FIGURE_SCALE
-			scratch[offset + 9] = 0.0
-			scratch[offset + 10] = cy * FIGURE_SCALE
+			var lean: float = _clash_lean(id, row) if clash_rewrite else 0.0
+			if absf(lean) > 0.0001:
+				var lean_basis: Basis = Basis(Vector3.UP, hashed_yaw) * Basis(Vector3.RIGHT, lean) \
+						* Basis.from_scale(Vector3(FIGURE_SCALE, y_scale, FIGURE_SCALE))
+				_write_basis_transform(scratch, offset, lean_basis, Vector3.ZERO)
+			else:
+				scratch[offset + 0] = cy * FIGURE_SCALE
+				scratch[offset + 1] = 0.0
+				scratch[offset + 2] = sy * FIGURE_SCALE
+				scratch[offset + 4] = 0.0
+				scratch[offset + 5] = y_scale
+				scratch[offset + 6] = 0.0
+				scratch[offset + 7] = 0.0
+				scratch[offset + 8] = -sy * FIGURE_SCALE
+				scratch[offset + 9] = 0.0
+				scratch[offset + 10] = cy * FIGURE_SCALE
 			scratch[offset + 12] = color[0]
 			scratch[offset + 13] = color[1]
 			scratch[offset + 14] = color[2]
@@ -1025,7 +1294,9 @@ func _write_allies(mm: MultiMesh) -> void:
 		scratch[offset + 11] = -float(zs[i]) * 0.001 + jz
 		var fx: int = int(_hit_fx.get(id, 0)) if has_fx else 0
 		var attack: float = 0.0
-		if foes[i] >= 0:
+		if _clash_active:
+			attack = 1.0
+		elif foes[i] >= 0:
 			attack = 1.0
 		elif (fx >> 8) > 0:
 			attack = -float(fx >> 8) / float(RECOIL_FRAMES)
@@ -1066,6 +1337,7 @@ func _write_enemies(mm: MultiMesh) -> void:
 	if _organic_offsets.size() < required_offsets:
 		_organic_offsets.resize(required_offsets)
 	var organic_offsets: PackedFloat32Array = _organic_offsets
+	var motion_time: float = float(_world.state.tick) / 60.0 if _clash_active else _time
 	var enemy_index: int = 0
 	var offset: int = 0
 	for group: EnemyGroup in _world.state.groups:
@@ -1076,21 +1348,30 @@ func _write_enemies(mm: MultiMesh) -> void:
 		var foes: PackedInt32Array = soldiers.foe
 		var kinds: PackedInt32Array = soldiers.kind
 		var group_weaving: bool = not group.engaged
+		var group_clash: bool = _clash_active and group.engaged
+		var cols: int = Formation.cols_for(soldiers.size())
 		for i: int in soldiers.size():
 			var id: int = ids[i]
 			var kind: int = clampi(kinds[i], 0, last_kind)
+			var row: int = i / cols
+			var clash_rewrite: bool = (_clash_active or _prev_clash_active) and group.engaged \
+					and row < CLASH_FRONT_ROWS
 			var cache_index: int = ally_count + enemy_index
 			# Inline _enemy_offset() from the id hash; shadows reuse these offsets.
 			var h0: int = _id_hash(id, 0)
 			var weave_phase: float = PHASE_UNIT * float((h0 >> 16) & 255)
-			var jx: float = JOSTLE_X * sin(_time * (0.6 + float(h0 & 255) * (0.8 / 255.0)) + weave_phase)
-			var jz: float = JOSTLE_Z * sin(_time * (0.6 + float((h0 >> 8) & 255) * (0.8 / 255.0))
+			var jx: float = JOSTLE_X * sin(motion_time * (0.6 + float(h0 & 255) * (0.8 / 255.0)) + weave_phase)
+			var jz: float = JOSTLE_Z * sin(motion_time * (0.6 + float((h0 >> 8) & 255) * (0.8 / 255.0))
 					+ PHASE_UNIT * float((h0 >> 24) & 255))
 			if kind >= BattleRules.BRUTE:
 				jx *= 0.5
 				jz *= 0.5
 			elif kind == BattleRules.GRUNT and foes[i] < 0 and group_weaving:
-				jx += 0.18 * sin(_time * 2.2 + weave_phase)
+				jx += 0.18 * sin(motion_time * 2.2 + weave_phase)
+			if group_clash:
+				var push: Vector2 = _clash_offset(id, row, true, zs[i])
+				jx += push.x
+				jz += push.y
 			organic_offsets[cache_index * 2] = jx
 			organic_offsets[cache_index * 2 + 1] = jz
 			var enemy_slot: int = enemy_index
@@ -1098,7 +1379,7 @@ func _write_enemies(mm: MultiMesh) -> void:
 			var flash: float = 0.0
 			if has_fx:
 				flash = float(int(_hit_fx.get(id, 0)) & 0xFF) / float(HIT_FLASH_FRAMES)
-			var rewrite_static: bool = kind >= BattleRules.BRUTE or enemy_slot >= _prev_enemy_count
+			var rewrite_static: bool = kind >= BattleRules.BRUTE or enemy_slot >= _prev_enemy_count or clash_rewrite
 			if not rewrite_static:
 				rewrite_static = _prev_enemy_ids[enemy_slot] != id or _prev_enemy_kinds[enemy_slot] != kind
 			if rewrite_static:
@@ -1120,16 +1401,22 @@ func _write_enemies(mm: MultiMesh) -> void:
 					y_scale *= GUNNER_CROUCH_SCALE
 				var x_scale: float = base_scale * xz_scale
 				var y_scale_final: float = base_scale * y_scale
-				scratch[offset + 0] = cy * x_scale
-				scratch[offset + 1] = 0.0
-				scratch[offset + 2] = sy * x_scale
-				scratch[offset + 4] = 0.0
-				scratch[offset + 5] = y_scale_final
-				scratch[offset + 6] = 0.0
-				scratch[offset + 7] = 0.0
-				scratch[offset + 8] = -sy * x_scale
-				scratch[offset + 9] = 0.0
-				scratch[offset + 10] = cy * x_scale
+				var lean: float = _clash_lean(id, row) if group_clash and row < CLASH_FRONT_ROWS else 0.0
+				if absf(lean) > 0.0001:
+					var lean_basis: Basis = Basis(Vector3.UP, PI + hashed_yaw) * Basis(Vector3.RIGHT, lean) \
+							* Basis.from_scale(Vector3(x_scale, y_scale_final, x_scale))
+					_write_basis_transform(scratch, offset, lean_basis, Vector3.ZERO)
+				else:
+					scratch[offset + 0] = cy * x_scale
+					scratch[offset + 1] = 0.0
+					scratch[offset + 2] = sy * x_scale
+					scratch[offset + 4] = 0.0
+					scratch[offset + 5] = y_scale_final
+					scratch[offset + 6] = 0.0
+					scratch[offset + 7] = 0.0
+					scratch[offset + 8] = -sy * x_scale
+					scratch[offset + 9] = 0.0
+					scratch[offset + 10] = cy * x_scale
 				var color: PackedFloat32Array = _enemy_colors[kind]
 				scratch[offset + 12] = color[0]
 				scratch[offset + 13] = color[1]
@@ -1139,7 +1426,7 @@ func _write_enemies(mm: MultiMesh) -> void:
 				scratch[offset + 19] = _enemy_tier(kind)
 			scratch[offset + 3] = float(xs[i] - BattleRules.START_X) * 0.001 + jx
 			scratch[offset + 11] = -float(zs[i]) * 0.001 + jz
-			scratch[offset + 17] = 1.0 if foes[i] >= 0 else 0.0
+			scratch[offset + 17] = 1.0 if group_clash or foes[i] >= 0 else 0.0
 			scratch[offset + 18] = flash
 			offset += SOLDIER_FLOATS
 	_organic_offsets = organic_offsets
@@ -1362,7 +1649,7 @@ func _write_deaths() -> void:
 		scratch[offset + 14] = color.b
 		scratch[offset + 15] = color.a
 		scratch[offset + 16] = float(effect["phase"])
-		scratch[offset + 17] = 0.0
+		scratch[offset + 17] = 1.0 if bool(effect.get("clash", false)) else 0.0
 		scratch[offset + 18] = 0.0
 		scratch[offset + 19] = _enemy_tier(kind) if team == BattleRules.ENEMY else 0.0
 		offset += SOLDIER_FLOATS
@@ -1390,6 +1677,8 @@ func _write_sparks() -> void:
 	for effect: Dictionary in spark_effects:
 		var progress: float = clampf(float(effect["frames"]) / float(SPARK_FRAMES), 0.0, 1.0)
 		var size: float = SPARK_SIZE_START + (SPARK_SIZE_END - SPARK_SIZE_START) * progress
+		if bool(effect.get("clash", false)):
+			size *= 1.8
 		var width: float = size * 0.22
 		var basis: PackedFloat32Array = effect["basis"]
 		var origin: Vector3 = effect["position"]
@@ -1486,6 +1775,81 @@ func _advance_dust() -> void:
 		index -= 1
 
 
+## ADR-0022 contact-line brawl FX. The fixed dust/spark pools are shared with
+## the older effects; no nodes or per-soldier effect objects are created here.
+func _emit_clash_fx(events: Array[Dictionary]) -> void:
+	if not _clash_active or not _clash_overlap:
+		return
+	var now: int = _world.state.tick
+	if now == _last_clash_fx_tick and events.is_empty():
+		return
+	if _last_clash_fx_tick >= 0 and now != _last_clash_fx_tick \
+			and now - _last_clash_fx_tick < CLASH_FX_INTERVAL_TICKS:
+		return
+	_last_clash_fx_tick = now
+	var recent: int = _recent_clash_kills()
+	var heat: float = clampf(float(recent) / 24.0, 0.0, 1.0)
+	var dust_count: int = 3 + int(heat * 8.0)
+	var spark_count: int = 2 + int(heat * 8.0)
+	var span: int = maxi(0, _clash_max_x - _clash_min_x)
+	for n: int in dust_count:
+		var h: int = _id_hash(now * 131 + n * 37, HASH_SALT)
+		var x: int = _clash_min_x + h % (span + 1)
+		var z_offset: int = int((h >> 8) & 255) % 161 - 80
+		var z: int = clampi(_clash_contact_z + z_offset, BattleRules.ALLY_FRONT_Z, BattleRules.CONTACT_Z)
+		_emit_dust(x, z, 0.75 + 0.45 * heat, false, true)
+	for n: int in spark_count:
+		var h: int = _id_hash(now * 197 + n * 53, HASH_SALT)
+		var x: int = _clash_min_x + h % (span + 1)
+		var z_offset: int = int((h >> 16) & 255) % 121 - 60
+		var z: int = clampi(_clash_contact_z + z_offset, BattleRules.ALLY_FRONT_Z, BattleRules.CONTACT_Z)
+		_spawn_clash_spark(x, z, n)
+
+
+func _spawn_clash_spark(x: int, z: int, salt: int) -> void:
+	while spark_effects.size() >= MAX_SPARKS:
+		spark_effects.pop_front()
+	var h: int = _id_hash(x + _world.state.tick * 17 + salt * 31, HASH_SALT)
+	var angle: float = TAU * float(h & 255) / 256.0
+	var position: Vector3 = _map_position(x, z)
+	position.y = 0.35 + float((h >> 8) & 255) / 255.0 * 0.35
+	spark_effects.append({
+		"position": position,
+		"frames": 0,
+		"basis": _basis_to_floats(Basis(Vector3.BACK, angle)),
+		"melee": false,
+		"clash": true,
+	})
+
+
+func _spawn_clash_ring(x: int, z: int, size: float) -> void:
+	while clash_ring_effects.size() >= MAX_CLASH_RINGS:
+		clash_ring_effects.pop_front()
+	var position: Vector3 = _map_position(x, z)
+	position.y = 0.06
+	clash_ring_effects.append({"position": position, "age": 0.0, "size": size})
+	# A ring alone is hidden by the crowd at gameplay distance; a few rising
+	# puffs make the same impact readable without adding another draw pool.
+	var spread: int = int(180.0 * size)
+	for n: int in 3:
+		var h: int = _id_hash(x + z + n * 97, HASH_SALT)
+		var px: int = x + int(h & 255) * spread / 255 - spread / 2
+		var pz: int = z + int((h >> 8) & 255) * spread / 255 - spread / 2
+		pz = clampi(pz, BattleRules.ALLY_FRONT_Z, BattleRules.CONTACT_Z)
+		_emit_dust(px, pz, 0.65 + size * 0.35, false, true)
+
+
+func _advance_clash_rings(delta: float) -> void:
+	var index: int = clash_ring_effects.size() - 1
+	while index >= 0:
+		var age: float = float(clash_ring_effects[index]["age"]) + delta
+		if age < CLASH_RING_LIFETIME:
+			clash_ring_effects[index]["age"] = age
+		else:
+			clash_ring_effects.remove_at(index)
+		index -= 1
+
+
 func _emit_marching_dust() -> void:
 	_dust_frame += 1
 	var allies: Troops = _world.state.allies
@@ -1508,16 +1872,27 @@ func _emit_marching_dust() -> void:
 					_emit_dust(xs[i], zs[i], float(BattleRules.KIND_SIZE[kind]), false)
 
 
-func _emit_dust(x: int, z: int, size: float, behind: bool) -> void:
+func _emit_dust(x: int, z: int, size: float, behind: bool, vertical: bool = false) -> void:
 	while dust_effects.size() >= MAX_DUST:
 		dust_effects.pop_front()
 	var position: Vector3 = _map_position(x, z)
-	position.y = 0.035
-	if behind:
-		position.z += 0.22 * size
-	var basis: PackedFloat32Array = _flat_basis_floats(0.18 * size, 0.12 * size)
-	var drift: Vector3 = Vector3(0.0, 0.12, 0.08 if behind else 0.0)
-	dust_effects.append({"position": position, "frames": 0, "basis": basis, "drift": drift})
+	var basis: PackedFloat32Array
+	var drift: Vector3
+	var alpha: float = DUST_ALPHA
+	if vertical:
+		# A camera-facing puff stays visible above the crowded contact line.
+		position.y = 0.16 + 0.08 * size
+		basis = _basis_to_floats(Basis.from_scale(Vector3(0.44 * size, 0.44 * size, 1.0)))
+		drift = Vector3(0.0, 0.18, 0.03)
+		alpha = 0.62
+	else:
+		position.y = 0.035
+		if behind:
+			position.z += 0.22 * size
+		basis = _flat_basis_floats(0.18 * size, 0.12 * size)
+		drift = Vector3(0.0, 0.12, 0.08 if behind else 0.0)
+	dust_effects.append({"position": position, "frames": 0, "basis": basis,
+			"drift": drift, "alpha": alpha})
 
 
 func _write_dust() -> void:
@@ -1542,7 +1917,7 @@ func _write_dust() -> void:
 		scratch[offset + 9] *= expansion
 		scratch[offset + 10] *= expansion
 		var color: Color = DUST_COLOR
-		color.a = DUST_ALPHA * (1.0 - progress)
+		color.a = float(effect.get("alpha", DUST_ALPHA)) * (1.0 - progress)
 		scratch[offset + 12] = color.r
 		scratch[offset + 13] = color.g
 		scratch[offset + 14] = color.b
@@ -1658,8 +2033,10 @@ static func lane_proximity(z: int, far_z: int) -> float:
 func _write_gunner_tubes(mm: MultiMesh) -> void:
 	var count: int = 0
 	for group: EnemyGroup in _world.state.groups:
-		if group.kind == BattleRules.GUNNER:
-			count += group.soldiers.size()
+		var kinds: PackedInt32Array = group.soldiers.kind
+		for i: int in group.soldiers.size():
+			if kinds[i] == BattleRules.GUNNER:
+				count += 1
 	var scratch: PackedFloat32Array = _grow_plain(_scratch_tubes, count * QUAD_FLOATS)
 	mm.instance_count = count
 	mm.visible_instance_count = count
@@ -1667,12 +2044,13 @@ func _write_gunner_tubes(mm: MultiMesh) -> void:
 		var squad_x: int = _world.state.squad_x
 		var offset: int = 0
 		for group: EnemyGroup in _world.state.groups:
-			if group.kind != BattleRules.GUNNER:
-				continue
 			var soldiers: Troops = group.soldiers
 			var xs: PackedInt32Array = soldiers.x
 			var zs: PackedInt32Array = soldiers.z
+			var kinds: PackedInt32Array = soldiers.kind
 			for i: int in soldiers.size():
+				if kinds[i] != BattleRules.GUNNER:
+					continue
 				var yaw: float = atan2(float(squad_x - xs[i]), float(zs[i]))
 				var sin_yaw: float = sin(yaw)
 				var cos_yaw: float = cos(yaw)
@@ -1882,7 +2260,8 @@ func _advance_cancelling(delta: float) -> void:
 ## it; a burst that hit allies flashes bigger.
 func _write_bursts() -> void:
 	var count: int = burst_effects.size()
-	var ring_scratch: PackedFloat32Array = _grow_plain(_scratch_rings, MAX_BURSTS * QUAD_FLOATS)
+	var ring_capacity: int = MAX_BURSTS + MAX_CLASH_RINGS
+	var ring_scratch: PackedFloat32Array = _grow_plain(_scratch_rings, ring_capacity * QUAD_FLOATS)
 	var flash_scratch: PackedFloat32Array = _grow_plain(_scratch_flashes, MAX_BURSTS * QUAD_FLOATS)
 	var ring_offset: int = 0
 	var flash_offset: int = 0
@@ -1911,8 +2290,19 @@ func _write_bursts() -> void:
 		flash_scratch[flash_offset + 14] = flash_color.b
 		flash_scratch[flash_offset + 15] = flash_color.a
 		flash_offset += QUAD_FLOATS
-	ring_mm.instance_count = MAX_BURSTS
-	ring_mm.visible_instance_count = count
+	for effect: Dictionary in clash_ring_effects:
+		var progress: float = clampf(float(effect["age"]) / CLASH_RING_LIFETIME, 0.0, 1.0)
+		var ring_size: float = float(effect["size"]) * (0.65 + 1.8 * progress)
+		_write_flat_quad(ring_scratch, ring_offset, ring_size, ring_size, effect["position"])
+		var color: Color = DUST_COLOR
+		color.a = (1.0 - progress) * 0.65
+		ring_scratch[ring_offset + 12] = color.r
+		ring_scratch[ring_offset + 13] = color.g
+		ring_scratch[ring_offset + 14] = color.b
+		ring_scratch[ring_offset + 15] = color.a
+		ring_offset += QUAD_FLOATS
+	ring_mm.instance_count = ring_capacity
+	ring_mm.visible_instance_count = ring_offset / QUAD_FLOATS
 	ring_mm.buffer = ring_scratch
 	_scratch_rings = ring_scratch
 	flash_mm.instance_count = MAX_BURSTS

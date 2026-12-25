@@ -4,6 +4,7 @@ render_mode cull_back, diffuse_lambert, specular_disabled;
 uniform float squad_lean = 0.0;
 uniform float is_enemy = 0.0;
 uniform float frenzy_glow = 0.0;
+uniform float surge = 0.0;
 uniform int ally_cols = 1;
 uniform int lean_cursor = 0;
 uniform float lean_history[32];
@@ -163,6 +164,11 @@ void vertex() {
 	}
 	// The static per-id yaw is in the instance basis; this adds its slow drift.
 	VERTEX = rot_y(VERTEX, vec3(0.0), 0.06 * sin(TIME * 0.8 + phase * TAU));
+	// Breakthrough is a whole-army forward lean, complementary to the CPU
+	// surge translation and driven by the same 0.4 s view envelope.
+	if (enemy < 0.5 && surge > 0.001) {
+		VERTEX = rot_x(VERTEX, vec3(0.0), -surge * 0.22);
+	}
 	tint = COLOR;
 	v_flash = flash;
 	v_part = part;
