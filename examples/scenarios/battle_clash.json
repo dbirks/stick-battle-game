@@ -1,7 +1,7 @@
 {
   "schema": "battle-1",
   "name": "battle_clash",
-  "description": "ADR-0022 clash and stopped-road arithmetic. Forty allies face ten grunts in one lane at x=0, so rifle lanes and melee do not add damage during this window; a far slow grunt at x=9000 only holds the wave open. The ten-grunt front row starts at z=70000 and speed 300, so contact is tick 231: (70000-600)/300 requires 232 march steps, with the engage event on tick 231. Each clash tick adds 40*25=1000 centi-hp to the ally pool (10 hp) and 10*10=100 centi-hp to the enemy pool. The ally pool kills the ten 30-hp grunts on clash ticks 3,6,9,12,15,18,21,24,27,30, hence event ticks 233,236,239,242,245,248,251,254,257,260. The enemy pools total 1650 centi-hp = 16 hp, insufficient to kill a 30-hp ally, so allies stay 40 and the last group_destroyed is tick 260. A strip spawned at t=100, after the grunts have passed its spawn height, moves 90/tick for ticks 100..230, leaving z=54000-131*90=42210; it is frozen for the 30 clash ticks 231..260. It resumes at tick 261 and needs 42210/90=469 moves, so its first front-row crossing is tick 729 (30 ticks later than the uninterrupted tick 699). Two add-1 panels each apply once on that crossing: 40->41->42 allies.",
+  "description": "ADR-0022/0023 clash and stopped-road arithmetic. Forty allies face ten grunts in one lane at x=0, so rifle lanes and melee do not add damage during this window; a far slow grunt at x=9000 only holds the wave open. The ten-grunt front row starts at z=70000 and speed 300, so contact is tick 231: (70000-600)/300 requires 232 march steps, with the engage event on tick 231. Each clash tick adds 40*28=1120 centi-hp to the ally pool (ADR-0023 CLASH_ALLY 28, was 25) and 10*10=100 centi-hp to the enemy pool. ADR-0023 stable spots close the columns after every death, so the clash pool keeps hitting the front of the reordered columns: the ten 30-hp grunts die on clash ticks 3,6,9,12,15,18,21,24,27,27 — the first nine on v6's three-tick rhythm, but the last two together on clash tick 27 — hence event ticks 233,236,239,242,245,248,251,254,257,257. The enemy pools still total 1650 centi-hp = 16 hp, insufficient to kill a 30-hp ally, so allies stay 40 and the last group_destroyed is tick 257 (was 260). A strip spawned at t=100, after the grunts have passed its spawn height, moves 90/tick for ticks 100..230, leaving z=54000-131*90=42210; it is frozen for the 27 clash ticks 231..257. It resumes at tick 258 and needs 42210/90=469 moves, so its first front-row crossing is tick 726 (27 ticks later than the uninterrupted tick 699). Two add-1 panels each apply once on that crossing: 40->41->42 allies.",
   "seed": 31,
   "fixture": {
     "blitz": true,
@@ -48,8 +48,7 @@
           {"type": "kill", "where": {"tick": 248}, "count": 1},
           {"type": "kill", "where": {"tick": 251}, "count": 1},
           {"type": "kill", "where": {"tick": 254}, "count": 1},
-          {"type": "kill", "where": {"tick": 257}, "count": 1},
-          {"type": "kill", "where": {"tick": 260}, "count": 1}
+          {"type": "kill", "where": {"tick": 257}, "count": 2}
         ]
       }
     },
@@ -62,7 +61,7 @@
         "kills": 10,
         "events": {"gate": 2, "kill": 0},
         "event_checks": [
-          {"type": "gate", "where": {"tick": 729}, "count": 2,
+          {"type": "gate", "where": {"tick": 726}, "count": 2,
            "every": {"op": "add", "n": 1, "added": 1}}
         ]
       }

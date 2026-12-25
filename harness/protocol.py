@@ -349,9 +349,9 @@ ARMY_CAP = 1000
 GROUP_CAP = 200
 MAX_ALIVE_ENEMIES = 600  # ADR-0013: most enemies alive at once
 
-# Enemy kinds (ADR-0016/0021, contract "Rules"), indexed by kind id 0..4.
+# Enemy kinds (ADR-0016/0021/0023, contract "Rules"), indexed by kind id 0..6.
 KIND_NAMES = ("grunt", "brute", "giant", "boss", "gunner", "shield", "bomber")
-KIND_GROUP_CAP = (200, 48, 12, 4, 4)  # most soldiers in one group of this kind
+KIND_GROUP_CAP = (200, 48, 12, 4, 4, 16, 6)  # most soldiers in one group of this kind
 
 
 def _op(v: Any) -> str:

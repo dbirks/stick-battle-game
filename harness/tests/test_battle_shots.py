@@ -93,8 +93,9 @@ def test_gunner_shells_and_frenzy_truth() -> None:
 
 def test_boss_hp_partial() -> None:
     t = truth(_state())
-    # The boss group is from wave 2: max hp is 3000 * (100 + 15 * 1) / 100 = 3450 (ADR-0020).
-    assert t["boss_hp"] == {"hp": 1750, "max_hp": 3450}
+    # The boss group is from wave 2: max hp is 3000 * (100 + 10 * 1) / 100 = 3300
+    # (ADR-0020, HP_GROWTH_PCT 10).
+    assert t["boss_hp"] == {"hp": 1750, "max_hp": 3300}
 
 
 def test_boss_hp_none_without_boss() -> None:

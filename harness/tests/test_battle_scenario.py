@@ -16,6 +16,7 @@ import pytest
 from harness.battle_scenario import (
     InvariantTracker,
     ScenarioError,
+    evaluate_expect,
     load_scenario,
     main,
 )
@@ -402,7 +403,81 @@ def test_schema4_rows_and_kind_hp_bounds() -> None:
     bad_row = _state(allies=[[1, 5000, 0, 30, 0, 0, -1]])
     assert any("9 fields" in v for v in InvariantTracker().check(bad_row, []))
     bad_bullet = _state(bullets=[[500, 5000, 100, 100, 1]])
-    assert any("6 fields" in v for v in InvariantTracker().check(bad_bullet, []))
+    assert any("6 or 9 fields" in v for v in InvariantTracker().check(bad_bullet, []))
+    # ADR-0023 kinds: SHIELD 90 and BOMBER 50 base hp bound their soldiers.
+    shield = _group(50, [_enemy(51, hp=90, kind=5)], kind=5)
+    assert InvariantTracker().check(_state(groups=[shield]), []) == []
+    over = _group(50, [_enemy(51, hp=91, kind=5)], kind=5)
+    assert any("hp" in v for v in InvariantTracker().check(_state(groups=[over]), []))
+    bomber = _group(50, [_enemy(51, hp=50, kind=6)], kind=6)
+    assert InvariantTracker().check(_state(groups=[bomber]), []) == []
+
+
+def test_bullet_rows_carry_optional_adr0023_columns() -> None:
+    # ADR-0023: laser/rocket/heavy bullets gain the trailing [pierce, splash, armor],
+    # and the canonical row only grows when one of them is non-zero.
+    laser = [500, 5000, 100, 100, 1, 12, 3, 0, 100]
+    assert InvariantTracker().check(_state(bullets=[laser]), []) == []
+    rocket = [501, 5000, 100, 100, 1, 35, 0, 20, 100]
+    assert InvariantTracker().check(_state(bullets=[rocket]), []) == []
+    zero_extras = [502, 5000, 100, 100, 1, 10, 0, 0, 0]
+    violations = InvariantTracker().check(_state(bullets=[zero_extras]), [])
+    assert any("must stay at 6 fields" in v for v in violations), violations
+    seven = _state(bullets=[[500, 5000, 100, 100, 1, 10, 3]])
+    assert any("6 or 9 fields" in v for v in InvariantTracker().check(seven, []))
+
+
+def test_blitz_crossers_need_not_increase_with_ids() -> None:
+    # ADR-0023 stable spots: compact_cols reorders blitz survivors, so crosser ids no
+    # longer increase with slots; only uniqueness still holds. Plain games keep the order.
+    state = _state(allies=[_ally(1), _ally(2)], blitz=True)
+    event = _gate(crossers=[2, 1], added=2)
+    assert InvariantTracker().check(state, [event]) == []
+    plain = _state(allies=[_ally(1), _ally(2)])
+    violations = InvariantTracker().check(plain, [_gate(crossers=[2, 1], added=2)])
+    assert any("index order" in v for v in violations), violations
+
+
+def test_stable_spots_check_flags_a_sideways_shuffle() -> None:
+    # Six allies stand in 3 columns; killing id 1 (column 0) closes that column up and
+    # the back-most soldier of the long column (id 6) fills its tail: compact_cols order
+    # [4, 2, 3, 6, 5]. Any other survivor order is a shuffle the player should not see.
+    tracker = InvariantTracker()
+    first = _state(allies=[_ally(i) for i in range(1, 7)], blitz=True)
+    assert tracker.check(first, []) == []
+    kill = {"type": "kill", "tick": 11, "id": 1, "team": 0}
+    good = _state(allies=[_ally(i) for i in (4, 2, 3, 6, 5)], blitz=True, ally_losses=1)
+    assert tracker.check(good, [kill]) == []
+    broken_tracker = InvariantTracker()
+    broken_tracker.check(first, [])
+    shuffled = _state(allies=[_ally(i) for i in (2, 4, 5, 3, 6)], blitz=True, ally_losses=1)
+    violations = broken_tracker.check(shuffled, [kill])
+    assert any("stable spots" in v for v in violations), violations
+
+
+def test_stable_spots_check_ignores_plain_games_and_gate_steps() -> None:
+    # Plain games keep compact (order preserved); the check only guards blitz removals.
+    tracker = InvariantTracker()
+    first = _state(allies=[_ally(i) for i in range(1, 7)])
+    assert tracker.check(first, []) == []
+    kill = {"type": "kill", "tick": 11, "id": 1, "team": 0}
+    compact = _state(allies=[_ally(i) for i in (2, 3, 4, 5, 6)], ally_losses=1)
+    assert tracker.check(compact, [kill]) == []
+    # A blitz step that also has an ally gate event is outside the check's scope.
+    blitz_tracker = InvariantTracker()
+    assert blitz_tracker.check(_state(allies=[_ally(i) for i in range(1, 7)], blitz=True), []) == []
+    gate = _gate(op="sub", n=1, crossers=[1], added=0, removed=[1], before=6, after=5)
+    after = _state(allies=[_ally(i) for i in range(2, 7)], blitz=True,
+                   ally_losses=0, kills=0)
+    assert blitz_tracker.check(after, [gate, _loss(1)]) == []
+
+
+def test_evaluate_expect_checks_squad_x() -> None:
+    state = _state(squad_x=1950)
+    assert evaluate_expect({"squad_x": 1950}, state, []) == []
+    assert evaluate_expect({"squad_x": 2925}, state, []) == [
+        "squad_x 1950 != expected 2925"
+    ]
 
 
 def test_gate_preview_uses_v2_cap_and_preserves_format() -> None:
@@ -511,6 +586,30 @@ def test_loader_accepts_v2_group_and_pickup_events(tmp_path: Path) -> None:
     events = scenario.fixture["waves"][0]["events"]
     assert events[0]["enemy"] == "brute"
     assert events[1] == {"t": 1, "kind": "pickup", "x": 5000, "weapon": "rapid"}
+
+
+def test_loader_accepts_v7_kinds_weapons_and_squad_x(tmp_path: Path) -> None:
+    # ADR-0023: shield/bomber fixture groups, laser/rocket pickups and the squad_x expect.
+    raw = _base()
+    raw["fixture"]["waves"] = [{"events": [
+        {"t": 0, "kind": "group", "count": 4, "x": 5000, "speed": 100, "enemy": "shield"},
+        {"t": 0, "kind": "group", "count": 2, "x": 5000, "speed": 100, "enemy": "bomber"},
+        {"t": 1, "kind": "pickup", "x": 5000, "weapon": "laser"},
+        {"t": 2, "kind": "pickup", "x": 6000, "weapon": "rocket"},
+    ]}]
+    raw["steps"] = [{"action": None, "ticks": 10, "expect": {"squad_x": 5000}}]
+    scenario = load_scenario(_write(tmp_path, raw))
+    assert scenario.steps[0].expect["squad_x"] == 5000
+    bad = _base()
+    bad["steps"] = [{"action": None, "ticks": 10, "expect": {"squad_x": 1.5}}]
+    with pytest.raises(ScenarioError):
+        load_scenario(_write(tmp_path, bad))
+    over_cap = _base()
+    over_cap["fixture"]["waves"] = [{"events": [
+        {"t": 0, "kind": "group", "count": 7, "x": 5000, "speed": 100, "enemy": "bomber"},
+    ]}]
+    with pytest.raises(ScenarioError):
+        load_scenario(_write(tmp_path, over_cap))
 
 
 def test_loader_accepts_blitz_options(tmp_path: Path) -> None:

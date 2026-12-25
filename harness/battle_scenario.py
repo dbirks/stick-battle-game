@@ -8,7 +8,8 @@ Each scenario file uses schema "battle-1" (examples/scenarios/battle_*.json):
      "steps": [{"action": null | {"kind": "move", "target_x": 0..1} | {"kind": "release"},
                 "ticks": 1..600,
                 "expect": {optional: "allies", "group_counts", "phase", "wave", "kills",
-                           "streak", "frenzy_ticks", "events": {"<type>": exact count},
+                           "streak", "frenzy_ticks", "bounty", "squad_x",
+                           "events": {"<type>": exact count},
                            "event_checks": [{"type", "where", "count", "every"}]}}}]}
 
 ``event_checks`` selects events by type and exact ``where`` fields, requires ``count``
@@ -54,24 +55,26 @@ SCHEMA = "battle-1"
 
 # BattleRules constants the invariants need (docs/contracts/battle.md "Rules").
 ALLY_HP_MAX = 30
-KIND_HP = (30, 300, 1000, 3000, 240)
+KIND_HP = (30, 300, 1000, 3000, 240, 90, 50)  # ADR-0023 adds SHIELD 90 and BOMBER 50
 HP_GROWTH_PCT = 10  # ADR-0022, BattleRules.HP_GROWTH_PCT
 ENEMY_MAX_SPEED = 320
 MAX_SHELLS = 8
 SHELL_FUSE = 30
 FRENZY_TICKS = 240
 ENEMY_KINDS = KIND_NAMES
-PICKUP_WEAPONS = ("rapid", "spread", "heavy")
+# ADR-0023: blitz pickups and ARMORY also draw laser and rocket.
+PICKUP_WEAPONS = ("rapid", "spread", "heavy", "laser", "rocket")
 TEAM_ALLY = 0
 TEAM_ENEMY = 1
 TRACK_W = 10000
+MAX_COLS = 14  # BattleRules.MAX_COLS (needed by the stable-spots replica)
 MAX_WAVE_EVENT_T = 36000
 MAX_PANEL_N = 100
 MAX_FIXTURE_WAVES = 50
 
 _TOP_KEYS = ("schema", "name", "description", "seed", "fixture", "steps")
 _EXPECT_KEYS = ("allies", "group_counts", "phase", "wave", "kills", "streak",
-                "frenzy_ticks", "bounty", "events", "event_checks")
+                "frenzy_ticks", "bounty", "squad_x", "events", "event_checks")
 
 
 class ScenarioError(Exception):
@@ -337,7 +340,7 @@ def _parse_expect(where: str, raw: Any) -> dict[str, Any]:
     if unknown:
         _fail(f"{where}: unknown expect keys {unknown}")
     out: dict[str, Any] = {}
-    for key in ("allies", "wave", "kills", "streak", "frenzy_ticks"):
+    for key in ("allies", "wave", "kills", "streak", "frenzy_ticks", "squad_x"):
         if key in raw:
             if not _is_int(raw[key]):
                 _fail(f"{where}: expect.{key} must be an integer, got {raw[key]!r}")
@@ -405,9 +408,13 @@ class InvariantTracker:
       group's kind is known (else the relaxed bounds ``before <= cap <= GROUP_CAP``);
     - within one tick, the same army's gate events chain: each ``before`` equals the
       previous event's ``after``;
-    - crossers are unique, strictly increasing (ids increase with slots, so index order
-      means increasing ids) and refer to soldiers that exist in some state or were
-      created during the step.
+    - crossers are unique and refer to soldiers that exist in some state or were created
+      during the step; in a plain game they also strictly increase (ids increase with
+      slots). ADR-0023 stable spots reorder blitz armies, so in blitz only uniqueness holds;
+    - ADR-0023 stable spots: in a blitz game with no branch road, when allies only lose
+      soldiers to kill events (no ally gate or bounty events in the step), the new ally id
+      order must equal ``Troops.compact_cols`` applied per death tick (each column closes up
+      forward; only a long column's back-most soldier may move, to a short column's tail).
     """
 
     def __init__(self) -> None:
@@ -427,6 +434,10 @@ class InvariantTracker:
         self._prev_next_id: int | None = None
         self._shell_aim_ids: set[int] = set()
         self._golden_claims: dict[tuple[Any, Any], int] = {}
+        # ADR-0023 stable-spots check: the previous state's ally id order and flags.
+        self._prev_ally_ids: list[int] | None = None
+        self._prev_blitz = False
+        self._prev_branch = False
 
     def check(self, state: dict[str, Any], events: list[dict[str, Any]]) -> list[str]:
         violations: list[str] = []
@@ -583,9 +594,18 @@ class InvariantTracker:
                 self._check_soldier(row, None, seen_ids, violations, f"group {group['id']}", enemy=True,
                                     wave=state.get("wave", 0) if isinstance(state.get("wave", 0), int) else 0)
         for bullet in state["bullets"]:
-            if not isinstance(bullet, list) or len(bullet) != 6:
+            # ADR-0023: a canonical bullet row is [id, x, z, z0, owner, dmg] and gains the
+            # trailing [pierce, splash, armor] only when one of them is non-zero.
+            if not isinstance(bullet, list) or len(bullet) not in (6, 9):
                 size = len(bullet) if isinstance(bullet, list) else type(bullet).__name__
-                violations.append(f"bullet row must have 6 fields, got {size}")
+                violations.append(f"bullet row must have 6 or 9 fields, got {size}")
+            elif not all(_is_int(value) for value in bullet):
+                violations.append(f"bullet row must hold integers, got {bullet!r}")
+            elif len(bullet) == 9 and bullet[6] == 0 and bullet[7] == 0 and bullet[8] == 0:
+                violations.append(
+                    f"bullet row {bullet!r} carries zero pierce/splash/armor; "
+                    "the canonical row must stay at 6 fields"
+                )
         alive_enemies = sum(len(group["soldiers"]) for group in groups)
         if alive_enemies > MAX_ALIVE_ENEMIES:
             violations.append(f"alive enemies {alive_enemies} > MAX_ALIVE_ENEMIES {MAX_ALIVE_ENEMIES}")
@@ -600,7 +620,61 @@ class InvariantTracker:
         defeat = state["phase"] == "defeat"
         if defeat != (len(allies) == 0):
             violations.append(f"phase={state['phase']!r} but ally count={len(allies)} (defeat iff allies are 0)")
+        self._check_stable_spots(state, events, allies, violations)
+        self._prev_ally_ids = [
+            row[0] for row in allies
+            if isinstance(row, list) and len(row) == 9 and _is_int(row[0])
+        ]
+        self._prev_blitz = state.get("blitz") is True
+        self._prev_branch = "branch" in state
         return violations
+
+    def _check_stable_spots(self, state: dict[str, Any], events: list[dict[str, Any]],
+                            allies: list[Any], violations: list[str]) -> None:
+        """ADR-0023: blitz ally removals must keep columns (compact_cols semantics).
+
+        Only runs when the step is a pure-kill removal window in a non-branch blitz game:
+        no ally gate events (sub/div/mul/add reorder or append the army on their own) and no
+        bounty recruits. Each ally kill tick then re-derives the new ally id order with a
+        replica of ``Troops.compact_cols``; any sideways shuffle beyond a column's back-most
+        donor move shows up as a mismatch.
+        """
+        if self._prev_ally_ids is None or not self._prev_blitz or self._prev_branch:
+            return
+        if state.get("blitz") is not True or "branch" in state:
+            return
+        if any(event.get("type") == "gate" and event.get("team") == TEAM_ALLY for event in events):
+            return
+        if any(event.get("type") == "bounty" for event in events):
+            return
+        prev_ids = self._prev_ally_ids
+        cur_ids = [
+            row[0] for row in allies
+            if isinstance(row, list) and len(row) == 9 and _is_int(row[0])
+        ]
+        cur_set = set(cur_ids)
+        if not cur_set.issubset(set(prev_ids)):
+            return  # newcomers (gates, bounty) are outside this check's scope
+        dead = {soldier_id for soldier_id in prev_ids if soldier_id not in cur_set}
+        by_tick: dict[int, set[int]] = {}
+        for event in events:
+            if (event.get("type") == "kill" and event.get("team") == TEAM_ALLY
+                    and _is_int(event.get("id"))):
+                tick = event.get("tick")
+                if _is_int(tick):
+                    by_tick.setdefault(tick, set()).add(event["id"])
+        total_kills = sum(len(ids) for ids in by_tick.values())
+        killed_ids: set[int] = set().union(*by_tick.values()) if by_tick else set()
+        if len(dead) != total_kills or killed_ids != dead:
+            return  # membership changed by something other than these kill events
+        expected = prev_ids
+        for tick in sorted(by_tick):
+            expected = _compact_cols_ids(expected, by_tick[tick], _cols_for(len(expected)))
+        if expected != cur_ids:
+            violations.append(
+                "stable spots: ally order after blitz deaths is not compact_cols: "
+                f"expected {expected}, got {cur_ids}"
+            )
 
     def _check_blitz_state(self, state: dict[str, Any], violations: list[str]) -> None:
         """Validate the optional ADR-0021 canonical rows and golden claims."""
@@ -706,11 +780,13 @@ class InvariantTracker:
         # must strictly increase), and referring to soldiers that exist.
         if len(set(crossers)) != len(crossers):
             violations.append(f"gate {key} duplicate crosser ids within one event")
-        if any(later <= earlier for earlier, later in zip(crossers, crossers[1:])):
+        if not blitz and any(later <= earlier for earlier, later in zip(crossers, crossers[1:])):
             violations.append(
                 f"gate {key} crossers {crossers} are not in index order "
                 "(ids increase with slots, so crossers must strictly increase)"
             )
+        # ADR-0023 stable spots: in a blitz game compact_cols reorders survivors, so ids
+        # no longer increase with slots and the ordering cannot be re-derived from ids.
         for soldier_id in crossers:
             if soldier_id in self._known_ids:
                 continue
@@ -826,6 +902,10 @@ def evaluate_expect(expect: dict[str, Any], state: dict[str, Any],
         actual = [len(group["soldiers"]) for group in state["groups"]]
         if actual != expect["group_counts"]:
             failures.append(f"group_counts {actual} != expected {expect['group_counts']}")
+    if "squad_x" in expect:
+        actual = state["squad_x"]
+        if actual != expect["squad_x"]:
+            failures.append(f"squad_x {actual} != expected {expect['squad_x']}")
     for key in ("phase", "wave", "kills", "streak", "frenzy_ticks"):
         if key in expect:
             actual = state[key]
@@ -876,6 +956,49 @@ class ScenarioRun:
 
 def _wire(action: Action | None) -> dict[str, Any] | None:
     return None if action is None else action.to_wire()
+
+
+def _cols_for(n: int) -> int:
+    """Mirror of ``Formation.cols_for``: clamp(ceil_sqrt(n * 3 / 2), 1, MAX_COLS)."""
+    v = n * 3 // 2
+    c = 1
+    while c * c < v:
+        c += 1
+    return min(c, MAX_COLS)
+
+
+def _compact_cols_ids(ids: list[int], dead: set[int], cols: int) -> list[int]:
+    """Replica of ``Troops.compact_cols`` (ADR-0023 stable spots) over an id list.
+
+    Column ``index % cols`` closes up forward in order; columns longer than the new even
+    layout give their back-most soldiers (highest old index first) to the short columns'
+    tails. Returns the kept ids in the new slot order.
+    """
+    c = max(1, cols)
+    n0 = len(ids)
+    lists: list[list[int]] = [[] for _ in range(c)]
+    for r in range(n0):
+        if ids[r] not in dead:
+            lists[r % c].append(r)
+    m = n0 - len(dead)
+    q, rem = m // c, m % c
+    spare: list[int] = []
+    for k in range(c):
+        want = q + (1 if k < rem else 0)
+        while len(lists[k]) > want:
+            spare.append(lists[k].pop())
+    spare.sort(reverse=True)  # back-most (highest old index) first
+    si = 0
+    for k in range(c):
+        want = q + (1 if k < rem else 0)
+        while len(lists[k]) < want:
+            lists[k].append(spare[si])
+            si += 1
+    order: list[int] = [-1] * m
+    for k in range(c):
+        for rr, old in enumerate(lists[k]):
+            order[rr * c + k] = old
+    return [ids[o] for o in order]
 
 
 def run_scenario(scenario: Scenario, session: GodotSession) -> ScenarioRun:

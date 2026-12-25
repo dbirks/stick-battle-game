@@ -1,0 +1,48 @@
+{
+  "schema": "battle-1",
+  "name": "battle_bomber",
+  "description": "ADR-0023 bomber charge and blast. Non-blitz fixture (the sim gates bomb_chain explosions to blitz games in remove_dead, so the shot-down group below produces kill events only). 20 allies centered (squad_x 5000) face three groups at x=5000: 3 bombers at speed 320 from t=0 (the charge group), 19 grunts at speed 280 from t=0 (the soak group) and 3 slow bombers at speed 150 from t=100. Rifle fire splits between the groups: the charge group loses two of its three bombers mid-range (hp 30/20 then dead by tick 160); the last bomber re-slots to the squad centre x=5000 and the grunt group's front rank stands closer, so bullets keep landing on the grunts. The survivor reaches CONTACT_Z and blasts at tick 216: bomb {group, x 5000, hits 6} kills the six allies of the two centre columns (ally_losses 6, army 20->14) and the group is destroyed on the same tick. The grunt soak group is whittled down and destroyed at tick 276. The slow bomber group enters rifle range at tick 178 with no shield left and is shot down above CONTACT_Z, destroyed at tick 334 (in a blitz game that death would chain via bomb_chain). Wave 0 clears at tick 334 and wave 1 starts at tick 364. Final state at tick 370: 14 allies, 25 enemy kills, 6 ally losses, phase running.",
+  "seed": 11,
+  "fixture": {
+    "blitz": false,
+    "forks": false,
+    "allies": 20,
+    "waves": [
+      {"events": [
+        {"t": 0, "kind": "group", "enemy": "bomber", "count": 3, "x": 5000, "speed": 320},
+        {"t": 0, "kind": "group", "enemy": "grunt", "count": 19, "x": 5000, "speed": 280},
+        {"t": 100, "kind": "group", "enemy": "bomber", "count": 3, "x": 5000, "speed": 150}
+      ]}
+    ]
+  },
+  "steps": [
+    {
+      "action": {"kind": "move", "target_x": 0.5},
+      "ticks": 230,
+      "expect": {
+        "allies": 14,
+        "kills": 18,
+        "wave": 0,
+        "events": {"bomb": 1, "bomb_chain": 0, "group_destroyed": 1, "wave_start": 1},
+        "event_checks": [
+          {"type": "bomb", "count": 1, "every": {"tick": 216, "hits": 6}},
+          {"type": "wave_start", "count": 1, "every": {"tick": 0, "wave": 0}}
+        ]
+      }
+    },
+    {
+      "action": {"kind": "move", "target_x": 0.5},
+      "ticks": 140,
+      "expect": {
+        "allies": 14,
+        "kills": 25,
+        "wave": 1,
+        "events": {"bomb": 0, "bomb_chain": 0, "group_destroyed": 2, "wave_cleared": 1, "wave_start": 1},
+        "event_checks": [
+          {"type": "wave_cleared", "count": 1, "every": {"tick": 334, "wave": 0}},
+          {"type": "wave_start", "count": 1, "every": {"tick": 364, "wave": 1}}
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,79 @@
+{
+  "schema": "battle-1",
+  "name": "battle_weapons",
+  "description": "ADR-0023 weapons in live play: laser pierce, rocket splash and shield armor by weapon. 7 allies centred (squad_x 5000) face three shield groups at x=5000 speed 100 (3 + 4 + 4 soldiers, 90hp each at wave 0), a laser pickup at t=0 and a rocket pickup at t=600. Pickups fall 599 ticks and switch the whole army's weapon when a front-row ally covers the pickup x (5000 +/- 1200). Phase 1 (ticks 0-599, rifle): G1's three shields soak rifle fire. Shield armor by weapon: rifle has WEAPON_SHIELD_PCT 0 so it does half damage (maxi(1, 10/2) = 5 per hit) and needs 18 hits per 90hp shield - 54 hit events for 3 kills at ticks 416/447/594, group destroyed 594; the laser pickup is taken at tick 599. Phase 2 (ticks 600-1199, laser): G2's four shields take laser fire. Laser has WEAPON_SHIELD_PCT 100 (full 12 damage) and WEAPON_PIERCE 3, so one bullet keeps going past a soldier: bullet 124 lands two hit events (pierce), and bullets 125/136/137/138/139 do the same. G2 absorbs 35 hits and dies at ticks 688/698/711/747; the rocket pickup is taken at tick 1199. Phase 3 (ticks 1200-1299, rocket): G3's four shields meet rocket fire (WEAPON_SHIELD_PCT 100 full 35 damage, WEAPON_SPLASH 20). Every rocket hit emits a splash event damaging other living soldiers of the group within SPLASH_R 950 in x and z: five splashes with 3/2/3/2/1 hits at ticks 1247/1254/1282/1288/1295 kill G3 (destroyed 1295) and clear wave 0. Final state at tick 1300: 7 allies, 11 enemy kills, wave 1, phase running.",
+  "seed": 11,
+  "fixture": {
+    "blitz": false,
+    "forks": false,
+    "allies": 7,
+    "waves": [
+      {"events": [
+        {"t": 0, "kind": "group", "enemy": "shield", "count": 3, "x": 5000, "speed": 100},
+        {"t": 0, "kind": "pickup", "x": 5000, "weapon": "laser"},
+        {"t": 350, "kind": "group", "enemy": "shield", "count": 4, "x": 5000, "speed": 100},
+        {"t": 600, "kind": "pickup", "x": 5000, "weapon": "rocket"},
+        {"t": 1000, "kind": "group", "enemy": "shield", "count": 4, "x": 5000, "speed": 100}
+      ]}
+    ]
+  },
+  "steps": [
+    {
+      "action": {"kind": "move", "target_x": 0.5},
+      "ticks": 600,
+      "expect": {
+        "allies": 7,
+        "kills": 3,
+        "wave": 0,
+        "events": {
+          "wave_start": 1, "group_spawn": 2, "pickup_spawn": 1,
+          "shot": 105, "hit": 54, "kill": 3, "group_destroyed": 1, "pickup": 1
+        },
+        "event_checks": [
+          {"type": "pickup", "where": {"weapon": 4}, "count": 1, "every": {"tick": 599, "taken": true}},
+          {"type": "group_destroyed", "count": 1, "every": {"tick": 594}},
+          {"type": "kill", "where": {"team": 1}, "count": 3}
+        ]
+      }
+    },
+    {
+      "action": {"kind": "move", "target_x": 0.5},
+      "ticks": 600,
+      "expect": {
+        "allies": 7,
+        "kills": 7,
+        "wave": 0,
+        "events": {
+          "group_spawn": 1, "pickup_spawn": 1,
+          "shot": 130, "hit": 35, "kill": 4, "group_destroyed": 1, "pickup": 1
+        },
+        "event_checks": [
+          {"type": "hit", "where": {"bullet": 124}, "count": 2},
+          {"type": "pickup", "where": {"weapon": 5}, "count": 1, "every": {"tick": 1199, "taken": true}},
+          {"type": "group_destroyed", "count": 1, "every": {"tick": 747}},
+          {"type": "kill", "where": {"team": 1}, "count": 4}
+        ]
+      }
+    },
+    {
+      "action": {"kind": "move", "target_x": 0.5},
+      "ticks": 100,
+      "expect": {
+        "allies": 7,
+        "kills": 11,
+        "wave": 1,
+        "events": {
+          "shot": 10, "hit": 5, "kill": 4, "splash": 5, "group_destroyed": 1, "wave_cleared": 1
+        },
+        "event_checks": [
+          {"type": "splash", "count": 5},
+          {"type": "splash", "where": {"tick": 1247}, "count": 1, "every": {"hits": 3}},
+          {"type": "splash", "where": {"tick": 1295}, "count": 1, "every": {"hits": 1}},
+          {"type": "wave_cleared", "count": 1, "every": {"tick": 1295, "wave": 0}},
+          {"type": "group_destroyed", "count": 1, "every": {"tick": 1295}},
+          {"type": "kill", "where": {"team": 1}, "count": 4}
+        ]
+      }
+    }
+  ]
+}

@@ -43,6 +43,7 @@ def make_obs(
     panels: tuple[GatePanelObs, ...] | None = None,
     shells: tuple[ShellObs, ...] = (),
     strips: tuple[StripObs, ...] | None = None,
+    branch: tuple[float, float] | None = None,
 ) -> BattleObservation:
     if panels is None:
         panels = (
@@ -65,6 +66,7 @@ def make_obs(
         groups=groups,
         strips=strips,
         shells=shells,
+        branch=branch,
     )
 
 
@@ -132,6 +134,50 @@ def test_scripted_hunts_a_gunner_when_no_strip_is_present() -> None:
     assert isinstance(action, MoveAction)
     assert action.target_x == pytest.approx(0.8)
     assert info["reason"] == "hunt"
+
+
+def test_scripted_hunts_the_nearest_bomber_before_gunners() -> None:
+    # ADR-0023: bombers explode on contact, so they outrank gunners in the hunt.
+    bomber = GroupObs(id=4, count=2, x=0.2, z=0.3, engaged=False, kind="bomber")
+    far_bomber = GroupObs(id=5, count=2, x=0.9, z=0.5, engaged=False, kind="bomber")
+    gunner = GroupObs(id=9, count=2, x=0.8, z=0.3, engaged=False, kind="gunner")
+    action, info = ScriptedBattlePolicy().decide(
+        make_obs(groups=(gunner, far_bomber, bomber), strips=())
+    )
+    assert isinstance(action, MoveAction)
+    assert action.target_x == pytest.approx(0.2)
+    assert info["reason"] == "hunt"
+
+
+def test_scripted_ignores_a_bomber_beyond_the_hunt_horizon() -> None:
+    # z >= 0.6 is too far to matter yet; the gunner keeps priority until then.
+    far_bomber = GroupObs(id=4, count=2, x=0.2, z=0.7, engaged=False, kind="bomber")
+    gunner = GroupObs(id=9, count=2, x=0.8, z=0.3, engaged=False, kind="gunner")
+    action, _info = ScriptedBattlePolicy().decide(
+        make_obs(groups=(gunner, far_bomber), strips=())
+    )
+    assert isinstance(action, MoveAction)
+    assert action.target_x == pytest.approx(0.8)
+
+
+def test_scripted_gate_choice_stays_inside_the_branch_road() -> None:
+    # ADR-0023: inside a branch only panels overlapping the branch are reachable, even
+    # when another panel would grow the army more.
+    panels = (
+        GatePanelObs(x0=0.0, x1=0.5, op="add", n=12),
+        GatePanelObs(x0=0.5, x1=1.0, op="mul", n=2),
+    )
+    action, _info = ScriptedBattlePolicy().decide(
+        make_obs(panels=panels, strips=None, branch=(0.5, 1.0), ally_x=0.75)
+    )
+    assert isinstance(action, MoveAction)
+    assert action.target_x == pytest.approx(0.75)
+    # Without the branch the same strip prefers the larger add panel.
+    action2, _info2 = ScriptedBattlePolicy().decide(
+        make_obs(panels=panels, ally_x=0.75)
+    )
+    assert isinstance(action2, MoveAction)
+    assert action2.target_x == pytest.approx(0.25)
 
 
 def test_scripted_does_not_choose_a_stolen_golden_panel() -> None:

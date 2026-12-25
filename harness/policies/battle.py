@@ -384,6 +384,14 @@ class ScriptedBattlePolicy(_BattlePolicy):
         return BattleDecision(MoveAction(target_x=target), info)
 
     def _hunt_action(self, obs: BattleObservation) -> Action | None:
+        # ADR-0023: bombers charge and explode on contact, so shoot them first — the nearest
+        # bomber group still far enough away to matter (z < 0.6 of the track).
+        bombers = [group for group in obs.groups if group.kind == "bomber" and group.z < 0.6]
+        if bombers:
+            target_group = min(bombers, key=lambda group: (group.z, group.id))
+            return MoveAction(
+                target_x=clamp_formation_x(target_group.x, obs.ally_half_width)
+            )
         gunners = [group for group in obs.groups if group.kind == "gunner"]
         if gunners:
             target_group = min(gunners, key=lambda group: (group.z, group.id))

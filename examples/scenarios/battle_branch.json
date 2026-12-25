@@ -1,0 +1,52 @@
+{
+  "schema": "battle-1",
+  "name": "battle_branch",
+  "description": "ADR-0023 branch roads: seed 7, blitz+forks, 400 allies steered to the LEFT edge. The first fork spawns at tick 248 with [rich,bounty]; the wave-0 clash engages and clears at tick 491, parking the fork, so the left-sign route is tick 620 (index 0, route rich) and the army enters branch road 0 of 2 (branch event {index:0,k:2}; wave_start wave 1 on the same tick). Branch 0 spans x [0, 4400) (TRACK_W/2=5000 minus the 1200-wide median at the inner border), and branch_cols(2) = (5000-1200-200)/300+1 = 13 columns, so the squeezed half-width is 12*300/2=1800: steering left clamps squad_x to 1800 (main road with 14 columns would allow 2925). branch_z starts at 45000 and decrements by the wave-1 march 160 per tick from tick 621, so it reaches 0 at tick 902: branch_end, the branch widens back to the main road and squad_x snaps to the main-road clamp 13*225=2925. The second fork (routes [rich,bounty] again) spawns at tick 940, after the scenario ends.",
+  "seed": 7,
+  "fixture": {"blitz": true, "forks": true, "allies": 400},
+  "steps": [
+    {
+      "action": {"kind": "move", "target_x": 0.0},
+      "ticks": 600,
+      "expect": {
+        "events": {"fork_spawn": 1, "wave_start": 1, "wave_cleared": 1, "route": 0, "branch": 0},
+        "event_checks": [
+          {"type": "fork_spawn", "count": 1, "every": {"tick": 248, "routes": [1, 4]}},
+          {"type": "wave_cleared", "count": 1, "every": {"tick": 491, "wave": 0}}
+        ]
+      }
+    },
+    {
+      "action": {"kind": "move", "target_x": 0.0},
+      "ticks": 25,
+      "expect": {
+        "wave": 1,
+        "events": {"route": 1, "branch": 1, "wave_start": 1},
+        "event_checks": [
+          {"type": "route", "count": 1, "every": {"tick": 620, "index": 0, "route": 1}},
+          {"type": "branch", "count": 1, "every": {"tick": 620, "index": 0, "k": 2}},
+          {"type": "wave_start", "count": 1, "every": {"tick": 620, "wave": 1}}
+        ]
+      }
+    },
+    {
+      "action": {"kind": "move", "target_x": 0.0},
+      "ticks": 10,
+      "expect": {
+        "squad_x": 1800,
+        "events": {"route": 0, "branch": 0, "branch_end": 0}
+      }
+    },
+    {
+      "action": {"kind": "move", "target_x": 0.0},
+      "ticks": 270,
+      "expect": {
+        "squad_x": 2925,
+        "events": {"branch_end": 1, "route": 0, "fork_spawn": 0},
+        "event_checks": [
+          {"type": "branch_end", "count": 1, "every": {"tick": 902}}
+        ]
+      }
+    }
+  ]
+}

@@ -2,7 +2,9 @@ from __future__ import annotations
 
 from typing import Any
 
-from harness.protocol import BattleObservation
+import pytest
+
+from harness.protocol import BattleObservation, ProtocolError
 
 
 def raw_battle_observation() -> dict[str, Any]:
@@ -63,3 +65,19 @@ def test_battle_protocol_parses_blitz_fields() -> None:
     assert obs.shells[0].x == 0.8 and obs.shells[0].z == 0.2
     assert obs.shells[0].fuse == 4
     assert obs.streak == 3 and obs.frenzy_ticks == 120
+
+
+def test_battle_protocol_parses_branch_road() -> None:
+    # ADR-0023: the branch road the army is on, normalized [x0, x1]; absent = main road.
+    assert BattleObservation.parse(raw_battle_observation()).branch is None
+    raw = raw_battle_observation()
+    raw["branch"] = [0.5, 1.0]
+    assert BattleObservation.parse(raw).branch == (0.5, 1.0)
+
+
+@pytest.mark.parametrize("bad", [[0.5], [0.5, 0.5, 0.2], [0.7, 0.2], "x"])
+def test_battle_protocol_rejects_malformed_branch(bad: Any) -> None:
+    raw = raw_battle_observation()
+    raw["branch"] = bad
+    with pytest.raises(ProtocolError):
+        BattleObservation.parse(raw)
