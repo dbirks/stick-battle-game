@@ -106,25 +106,30 @@ const MIN_LABEL_FONT_SCALE: float = 0.70
 # boards are much larger than the v5 signs (old height 2.3 m) and their posts
 # lift them above any gate panel standing in front of them (panels are
 # PANEL_HEIGHT = 2.6 m tall); board height grows to fit the name and the
-# word-wrapped hint so the text stays readable at 540x960.
+# two-line ALL-CAPS hint so the text stays readable at 540x960.
 const FORK_BOARD_HEIGHT: float = 3.7  # base board height; content may grow it
 const FORK_BOARD_DEPTH: float = 0.14
 const FORK_POST_HEIGHT: float = 2.7
 const FORK_SIGN_MARGIN: float = 0.25
 const FORK_HIGHLIGHT_SCALE: float = 1.08
 const FORK_FLASH_FRAMES: int = 30
-const FORK_DIVIDER_LENGTH: float = 8.0  # the road-split wedge reaches 8000 mm toward the army
-const FORK_DIVIDER_WIDTH: float = 0.9
+# v6 review: the divider is a short ground stripe across the track at the sign
+# line (not a long wedge that stabbed through the army), and it fades out as
+# the fork comes within this many millimetres of the army front (ALLY_FRONT_Z).
+const FORK_DIVIDER_FADE_Z: int = 1500
+const FORK_DIVIDER_WIDTH: float = 0.9  # the stripe's depth in metres
 const FORK_DIVIDER_COLOR: Color = Color("#d8c49a")
 const FORK_NAME_FONT_SIZE: int = 150
 const FORK_HINT_FONT_SIZE: int = 104
 const FORK_LABEL_PIXEL_SIZE: float = 0.009
 const FORK_HINT_PIXEL_SIZE: float = 0.0077
-const FORK_LABEL_CHAR_WIDTH: float = 0.60
+# Per-character width estimate in ems, used only when font metrics are
+# unavailable. Deliberately wide so names fit their boards with margin (v6
+# review: BOUNTY overflowed its board at the old 0.60).
+const FORK_LABEL_CHAR_WIDTH: float = 0.68
+# Side margin kept inside every board so text and its outline never touch the rim.
+const FORK_LABEL_MARGIN: float = 0.16
 const FORK_LABEL_OUTLINE_SIZE: int = 16
-# Hint word wrap: at most this many characters per line, so a 9-character
-# line at FORK_HINT_PIXEL_SIZE still fits the widest board (4.5 m lanes).
-const FORK_HINT_WRAP_CHARS: int = 9
 # Vertical layout of one board: pad, name block, gap, hint lines, pad.
 const FORK_BOARD_PAD: float = 0.35
 const FORK_BOARD_GAP: float = 0.30
@@ -161,7 +166,9 @@ var _fork_id: int = -1
 var _fork_sign_nodes: Array[Node3D] = []
 var _fork_boards: Array[StandardMaterial3D] = []
 var _fork_labels: Array[Array] = []  # per sign: [name_label, hint_label]
+var _fork_divider_mat: StandardMaterial3D = null
 var _fork_chosen: int = -1
+var _fork_chosen_route: int = -1  # the route id that flashed on the "route" event
 var _fork_flash: int = 0  # frames left on the post-crossing flash/fade
 var _bounty_badge: Label3D = null
 ## Floating labels are allocated once. Inactive labels stay detached from the
@@ -358,6 +365,7 @@ func _apply_events(events: Array[Dictionary]) -> void:
 			# ADR-0022: the fork is gone from the state; keep its node for the
 			# flash of the picked sign and the fade of the others.
 			_fork_chosen = int(ev.get("index", -1))
+			_fork_chosen_route = int(ev.get("route", -1))
 			_fork_flash = FORK_FLASH_FRAMES
 			continue
 		if event_type != "gate":
@@ -2080,40 +2088,29 @@ static func route_label(route: int) -> String:
 	return String(BattleRules.ROUTE_NAMES[route]).to_upper()
 
 
-## The contract's player hints (docs/contracts/battle.md, Crossroads routes).
+## The contract's player hints (docs/contracts/battle.md, Crossroads routes)
+## as punchy ALL-CAPS copy: two short lines per sign (v6 review: the old long
+## lowercase hints overflowed their boards and smeared into unreadable lines
+## on 3-way forks). The HUD route hint joins the same lines with ", ".
 static func route_hint(route: int) -> String:
+	return ", ".join(route_hint_lines(route))
+
+
+## Exactly two short ALL-CAPS lines per route; joining them with ", " rebuilds
+## route_hint exactly (the strings Hud.ROUTE_HINTS must match).
+static func route_hint_lines(route: int) -> Array[String]:
 	match route:
 		BattleRules.SAFE:
-			return "fewer foes, soft gates"
+			return ["FEWER FOES", "SOFT GATES"]
 		BattleRules.RICH:
-			return "moving gates, gold, more foes"
+			return ["GOLD + SLIDING", "MORE FOES"]
 		BattleRules.ARMORY:
-			return "long big gun, brutes"
+			return ["LONG BIG GUN", "BRUTES"]
 		BattleRules.AMBUSH:
-			return "gunners! opens in FRENZY"
+			return ["STARTS IN FRENZY", "GUNNERS"]
 		BattleRules.BOUNTY:
-			return "slay the boss: recruits"
-	return ""
-
-
-## The sign shows the contract hint word-wrapped onto short lines so every
-## line stays large enough to read at 540x960; joining the lines with spaces
-## rebuilds route_hint exactly.
-static func route_hint_lines(route: int) -> Array[String]:
-	var words: PackedStringArray = route_hint(route).split(" ")
-	var lines: Array[String] = []
-	var current: String = ""
-	for word: String in words:
-		if current.is_empty():
-			current = word
-		elif current.length() + 1 + word.length() <= FORK_HINT_WRAP_CHARS:
-			current += " " + word
-		else:
-			lines.append(current)
-			current = word
-	if not current.is_empty():
-		lines.append(current)
-	return lines
+			return ["SLAY THE BOSS", "+RECRUITS"]
+	return []
 
 
 static func route_color(route: int) -> Color:
@@ -2143,6 +2140,7 @@ func _sync_fork(s: BattleState) -> void:
 			_fork_id = fork.id
 		_fork_node.position.z = -float(fork.z) / 1000.0
 		_apply_fork_highlight(fork)
+		_apply_fork_divider_fade(fork)
 		return
 	if _fork_node == null:
 		_fork_flash = 0
@@ -2164,7 +2162,9 @@ func _destroy_fork_node() -> void:
 	_fork_sign_nodes.clear()
 	_fork_boards.clear()
 	_fork_labels.clear()
+	_fork_divider_mat = null
 	_fork_chosen = -1
+	_fork_chosen_route = -1
 	_fork_flash = 0
 
 
@@ -2222,37 +2222,48 @@ func _make_fork(fork: RouteFork) -> Node3D:
 		sign_node.add_child(hint_label)
 		_fork_labels.append([name_label, hint_label])
 		_fork_sign_nodes.append(sign_node)
+	# v6 review: a flat ground stripe across the track at the sign line between
+	# the posts (not a wedge reaching toward the army), fading out as the fork
+	# nears the army front (_apply_fork_divider_fade).
 	var divider: MeshInstance3D = MeshInstance3D.new()
 	divider.name = "Divider"
-	divider.mesh = _fork_divider_mesh(k, lane_w, track_half)
+	var stripe: PlaneMesh = PlaneMesh.new()
+	stripe.size = Vector2(float(BattleRules.TRACK_W) / 1000.0, FORK_DIVIDER_WIDTH)
+	divider.mesh = stripe
 	var divider_mat: StandardMaterial3D = StandardMaterial3D.new()
 	divider_mat.shading_mode = BaseMaterial3D.SHADING_MODE_UNSHADED
-	divider_mat.albedo_color = FORK_DIVIDER_COLOR
+	divider_mat.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
+	divider_mat.albedo_color = Color(FORK_DIVIDER_COLOR, 1.0)
 	divider_mat.cull_mode = BaseMaterial3D.CULL_DISABLED
 	divider.material_override = divider_mat
 	divider.position = Vector3(0.0, 0.03, 0.0)
+	_fork_divider_mat = divider_mat
 	node.add_child(divider)
 	add_child(node)
 	return node
 
 
+## Fade the ground stripe out over the last FORK_DIVIDER_FADE_Z millimetres so
+## it never stabs through the army while the fork is crossed.
+func _apply_fork_divider_fade(fork: RouteFork) -> void:
+	if _fork_divider_mat == null:
+		return
+	var fade: float = clampf(float(fork.z) / float(FORK_DIVIDER_FADE_Z), 0.0, 1.0)
+	_fork_divider_mat.albedo_color = Color(FORK_DIVIDER_COLOR, fade)
+
+
 ## Equal-width lanes, so the boards divide the track like the route signs do.
-## Multi-line text fits by its longest line; the dark outline keeps the text
-## readable over any board colour. pixel_cap bounds the label's metre-per-pixel
-## scale (the hint uses a smaller cap so wrapped lines stay board-wide).
+## Text fits by its longest line; the dark outline keeps the text readable over
+## any board colour. pixel_cap bounds the label's metre-per-pixel scale, and
+## _fork_label_max_pixel_size shrinks it further so the longest line fits the
+## board with margin at both 2 and 3 signs (v6 review: BOUNTY overflowed).
 func _make_fork_label(label_name: String, text: String, font_size: int,
 		board_w: float, pixel_cap: float, y: float) -> Label3D:
 	var label: Label3D = Label3D.new()
 	label.name = label_name
 	label.text = text
 	label.font_size = font_size
-	# Shrink the pixel size so the longest line still fits the board width.
-	var longest_line: int = 0
-	for line: String in text.split("\n"):
-		longest_line = maxi(longest_line, line.length())
-	var fit: float = (board_w - 0.16) / maxf(1.0, float(longest_line) * float(font_size)
-			* FORK_LABEL_CHAR_WIDTH)
-	label.pixel_size = minf(pixel_cap, fit)
+	label.pixel_size = minf(pixel_cap, _fork_label_max_pixel_size(text, font_size, board_w))
 	label.outline_size = FORK_LABEL_OUTLINE_SIZE
 	label.modulate = Color.WHITE
 	label.outline_modulate = BADGE_OUTLINE_COLOR
@@ -2265,32 +2276,31 @@ func _make_fork_label(label_name: String, text: String, font_size: int,
 	return label
 
 
-## The road-split wedge: one nose triangle per lane boundary, reaching from
-## the sign line FORK_DIVIDER_LENGTH metres toward the army.
-static func _fork_divider_mesh(k: int, lane_w: float, track_half: float) -> ArrayMesh:
-	var st: SurfaceTool = SurfaceTool.new()
-	st.begin(Mesh.PRIMITIVE_TRIANGLES)
-	for i: int in range(1, k):
-		var x: float = float(i) * lane_w - track_half
-		var half: float = FORK_DIVIDER_WIDTH * 0.5
-		_tri_up(st, Vector3(x - half, 0.0, 0.0), Vector3(x, 0.0, FORK_DIVIDER_LENGTH),
-				Vector3(x + half, 0.0, 0.0))
-	return st.commit()
-
-
-static func _tri_up(st: SurfaceTool, a: Vector3, b: Vector3, c: Vector3) -> void:
-	# Wound so the face points up (+Y).
-	for point: Vector3 in [a, b, c]:
-		st.set_color(FORK_DIVIDER_COLOR)
-		st.set_normal(Vector3.UP)
-		st.set_uv(Vector2(point.x, point.z))
-		st.add_vertex(point)
+## The largest metre-per-pixel scale at which the label's longest line still
+## fits its board with FORK_LABEL_MARGIN on both sides. Measures the real font
+## when available (deterministic in headless tests); falls back to a wide
+## per-character estimate otherwise.
+static func _fork_label_max_pixel_size(text: String, font_size: int,
+		board_w: float) -> float:
+	var available: float = maxf(0.01, board_w - FORK_LABEL_MARGIN)
+	var longest: String = ""
+	for line: String in text.split("\n"):
+		if line.length() > longest.length():
+			longest = line
+	var font: Font = ThemeDB.fallback_font
+	if font != null:
+		var text_px: float = font.get_string_size(longest,
+				HORIZONTAL_ALIGNMENT_LEFT, -1, font_size).x
+		if text_px > 0.0:
+			return available / text_px
+	return available / maxf(1.0, float(longest.length()) * float(font_size)
+			* FORK_LABEL_CHAR_WIDTH)
 
 
 ## Brighter and slightly larger under squad_x, so the player sees the way they
 ## are heading before the fork is crossed.
 func _apply_fork_highlight(fork: RouteFork) -> void:
-	var highlight: int = fork.route_index_at(_world.state.squad_x)
+	var highlight: int = _world.state.fork_index()
 	for i: int in _fork_sign_nodes.size():
 		var sign_node: Node3D = _fork_sign_nodes[i]
 		var board: StandardMaterial3D = _fork_boards[i]
@@ -2304,7 +2314,9 @@ func _apply_fork_highlight(fork: RouteFork) -> void:
 			board.emission_enabled = false
 
 
-## On the "route" event: the picked sign flashes and the others fade out.
+## On the "route" event: the picked sign flashes and the others fade out. The
+## flash brightens the sign's own colour (v6 review: solid white erased the
+## route's identity); the white text stays readable over it.
 func _apply_fork_flash() -> void:
 	var t: float = clampf(float(_fork_flash) / float(FORK_FLASH_FRAMES), 0.0, 1.0)
 	for i: int in _fork_sign_nodes.size():
@@ -2313,10 +2325,12 @@ func _apply_fork_flash() -> void:
 		var labels: Array = _fork_labels[i]
 		var color: Color = board.albedo_color
 		if i == _fork_chosen:
+			var own: Color = route_color(_fork_chosen_route)
 			sign_node.scale = Vector3.ONE * (FORK_HIGHLIGHT_SCALE + 0.10 * t)
 			board.emission_enabled = true
-			board.emission = Color.WHITE
+			board.emission = own
 			board.emission_energy_multiplier = 2.2 * t
+			color = own.lerp(Color.WHITE, 0.35 * t)
 			color.a = 0.95
 			for label: Label3D in labels:
 				label.modulate = Color.WHITE

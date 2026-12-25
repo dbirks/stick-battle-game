@@ -59,9 +59,11 @@ const MERGE_LINE_TICKS: int = 54
 const FORK_PROMPT_TICKS: int = 90
 const ROUTE_HINT_TICKS: int = 108
 const AUX_BANNER_HEIGHT: float = 36.0
+# v6 review: the same punchy ALL-CAPS copy as the fork signs (GateView
+# .route_hint joins the two sign lines with ", "); one line here.
 const ROUTE_HINTS: Array[String] = [
-	"fewer foes, soft gates", "moving gates, gold, more foes", "long big gun, brutes",
-	"gunners! opens in FRENZY", "slay the boss: recruits",
+	"FEWER FOES, SOFT GATES", "GOLD + SLIDING, MORE FOES", "LONG BIG GUN, BRUTES",
+	"STARTS IN FRENZY, GUNNERS", "SLAY THE BOSS, +RECRUITS",
 ]
 
 var _world: BattleWorld
@@ -560,11 +562,14 @@ func _build() -> void:
 	callout_banner.offset_left = 12.0
 	callout_banner.offset_right = -12.0
 	callout_banner.offset_top = float(top_bar.offset_top) + TOP_BAR_HEIGHT + 4.0
-	callout_banner.offset_bottom = callout_banner.offset_top + 64.0
+	callout_banner.offset_bottom = callout_banner.offset_top + 48.0
 	callout_banner.mouse_filter = Control.MOUSE_FILTER_IGNORE
 	callout_banner.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	callout_banner.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	callout_banner.add_theme_font_size_override("font_size", 36)
+	# v6 review: the callout sits in the upper lane below the clash meter and
+	# stays small (<= 34 px) so HOLD THE LINE! never covers the fork signs or
+	# the front gates.
+	callout_banner.add_theme_font_size_override("font_size", 34)
 	callout_banner.add_theme_color_override("font_color", Color.WHITE)
 	callout_banner.add_theme_color_override("font_outline_color", Color("#101522"))
 	callout_banner.add_theme_constant_override("outline_size", 7)
@@ -706,7 +711,8 @@ func _build() -> void:
 	fork_prompt = _make_celebration_label("ForkPrompt", "CHOOSE YOUR ROAD",
 			24, 5, Color("#55d6ff"))
 	add_child(fork_prompt)
-	route_hint = _make_celebration_label("RouteHint", "", 20, 4, Color.WHITE)
+	# A dark outline (v6 review: the low-contrast hint text needed one).
+	route_hint = _make_celebration_label("RouteHint", "", 20, 6, Color.WHITE)
 	add_child(route_hint)
 
 	show_screen("playing")
@@ -1461,12 +1467,16 @@ func _update_clash_meter(s: BattleState) -> void:
 		if group.engaged:
 			enemies += group.soldiers.size()
 	var allies: int = s.allies.size()
-	var total: int = allies + enemies
-	_clash_ratio = 0.5 if total <= 0 else clampf(float(allies) / float(total), 0.0, 1.0)
-	if clash_ally_label != null:
-		clash_ally_label.text = "YOU %d" % allies
-	if clash_enemy_label != null:
-		clash_enemy_label.text = "%d" % enemies
+	# v6 review: while the meter slides out after the clash, freeze the last
+	# non-zero split and counts instead of snapping to a stuck "0 VS" at the
+	# right edge. Only a live clash updates the bar.
+	if s.clashing():
+		var total: int = allies + enemies
+		_clash_ratio = 0.5 if total <= 0 else clampf(float(allies) / float(total), 0.0, 1.0)
+		if clash_ally_label != null:
+			clash_ally_label.text = "YOU %d" % allies
+		if clash_enemy_label != null:
+			clash_enemy_label.text = "%d" % enemies
 	var active: bool = s.clashing() and top_bar != null and top_bar.visible
 	if clash_meter_slot != null:
 		clash_meter_slot.visible = active or _clash_slide > 0.0
@@ -2017,12 +2027,13 @@ func _update_boss_bar(s: BattleState) -> void:
 	var total_hp: int = 0
 	var total_max_hp: int = 0
 	for group: EnemyGroup in s.groups:
-		if group.kind != BattleRules.BOSS:
+		if group.kind != BattleRules.BOSS and not group.mixed:
 			continue
 		var soldiers: Troops = group.soldiers
 		for i: int in soldiers.size():
 			var hp: int = soldiers.hp[i]
-			if hp <= 0:
+			# ADR-0022: a merged group mixes kinds; only boss soldiers fill the bar.
+			if hp <= 0 or soldiers.kind[i] != BattleRules.BOSS:
 				continue
 			total_hp += hp
 			total_max_hp += BattleRules.kind_hp(BattleRules.BOSS, group.wave)
@@ -2234,16 +2245,19 @@ func _layout_safe_area() -> void:
 	var content_height: float = top_bar.get_combined_minimum_size().y
 	var message_top: float = maxf(float(top) + TOP_BAR_HEIGHT + 4.0,
 			float(top) + content_height + 4.0)
-	if combo_label != null:
-		combo_label.offset_left = float(left)
-		combo_label.offset_right = float(right - int(viewport_size.x))
-		combo_label.offset_top = message_top
-		combo_label.offset_bottom = message_top + 120.0
+	# v6 review: the callout banner owns the upper lane right below the top bar
+	# (and the clash meter inside it), so HOLD THE LINE! / RICH ROAD! never
+	# cover the fork signs or the front gates; the combo lane moves below it.
 	if callout_banner != null:
 		callout_banner.offset_left = float(left)
 		callout_banner.offset_right = float(right - int(viewport_size.x))
-		callout_banner.offset_top = message_top + 124.0
-		callout_banner.offset_bottom = callout_banner.offset_top + 64.0
+		callout_banner.offset_top = message_top + 4.0
+		callout_banner.offset_bottom = callout_banner.offset_top + 48.0
+	if combo_label != null:
+		combo_label.offset_left = float(left)
+		combo_label.offset_right = float(right - int(viewport_size.x))
+		combo_label.offset_top = message_top + 52.0
+		combo_label.offset_bottom = message_top + 172.0
 	# Fork/route hints share the small auxiliary row. SPEED UP and every lower
 	# banner move down together when that row is occupied, so no lanes overlap.
 	var auxiliary_visible: bool = (fork_prompt != null and fork_prompt.visible) \

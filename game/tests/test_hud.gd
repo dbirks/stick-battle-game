@@ -791,8 +791,15 @@ func test_clash_meter_tracks_counts_ratio_and_slides() -> void:
 	assert_eq(hud.clash_meter.offset_top, 0.0, "fully open meter does not oscillate")
 	world.state.groups.clear()
 	hud.refresh([])
-	hud._process(0.2)
-	assert_true(not hud.clash_meter_slot.visible, "meter slides out when the clash ends")
+	# v6 review: the bar freezes its last non-zero split and counts while it
+	# slides out instead of sticking "0 VS" at the right edge.
+	assert_eq(hud.clash_ally_label.text, "YOU 40", "the ally count freezes while sliding out")
+	assert_eq(hud.clash_enemy_label.text, "20", "the enemy count never snaps to 0")
+	assert_true(absf(hud._clash_ratio - 40.0 / 60.0) < 0.001,
+			"the split freezes at its last non-zero value")
+	hud._process(0.35)
+	assert_true(not hud.clash_meter_slot.visible,
+			"the meter is hidden within ~0.3 s of the clash ending")
 	hud.free()
 
 
@@ -839,7 +846,8 @@ func test_fork_route_chips_hint_and_bounty() -> void:
 	world.state.wave_route = BattleRules.RICH
 	hud.refresh([{"type": "route", "tick": 2, "id": 80, "route": BattleRules.RICH, "index": 1}])
 	assert_eq(hud.callout_banner.text, "RICH ROAD!", "route callout names the road")
-	assert_eq(hud.route_hint.text, "moving gates, gold, more foes", "route hint comes from the contract")
+	assert_eq(hud.route_hint.text, "GOLD + SLIDING, MORE FOES",
+			"route hint uses the same ALL-CAPS copy as the fork signs")
 	assert_true(hud.route_hint.visible, "route hint is visible")
 	assert_true(not hud.next_route_chip.visible, "consumed route leaves NEXT chip")
 	assert_true(hud.wave_route_chip.visible, "running wave shows its route chip")

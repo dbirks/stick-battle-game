@@ -478,3 +478,25 @@ func test_route_theme_lerps_in_and_eases_back() -> void:
 		assert_true(absf(tint_delta.r) + absf(tint_delta.g) + absf(tint_delta.b) < 0.1,
 				"the grass tint eases back to white")
 	viewport.queue_free()
+
+
+func test_armory_theme_is_cool_steel_and_distinct_from_safe() -> void:
+	# v6 review: ARMORY was a bit close to SAFE and needed a cooler steel-grey
+	# / blue world tint.
+	var safe: Dictionary = ArenaView.ROUTE_THEMES[BattleRules.SAFE]
+	var armory: Dictionary = ArenaView.ROUTE_THEMES[BattleRules.ARMORY]
+	var safe_top: Color = safe["top"] as Color
+	var armory_top: Color = armory["top"] as Color
+	var safe_ground: Color = safe["ground"] as Color
+	var armory_ground: Color = armory["ground"] as Color
+	assert_true(armory_top.b > armory_top.g and armory_top.b > armory_top.r,
+			"the armory sky leans steel blue")
+	assert_true(armory_ground.b > armory_ground.g, "the armory ground is a cool blue-grey")
+	var top_delta: Vector3 = Vector3(armory_top.r - safe_top.r,
+			armory_top.g - safe_top.g, armory_top.b - safe_top.b)
+	var ground_delta: Vector3 = Vector3(armory_ground.r - safe_ground.r,
+			armory_ground.g - safe_ground.g, armory_ground.b - safe_ground.b)
+	assert_true(top_delta.length() > 0.15,
+			"the armory sky is clearly distinct from the safe sky")
+	assert_true(ground_delta.length() > 0.1,
+			"the armory ground is clearly distinct from the safe ground")

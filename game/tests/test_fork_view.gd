@@ -62,8 +62,8 @@ func test_fork_draws_one_labelled_sign_per_route_with_equal_widths() -> void:
 	assert_true(name_label != null and hint_label != null, "each sign has name and hint labels")
 	if name_label != null and hint_label != null:
 		assert_eq(name_label.text, "RICH", "the sign shows the route name in caps")
-		assert_eq(hint_label.text, "moving\ngates,\ngold,\nmore foes",
-				"the sign shows the contract hint word-wrapped")
+		assert_eq(hint_label.text, "GOLD + SLIDING\nMORE FOES",
+				"the sign shows the two-line ALL-CAPS hint")
 		assert_true(name_label.font_size >= 140 and name_label.pixel_size > 0.0,
 				"the name is a big readable label")
 		assert_true(hint_label.font_size >= 100, "the hint font is at least ~2x the old 52")
@@ -123,7 +123,7 @@ func test_fork_highlight_follows_squad_x() -> void:
 			"the sign under the new squad_x is highlighted")
 
 
-func test_fork_divider_wedge_marks_the_road_split() -> void:
+func test_fork_divider_is_a_ground_stripe_that_fades_near_the_army() -> void:
 	var world: BattleWorld = _make_world()
 	world.state.fork = RouteFork.new(11, 30000, [BattleRules.SAFE, BattleRules.RICH, BattleRules.ARMORY])
 	var view: GateView = _make_view(world)
@@ -133,40 +133,89 @@ func test_fork_divider_wedge_marks_the_road_split() -> void:
 	if node == null:
 		return
 	var divider: MeshInstance3D = node.get_node_or_null("Divider") as MeshInstance3D
-	assert_true(divider != null and divider.mesh != null, "a ground divider exists")
-	if divider == null or divider.mesh == null:
+	assert_true(divider != null and divider.mesh is PlaneMesh,
+			"the divider is a flat ground stripe, not a wedge")
+	if divider == null or not (divider.mesh is PlaneMesh):
 		return
-	var arrays: Array = divider.mesh.surface_get_arrays(0)
-	var vertices: PackedVector3Array = arrays[Mesh.ARRAY_VERTEX]
-	# Three lanes: two boundary wedges, three vertices each, reaching 8000 mm
-	# (8 m) from the sign line toward the army.
-	assert_eq(vertices.size(), 6, "one nose wedge per lane boundary")
-	var max_z: float = 0.0
-	for vertex: Vector3 in vertices:
-		max_z = maxf(max_z, vertex.z)
-	assert_true(is_equal_approx(max_z, GateView.FORK_DIVIDER_LENGTH),
-			"the wedge spans 8000 units from the fork z")
+	var size: Vector2 = (divider.mesh as PlaneMesh).size
+	# v6 review: the stripe spans the track between the posts and ends at the
+	# sign line instead of stabbing through the army.
+	assert_true(is_equal_approx(size.x, float(BattleRules.TRACK_W) / 1000.0),
+			"the stripe spans the whole track")
+	assert_true(is_equal_approx(size.y, GateView.FORK_DIVIDER_WIDTH),
+			"the stripe keeps its readable width")
+	assert_true(is_equal_approx(divider.position.z, 0.0),
+			"the stripe ends at the sign line")
+	var mat: StandardMaterial3D = divider.material_override as StandardMaterial3D
+	assert_true(mat != null and mat.transparency == BaseMaterial3D.TRANSPARENCY_ALPHA,
+			"the stripe material can fade")
+	# It fades out as the fork comes within FORK_DIVIDER_FADE_Z of the army.
+	world.state.fork.z = GateView.FORK_DIVIDER_FADE_Z * 3
+	view.refresh([])
+	assert_true(mat != null and mat.albedo_color.a > 0.99, "a far fork keeps a solid stripe")
+	world.state.fork.z = GateView.FORK_DIVIDER_FADE_Z / 2
+	view.refresh([])
+	assert_true(mat != null and absf(mat.albedo_color.a - 0.5) < 0.001,
+			"the stripe is half faded at half the fade range")
+	world.state.fork.z = 0
+	view.refresh([])
+	assert_true(mat != null and mat.albedo_color.a < 0.01,
+			"the stripe is gone by the army front")
 
 
-func test_route_hints_are_the_contract_strings_on_short_sign_lines() -> void:
-	var hints: Dictionary = {
-			BattleRules.SAFE: "fewer foes, soft gates",
-			BattleRules.RICH: "moving gates, gold, more foes",
-			BattleRules.ARMORY: "long big gun, brutes",
-			BattleRules.AMBUSH: "gunners! opens in FRENZY",
-			BattleRules.BOUNTY: "slay the boss: recruits",
+func test_route_hints_are_two_short_all_caps_lines() -> void:
+	var expected: Dictionary = {
+			BattleRules.SAFE: ["FEWER FOES", "SOFT GATES"],
+			BattleRules.RICH: ["GOLD + SLIDING", "MORE FOES"],
+			BattleRules.ARMORY: ["LONG BIG GUN", "BRUTES"],
+			BattleRules.AMBUSH: ["STARTS IN FRENZY", "GUNNERS"],
+			BattleRules.BOUNTY: ["SLAY THE BOSS", "+RECRUITS"],
 	}
-	for route: int in hints:
-		assert_eq(GateView.route_hint(route), String(hints[route]),
-				"route %d uses the contract player hint" % route)
+	for route: int in expected:
 		var lines: Array[String] = GateView.route_hint_lines(route)
-		assert_true(lines.size() >= 2, "route %d wraps its hint onto several sign lines" % route)
-		# Joining the lines rebuilds the contract hint exactly.
-		assert_eq(" ".join(lines), String(hints[route]),
-				"route %d sign lines rebuild the contract hint" % route)
+		assert_eq(lines.size(), 2, "route %d wraps its hint onto exactly two lines" % route)
+		assert_eq(", ".join(lines), GateView.route_hint(route),
+				"route %d hint joins the sign lines for the HUD" % route)
 		for line: String in lines:
-			assert_true(line.length() <= GateView.FORK_HINT_WRAP_CHARS,
-					"route %d line '%s' fits the board" % [route, line])
+			assert_eq(line, line.to_upper(), "route %d line '%s' is ALL CAPS" % [route, line])
+			assert_true(line.length() <= 16, "route %d line '%s' stays short" % [route, line])
+	# The HUD route hint uses the same strings.
+	for route: int in expected:
+		assert_eq(Hud.ROUTE_HINTS[route], GateView.route_hint(route),
+				"route %d HUD hint matches the sign copy" % route)
+
+
+func test_sign_names_fit_their_boards_at_two_and_three_signs() -> void:
+	var font: Font = ThemeDB.fallback_font
+	assert_true(font != null, "the fallback font is available")
+	if font == null:
+		return
+	var two_signs: Array[int] = [BattleRules.RICH, BattleRules.BOUNTY]
+	var three_signs: Array[int] = [BattleRules.BOUNTY, BattleRules.RICH, BattleRules.ARMORY]
+	var route_sets: Array = [two_signs, three_signs]
+	for routes: Array in route_sets:
+		var world: BattleWorld = _make_world()
+		world.state.fork = RouteFork.new(16, 30000, routes)
+		var view: GateView = _make_view(world)
+		view.refresh([])
+		var signs: Array[Node3D] = _sign_nodes(view)
+		assert_eq(signs.size(), routes.size(), "every route gets a sign")
+		var lane_w: float = float(BattleRules.TRACK_W) / 1000.0 / float(routes.size())
+		var board_w: float = lane_w - 2.0 * GateView.FORK_SIGN_MARGIN
+		for i: int in signs.size():
+			var name_label: Label3D = signs[i].get_node_or_null("RouteName") as Label3D
+			assert_true(name_label != null, "the sign has a name label")
+			if name_label == null:
+				continue
+			# v6 review: BOUNTY overflowed its board; every name must fit the
+			# measured board width with margin, shrinking the font if needed.
+			var text_px: float = font.get_string_size(name_label.text,
+					HORIZONTAL_ALIGNMENT_LEFT, -1, name_label.font_size).x
+			var width_m: float = text_px * name_label.pixel_size
+			var available: float = board_w - GateView.FORK_LABEL_MARGIN
+			assert_true(width_m <= available + 0.0001,
+					"'%s' fits its board with margin (%.3f m <= %.3f m)"
+					% [name_label.text, width_m, available])
 
 
 func test_fork_boards_are_large_and_stand_above_gate_panels() -> void:
@@ -214,6 +263,16 @@ func test_route_event_flashes_chosen_sign_then_clears_the_fork() -> void:
 	if signs.size() == 2:
 		assert_true(signs[0].scale.x > GateView.FORK_HIGHLIGHT_SCALE,
 				"the picked sign flashes brighter/larger")
+		# v6 review: the flash brightens the sign's own colour, never solid white.
+		var chosen_board: MeshInstance3D = signs[0].get_node_or_null("Board") as MeshInstance3D
+		var chosen_mat: StandardMaterial3D = null
+		if chosen_board != null:
+			chosen_mat = chosen_board.material_override as StandardMaterial3D
+		assert_true(chosen_mat != null and chosen_mat.emission_enabled
+				and chosen_mat.emission.is_equal_approx(GateView.route_color(BattleRules.RICH)),
+				"the flash emits the chosen sign's own colour")
+		assert_true(chosen_mat != null and chosen_mat.albedo_color != Color.WHITE,
+				"the chosen board never turns solid white")
 		var hint: Label3D = signs[1].get_node_or_null("RouteHint") as Label3D
 		assert_true(hint != null and hint.modulate.a < 1.0, "the other sign fades out")
 	for _i: int in GateView.FORK_FLASH_FRAMES:

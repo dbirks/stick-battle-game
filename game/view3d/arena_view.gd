@@ -30,7 +30,8 @@ const ROUTE_MOOD_BLEND: float = 0.012
 const ROUTE_THEMES: Array[Dictionary] = [
 	{"top": Color("#4aa8e8"), "horizon": Color("#dff2d0"), "sun": Color("#fffbe8"), "ground": Color("#6fae5f")},
 	{"top": Color("#d88a4a"), "horizon": Color("#ffd9a3"), "sun": Color("#ffce85"), "ground": Color("#d9a35c")},
-	{"top": Color("#77879b"), "horizon": Color("#ccd6de"), "sun": Color("#e6edf4"), "ground": Color("#8fa0ad")},
+	# v6 review: cooler steel-grey/blue so ARMORY reads clearly apart from SAFE.
+	{"top": Color("#54718f"), "horizon": Color("#c3d2e0"), "sun": Color("#dceaf7"), "ground": Color("#7590a8")},
 	{"top": Color("#8f3f33"), "horizon": Color("#e08a6d"), "sun": Color("#ff9e70"), "ground": Color("#b06a4f")},
 	{"top": Color("#4a3a75"), "horizon": Color("#c3a5dd"), "sun": Color("#d9c2f0"), "ground": Color("#8f7ab5")},
 ]
@@ -185,6 +186,8 @@ func _boss_alive() -> bool:
 		return false
 	for group: EnemyGroup in _world.state.groups:
 		if group.kind == BattleRules.BOSS and group.soldiers.size() > 0:
+			return true
+		if group.mixed and group.soldiers.kind.has(BattleRules.BOSS):
 			return true
 	return false
 
