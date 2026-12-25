@@ -14,7 +14,7 @@ func _init() -> void:
 		elif a.begins_with("--enemies="): enemies = v
 		elif a.begins_with("--speed="): speed = v
 	var w := BattleWorld.new()
-	var fixture: Dictionary = {"allies": allies, "waves": [{"events": [
+	var fixture: Dictionary = {"allies": allies, "blitz": OS.get_cmdline_user_args().has("--blitz"), "waves": [{"events": [
 		{"t": 0, "kind": "group", "count": enemies, "x": 3000, "speed": speed},
 		{"t": 0, "kind": "group", "count": enemies, "x": 7000, "speed": speed}]}]}
 	for a: String in OS.get_cmdline_user_args():
@@ -22,7 +22,7 @@ func _init() -> void:
 			var scenarios: Dictionary = (load("res://scenes/battle.gd") as GDScript).get_script_constant_map()["SCENARIOS"]
 			fixture = BattleWorld.parse_fixture(scenarios[a.get_slice("=", 1)])["fixture"]
 	w.reset(1, fixture)
-	var names: Array[String] = ["move_squad", "waves", "march", "gates", "assign_slots", "melee", "move_soldiers", "fire", "remove_dead", "check_clear"]
+	var names: Array[String] = ["move_squad", "waves", "march", "gates", "pickups", "assign_slots", "melee", "clash", "move_soldiers", "fire", "shells", "remove_dead", "check_clear"]
 	var usec: Dictionary = {}
 	for n: String in names:
 		usec[n] = 0
@@ -37,10 +37,13 @@ func _init() -> void:
 		Waves.update(s); t = _lap(usec, "waves", t)
 		Formation.march_groups(s); t = _lap(usec, "march", t)
 		Gates.update(s); t = _lap(usec, "gates", t)
+		Pickups.update(s); t = _lap(usec, "pickups", t)
 		Formation.assign_slots(s); t = _lap(usec, "assign_slots", t)
 		Melee.update(s); t = _lap(usec, "melee", t)
+		Clash.update(s); t = _lap(usec, "clash", t)
 		Formation.move_soldiers(s); t = _lap(usec, "move_soldiers", t)
 		Fire.update(s); t = _lap(usec, "fire", t)
+		Shells.update(s); t = _lap(usec, "shells", t)
 		s.remove_dead(); t = _lap(usec, "remove_dead", t)
 		Waves.check_clear(s); t = _lap(usec, "check_clear", t)
 		s.tick += 1

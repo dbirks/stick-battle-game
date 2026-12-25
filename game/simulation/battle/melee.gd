@@ -75,6 +75,7 @@ static func _target_pair(state: BattleState, akey: int, ekey: int) -> void:
 	var mid_x: int = (a.x[ai] + e.x[ei]) >> 1
 	a.tx[ai] = mid_x
 	a.tz[ai] = ALLY_FOE_Z
+	a.layout_ver += 1
 	e.tx[ei] = mid_x
 	e.tz[ei] = ENEMY_FOE_Z
 

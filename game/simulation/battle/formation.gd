@@ -141,8 +141,15 @@ static func _clamp_group_x(g: EnemyGroup) -> void:
 ## Every mutation keeps each army in slot order (remove_dead and gate losses keep order, gate gains
 ## append), so re-slotting is a renumbering by index with no sort. Hot path: no per-soldier calls.
 static func assign_slots(state: BattleState) -> void:
-	_assign(state.allies, state.squad_x, BattleRules.ALLY_FRONT_Z, -1, 1, state.ally_cols(),
-		state.ally_col_sp() / 2, state.ally_row_sp())
+	var a: Troops = state.allies
+	var cols: int = state.ally_cols()
+	var hs: int = state.ally_col_sp() / 2
+	var sp: int = state.ally_row_sp()
+	var key := PackedInt32Array([a.layout_ver, a.size(), cols, state.squad_x, hs, sp])
+	if key != a.layout_key:
+		# Perf: an unchanged layout (same soldiers, columns, spacing and squad_x) gives the same targets.
+		_assign(a, state.squad_x, BattleRules.ALLY_FRONT_Z, -1, 1, cols, hs, sp)
+		a.layout_key = key
 	for g: EnemyGroup in state.groups:
 		_assign(g.soldiers, g.x, g.z, 1, BattleRules.KIND_SIZE[g.kind])
 
@@ -184,12 +191,15 @@ static func _move_flow(t: Troops, cols: int) -> void:
 	var tzs: PackedInt32Array = t.tz
 	var n: int = t.size()
 	for i: int in n:
-		var lat: int = maxi(BattleRules.FLOW_MIN, v - (i / cols) * BattleRules.FLOW_DROP)
 		var dx: int = txs[i] - xs[i]
-		if dx > lat: dx = lat
-		elif dx < -lat: dx = -lat
-		xs[i] += dx
 		var dz: int = tzs[i] - zs[i]
+		if dx == 0 and dz == 0:
+			continue  # settled: no writes
+		if dx != 0:
+			var lat: int = maxi(BattleRules.FLOW_MIN, v - (i / cols) * BattleRules.FLOW_DROP)
+			if dx > lat: dx = lat
+			elif dx < -lat: dx = -lat
+			xs[i] += dx
 		if dz > v: dz = v
 		elif dz < -v: dz = -v
 		zs[i] += dz

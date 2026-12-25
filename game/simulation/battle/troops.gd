@@ -19,6 +19,10 @@ var tz: PackedInt32Array = PackedInt32Array()
 var foe: PackedInt32Array = PackedInt32Array()
 var kind: PackedInt32Array = PackedInt32Array()
 var gate: PackedInt32Array = PackedInt32Array()
+## Not state: bumped whenever soldiers are added or removed (or melee overrides a target), so
+## Formation.assign_slots can skip an unchanged ally layout. layout_key is its last input.
+var layout_ver: int = 0
+var layout_key: PackedInt32Array = PackedInt32Array()
 
 func _init(p_team: int = BattleRules.ALLY, p_group_id: int = -1) -> void:
 	team = p_team
@@ -34,6 +38,7 @@ func is_empty() -> bool:
 ## gate defaults to "no strip crossed" for the team; kind defaults to grunt.
 func add(p_id: int, p_x: int, p_z: int, p_hp: int, p_kind: int = BattleRules.GRUNT, p_gate: int = -1) -> int:
 	var i: int = id.size()
+	layout_ver += 1
 	id.append(p_id)
 	x.append(p_x)
 	z.append(p_z)
@@ -153,5 +158,6 @@ func rows() -> Array:
 	return out
 
 func _resize_all(n: int) -> void:
+	layout_ver += 1
 	id.resize(n); x.resize(n); z.resize(n); hp.resize(n); cd.resize(n)
 	slot.resize(n); tx.resize(n); tz.resize(n); foe.resize(n); kind.resize(n); gate.resize(n)
