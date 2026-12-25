@@ -26,6 +26,9 @@ soldier; new weapons; new enemies; less lag; better feel.
   full-width gates in branch roads 3.25 -> branch-built gates 8.42 -> CLASH_ALLY 30 9.50.
 - perf-web heavy scene (mobile Chromium, host GPU, shared host load 3-5): v7 52.2/40.6 and 51.1/35.8 fps mean/p5
   (PASS); v6 49.3/24-30; v5 49.8/33-42. Browser sim 3.9 -> 2.9 ms/tick.
+- Same-session A/B against v5 (1cb09c2), same heavy scenario and perf harness, runs alternated and gated on host
+  load < 4.5 (load stayed 3.7-4.6): v7 mean/p5 51.7/40.8, 51.6/34.7, 53.3/40.3; v5 49.5/30.5, 48.7/32.7, 48.3/39.1.
+  v7 p5 beat v5 in each round (median 40.3 vs 32.7 fps); browser sim 2.9 vs 4.0 ms/tick.
 - Screenshots reviewed: artifacts/v7-branch2-*.png, v7-median-930.png (branch road with its own gates and the next
   fork ahead), v7-units-*.png (shields, bombers, blast, laser, rocket, gate split).
 - Reviews: docs/evidence/plan-v7-review-neon.md, docs/evidence/plan-v7-impl-review-neon.md.
