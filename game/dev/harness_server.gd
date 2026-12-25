@@ -260,6 +260,8 @@ func _make_input_event(action: Variant, visible_size: Vector2) -> InputEvent:
 	var action_dict: Dictionary = action
 	if action_dict["kind"] == "release":
 		return _make_input_event(null, visible_size)
+	if action_dict["kind"] == "pointer":
+		return _make_pointer_event(action_dict, visible_size)
 	var target: float = float(action_dict["target_x"])
 	var position: Vector2 = Vector2(target * visible_size.x, visible_size.y * 0.85)
 	_touch_position = position
@@ -374,6 +376,8 @@ func _valid_action(action: Variant) -> bool:
 	if not action_dict.has("kind") or typeof(action_dict["kind"]) != TYPE_STRING:
 		return false
 	var kind: String = action_dict["kind"]
+	if kind == "pointer":
+		return _valid_pointer(action_dict)
 	for key: Variant in action_dict.keys():
 		if key != "kind" and not (kind == "move" and key == "target_x"):
 			return false
@@ -383,6 +387,49 @@ func _valid_action(action: Variant) -> bool:
 		return false
 	var target: float = float(action_dict["target_x"])
 	return target >= 0.0 and target <= 1.0
+
+
+## ADR-0024: a generic one-finger action for modes that use the whole screen:
+## {"kind": "pointer", "phase": "down" | "move" | "up", "x": 0..1, "y": 0..1} in viewport fractions.
+func _valid_pointer(action: Dictionary) -> bool:
+	if action.size() != 4 or typeof(action.get("phase")) != TYPE_STRING:
+		return false
+	if not (action["phase"] in ["down", "move", "up"]):
+		return false
+	for axis: String in ["x", "y"]:
+		if not _valid_number(action.get(axis)):
+			return false
+		var v: float = float(action[axis])
+		if v < 0.0 or v > 1.0:
+			return false
+	return true
+
+
+func _make_pointer_event(action: Dictionary, visible_size: Vector2) -> InputEvent:
+	var position: Vector2 = Vector2(float(action["x"]) * visible_size.x, float(action["y"]) * visible_size.y)
+	var event_position: Vector2 = get_viewport().get_final_transform() * position
+	var phase: String = action["phase"]
+	_touch_position = position
+	# A "move" without a finger down is a press, and a "down" while down is a drag, so a policy
+	# cannot leave the game with two fingers or none.
+	if phase == "up":
+		var release: InputEventScreenTouch = InputEventScreenTouch.new()
+		release.index = 0
+		release.pressed = false
+		release.position = event_position
+		_touch_down = false
+		return release
+	if _touch_down:
+		var drag: InputEventScreenDrag = InputEventScreenDrag.new()
+		drag.index = 0
+		drag.position = event_position
+		return drag
+	var touch: InputEventScreenTouch = InputEventScreenTouch.new()
+	touch.index = 0
+	touch.pressed = true
+	touch.position = event_position
+	_touch_down = true
+	return touch
 
 
 func _valid_path(value: Variant) -> bool:

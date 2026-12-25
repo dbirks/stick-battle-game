@@ -93,7 +93,27 @@ class ReleaseAction:
         return {"kind": "release"}
 
 
-Action = MoveAction | ReleaseAction
+@dataclass(frozen=True)
+class PointerAction:
+    """One-finger action anywhere on the screen, in viewport fractions (ADR-0024 modes)."""
+
+    phase: Literal["down", "move", "up"]
+    x: float
+    y: float
+    kind: Literal["pointer"] = "pointer"
+
+    def __post_init__(self) -> None:
+        if self.phase not in ("down", "move", "up"):
+            raise ValueError(f"phase must be down, move or up: {self.phase!r}")
+        for name, value in (("x", self.x), ("y", self.y)):
+            if isinstance(value, bool) or not (isinstance(value, (int, float)) and 0.0 <= float(value) <= 1.0):
+                raise ValueError(f"{name} out of range: {value!r}")
+
+    def to_wire(self) -> dict[str, Any]:
+        return {"kind": "pointer", "phase": self.phase, "x": round(float(self.x), 4), "y": round(float(self.y), 4)}
+
+
+Action = MoveAction | ReleaseAction | PointerAction
 
 
 class Outcome(str, Enum):

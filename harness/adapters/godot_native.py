@@ -24,6 +24,7 @@ from harness.protocol import (
     Capabilities,
     MoveAction,
     Observation,
+    PointerAction,
     ProtocolError,
     ReleaseAction,
     StepResult,
@@ -217,7 +218,7 @@ class GodotSession:
             raise ValueError(f"ticks must be in 1..{MAX_STEP_TICKS}: {ticks!r}")
         if action is None:
             wire_action = None
-        elif isinstance(action, (MoveAction, ReleaseAction)):
+        elif isinstance(action, (MoveAction, ReleaseAction, PointerAction)):
             wire_action = action.to_wire()
         else:
             raise TypeError(f"unsupported action: {action!r}")
@@ -324,6 +325,12 @@ def _has_ready(path: Path, port: int) -> bool:
     return f"HARNESS_READY port={port}" in text
 
 
+def _raw_observation(value: Any) -> dict[str, Any]:
+    if not isinstance(value, dict):
+        raise ProtocolError("bad_response", "observation must be an object")
+    return value
+
+
 def launch(config: LaunchConfig) -> GodotSession:
     """Launch an isolated Godot process and connect to its harness server."""
     run_dir = Path(config.run_dir).resolve()
@@ -387,6 +394,9 @@ def launch(config: LaunchConfig) -> GodotSession:
             )
         if config.scene == BATTLE_SCENE:
             session.observation_parser = BattleObservation.parse
+        elif config.scene is not None and config.scene.startswith("res://modes/"):
+            # ADR-0024 modes own their observation shape; the generic smoke reads it as a plain dict.
+            session.observation_parser = _raw_observation
         return session
     except BaseException:
         if process is not None:
