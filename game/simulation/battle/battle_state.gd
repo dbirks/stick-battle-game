@@ -38,6 +38,7 @@ var wave_route: int = -1  # the route of the running wave
 var branch: int = -1
 var branch_k: int = 0
 var branch_z: int = 0
+var branch_run: int = 0  # ADR-0023: distance marched since entering the branch (the split is that far behind)
 var bounty_id: int = -1  # soldier id of the BOUNTY boss of this wave, -1 if none
 var weapon_ticks: int = 0  # ticks left on a pickup weapon; at 0 the army has the rifle
 var kills: int = 0
@@ -284,7 +285,7 @@ func canonical() -> Dictionary:
 	if fork != null:
 		out["fork"] = fork.row()
 	if branch != -1:
-		out["branch"] = [branch, branch_k, branch_z]
+		out["branch"] = [branch, branch_k, branch_z, branch_run]
 	if bounty_id != -1:
 		out["bounty_id"] = bounty_id
 	return out

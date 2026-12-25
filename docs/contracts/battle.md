@@ -411,7 +411,7 @@ Commands: `make test-gd`, or one file with `.tools/godot/4.7.2/godot --headless 
 - **Branch roads:** at the fork crossing the army enters the branch of the sign it took: `state.branch` (index),
   `state.branch_k` (2 or 3), `state.branch_z = BRANCH_LEN` (75000), event `branch {index, k}`. `branch_z` moves down by
   `march_speed` each tick in `Waves.update` (so not while clashing); at `<= 0` the branch ends (`branch_end`, branch -1).
-  Canonical `branch: [index, k, z]` while in one. `BattleState.ally_cols()` is the ally formation's columns:
+  Canonical `branch: [index, k, z, run]` while in one (`branch_run`: distance marched since entering, so the split point is `branch_run` behind the army front and the rejoin `branch_z` ahead). `BattleState.ally_cols()` is the ally formation's columns:
   `min(cols_for(n), branch_cols(k))` in a branch (`branch_cols(k) = (TRACK_W / k - BRANCH_MEDIAN_W 1200 - BRANCH_MARGIN 200) / BRANCH_COL_SPACING 300 + 1`),
   else `cols_for(n)`; every ally-columns use (slots, fire rows, melee front, pickups, squad clamp, evasion, observation
   half width) uses it. In a branch the army packs shoulder to shoulder: `ally_col_sp()` = BRANCH_COL_SPACING 300 (else SPACING), `ally_half_w() = (ally_cols() - 1) * ally_col_sp() / 2`; blitz ally rows compress: `ally_row_sp() = clamp(MAX_ARMY_DEPTH 13500 / rows, ROW_SP_MIN 160, SPACING)`; firepower stays `FIRE_ROWS * cols_for(n)` (a squeezed column keeps its guns). In a branch `squad_x` is clamped inside the branch road `BattleState.branch_span(i, k)` (`[i*W/k, (i+1)*W/k)` minus

@@ -45,6 +45,7 @@ static func _move_branch(state: BattleState) -> void:
 	if state.branch == -1:
 		return
 	state.branch_z -= state.march_speed
+	state.branch_run += state.march_speed
 	if state.fork != null:
 		# v7 review: the branch rejoins the main road BRANCH_REJOIN_GAP before the next fork.
 		state.branch_z = mini(state.branch_z, state.fork.z - BattleRules.BRANCH_REJOIN_GAP)
@@ -52,6 +53,7 @@ static func _move_branch(state: BattleState) -> void:
 		state.branch = -1
 		state.branch_k = 0
 		state.branch_z = 0
+		state.branch_run = 0
 		state.emit("branch_end")
 
 ## The fork moves with the road; when it reaches the army front the route under squad_x is taken.
@@ -68,6 +70,7 @@ static func _move_fork(state: BattleState) -> void:
 	state.branch = i
 	state.branch_k = state.fork.routes.size()
 	state.branch_z = BattleRules.BRANCH_LEN
+	state.branch_run = 0
 	state.emit("branch", {"index": i, "k": state.branch_k})
 	state.fork = null
 
