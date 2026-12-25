@@ -14,10 +14,10 @@ game/kit/tests/test_*.gd          kit tests
 game/kit/dev/                     galleries and previews (not exported)
 game/shell/                       title and mode select (main scene)
 game/modes/<id>/<id>_mode.tscn    a mode's scene; root script <id>_mode.gd
-game/modes/<id>/sim/              integer simulation
+game/modes/<id>/sim/              integer simulation, plus <id>_bots.gd (command-only bots; shipped so --auto works in any build)
 game/modes/<id>/view/             3D view, HUD glue, input
 game/modes/<id>/tests/test_<id>_*.gd
-game/modes/<id>/dev/              bots, batch sweeps, previews (not exported)
+game/modes/<id>/dev/              batch sweeps, previews (not exported)
 ```
 
 Mode ids: `classic` (Blitz Road, the existing runner at `res://scenes/battle.tscn`), `knot` (Roadknot Rally), `trek` (Switchback Hunt), `tug` (Tug of Gates). Every `class_name` a mode adds starts with its id in PascalCase (`KnotWorld`, `TrekHud`, `TugRules`); kit classes start with `Kit`, `Ui`, `Road` or `Stick`. Test files are named `test_<id>_*.gd` (`test_kit_*.gd` in the kit) so no two folders share a file name.
