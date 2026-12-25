@@ -149,12 +149,13 @@ const FLOW_MIN := 130
 const FLOW_DROP := 8
 ## Branch roads: entered at the fork crossing, BRANCH_LEN long (moves with the road); the army squeezes to
 ## (TRACK_W / k - BRANCH_MARGIN) / SPACING + 1 columns and stays inside its branch.
-const BRANCH_LEN := 22000
-const BRANCH_MARGIN := 700
-const BRANCH_COL_SPACING := 340  # column spacing in a branch (shoulder to shoulder)
+const BRANCH_LEN := 45000
+const BRANCH_MARGIN := 200  # slack between the squeezed formation and its branch road's edges
+const BRANCH_MEDIAN_W := 1200  # the grass median between two branch roads (no soldier stands on it)
+const BRANCH_COL_SPACING := 300  # column spacing in a branch (shoulder to shoulder)
 ## Blitz ally rows compress so a big army stays about MAX_ARMY_DEPTH deep (row spacing never below ROW_SP_MIN).
 const MAX_ARMY_DEPTH := 13500
-const ROW_SP_MIN := 180
+const ROW_SP_MIN := 160
 
 static func kind_hp(kind: int, wave: int) -> int:
 	return KIND_HP[kind] * (100 + HP_GROWTH_PCT * maxi(wave - 1, 0)) / 100

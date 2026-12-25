@@ -5,7 +5,7 @@ extends RefCounted
 # ADR-0023 branch roads: the grass median between two branch roads is
 # BRANCH_MEDIAN_UNITS (1200 sim units = 1.2 m) wide, a low raised strip with
 # a wedge nose at the split and a wedge tail at the rejoin.
-const MEDIAN_WIDTH: float = 1.2
+const MEDIAN_WIDTH: float = float(BattleRules.BRANCH_MEDIAN_W) / 1000.0
 const MEDIAN_HEIGHT: float = 0.18
 const MEDIAN_NOSE_LEN: float = 2.5
 

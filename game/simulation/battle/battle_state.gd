@@ -85,12 +85,18 @@ func ally_row_sp() -> int:
 func ally_half_w() -> int:
 	return (ally_cols() - 1) * ally_col_sp() / 2
 
+## Columns that fit the narrowest branch road of a k-way fork (a middle one loses half a median on each side).
 static func branch_cols(k: int) -> int:
-	return maxi(1, (BattleRules.TRACK_W / k - BattleRules.BRANCH_MARGIN) / BattleRules.BRANCH_COL_SPACING + 1)
+	return maxi(1, (BattleRules.TRACK_W / k - BattleRules.BRANCH_MEDIAN_W - BattleRules.BRANCH_MARGIN)
+		/ BattleRules.BRANCH_COL_SPACING + 1)
 
-## [x0, x1) of branch i of k (equal widths over the track).
+## [x0, x1) of branch road i of k: its share of the track (i*W/k .. (i+1)*W/k) minus half a median at
+## each inner border.
 static func branch_span(i: int, k: int) -> Vector2i:
-	return Vector2i(i * BattleRules.TRACK_W / k, (i + 1) * BattleRules.TRACK_W / k)
+	var half_m: int = BattleRules.BRANCH_MEDIAN_W / 2
+	var x0: int = i * BattleRules.TRACK_W / k + (half_m if i > 0 else 0)
+	var x1: int = (i + 1) * BattleRules.TRACK_W / k - (half_m if i < k - 1 else 0)
+	return Vector2i(x0, x1)
 
 ## Per-tick z step of strips, pickups and the fork: 0 while clashing (ADR-0022).
 func road_speed() -> int:

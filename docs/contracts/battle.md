@@ -412,9 +412,10 @@ Commands: `make test-gd`, or one file with `.tools/godot/4.7.2/godot --headless 
   `state.branch_k` (2 or 3), `state.branch_z = BRANCH_LEN` (30000), event `branch {index, k}`. `branch_z` moves down by
   `march_speed` each tick in `Waves.update` (so not while clashing); at `<= 0` the branch ends (`branch_end`, branch -1).
   Canonical `branch: [index, k, z]` while in one. `BattleState.ally_cols()` is the ally formation's columns:
-  `min(cols_for(n), branch_cols(k))` in a branch (`branch_cols(k) = (TRACK_W / k - BRANCH_MARGIN 700) / BRANCH_COL_SPACING + 1`),
+  `min(cols_for(n), branch_cols(k))` in a branch (`branch_cols(k) = (TRACK_W / k - BRANCH_MEDIAN_W 1200 - BRANCH_MARGIN 200) / BRANCH_COL_SPACING 300 + 1`),
   else `cols_for(n)`; every ally-columns use (slots, fire rows, melee front, pickups, squad clamp, evasion, observation
-  half width) uses it. In a branch the army packs shoulder to shoulder: `ally_col_sp()` = BRANCH_COL_SPACING 340 (else SPACING), `ally_half_w() = (ally_cols() - 1) * ally_col_sp() / 2`; blitz ally rows compress: `ally_row_sp() = clamp(MAX_ARMY_DEPTH 13500 / rows, ROW_SP_MIN 180, SPACING)`; firepower stays `FIRE_ROWS * cols_for(n)` (a squeezed column keeps its guns). In a branch `squad_x` is clamped inside `BattleState.branch_span(i, k)` (`[i*W/k, (i+1)*W/k)`).
+  half width) uses it. In a branch the army packs shoulder to shoulder: `ally_col_sp()` = BRANCH_COL_SPACING 300 (else SPACING), `ally_half_w() = (ally_cols() - 1) * ally_col_sp() / 2`; blitz ally rows compress: `ally_row_sp() = clamp(MAX_ARMY_DEPTH 13500 / rows, ROW_SP_MIN 160, SPACING)`; firepower stays `FIRE_ROWS * cols_for(n)` (a squeezed column keeps its guns). In a branch `squad_x` is clamped inside the branch road `BattleState.branch_span(i, k)` (`[i*W/k, (i+1)*W/k)` minus
+  half a `BRANCH_MEDIAN_W` at each inner border: nobody stands on a median). `BRANCH_LEN` is 45000.
   **View:** the road splits at the fork's z into k branch roads separated by grass medians that run `BRANCH_LEN` from
   the fork z; after crossing, the medians keep scrolling with the road until `branch_z` reaches 0 (the rejoin point is
   `branch_z` ahead of the army front). Views use `state.ally_cols()` for ally columns.
@@ -423,7 +424,7 @@ Commands: `make test-gd`, or one file with `.tools/godot/4.7.2/godot --headless 
   in order; columns longer than the new even layout give their back-most soldiers (highest old index first) to the
   short columns' tails. Returns old->new index (Gates remaps its crossers with it). Plain games keep `compact`.
   Ally fire in blitz walks indices `0..fire_count` (ids are not in index order).
-- **Rows and flow:** blitz ally row spacing `ally_row_sp() = clamp(MAX_ARMY_DEPTH 13500 / rows, ROW_SP_MIN 180, SPACING)`.
+- **Rows and flow:** blitz ally row spacing `ally_row_sp() = clamp(MAX_ARMY_DEPTH 13500 / rows, ROW_SP_MIN 160, SPACING)`.
   Blitz allies step sideways at most `max(FLOW_MIN 130, SOLDIER_SPEED - row * FLOW_DROP 8)` per tick (row =
   index / ally_cols()); forward/back and enemy steps are unchanged.
 - **SHIELD (kind 5):** hp 90, size 2, radius 250, never evades (track speed 0), clash 18, cap 16. Bullets deal
