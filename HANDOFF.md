@@ -33,7 +33,7 @@ The plan: a title and mode-select screen, three new modes on shared code, and th
 | Road network `game/kit/sim/road_graph.gd` | **Done**, 6 tests pass | - |
 | Test bridge `pointer` action | Code on both sides; 5 Python tests pass | Never run against a live game |
 | Audio `game/kit/audio/` | `kit_audio.gd` (all clips and 3 music layers) and `dev_render.gd`. Clips were rendered to WAV and measured, never heard | Tests, README, someone listening to it |
-| UI kit `game/kit/ui/` | Tokens, icons, 15 widgets, `ui_sheet.gd`, `ui_result_card.gd`, Fredoka fonts | **`UiRunHud`** (every mode needs it), briefing and pause screens, gallery scene, tests, README |
+| UI kit `game/kit/ui/` | Tokens, icons, 14 widgets, `ui_sheet.gd`, `ui_result_card.gd`, Fredoka fonts | **`UiRunHud`** (every mode needs it), briefing and pause screens, gallery scene, tests, README |
 | Stick crowd `game/kit/view/stick_crowd*` | Renderer, mesh, shaders | Tests, README, any screenshot |
 | World effects | Three `kit_fx_*.gdshader` files only | `kit_fx.gd` (`KitFx`) and `kit_badge3d.gd` (`KitBadge3D`) |
 | Roads `game/kit/view/road_*` | `kit_camera.gd` and 8 shaders | **`road_view.gd`** (`RoadView`), gallery, tests, README |
