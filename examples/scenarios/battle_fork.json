@@ -1,7 +1,7 @@
 {
   "schema": "battle-1",
   "name": "battle_fork",
-  "description": "ADR-0022 generated-fork arithmetic for seed 7 with 400 allies steered to the left edge. The generated wave starts at tick 0 and emits fork_spawn at tick 248 with routes [rich,bounty]. A fork starts at z=54000 and moves at march_speed=150, so 54000/150=360 moving ticks are needed; without a pause the first move is tick 249 and crossing would be tick 608. The deterministic wave-0 clash engages at tick 479 and clears at tick 491; the fork moves on the engage tick but is parked on ticks 480..491 (12 ticks), so the left-sign route event is tick 620. The army is at the 14-column cap, half_w=13*225=2925; steering left clamps squad_x to 2925, and fork_index() maps the playable range [2925,7075] onto two signs, giving index 0 (rich). Wave 0 cleared at tick 491 and its 30-tick gap expired while the fork was still present; when the route is taken at tick 620, wave_start wave 1 follows on that same tick. The second step ends at state tick 621, immediately after that route and wave_start.",
+  "description": "ADR-0022 generated-fork arithmetic for seed 7 with 400 allies steered to the left edge. The generated wave starts at tick 0 and emits fork_spawn at tick 248 with routes [rich,bounty]. A fork starts at z=54000 and moves at march_speed=150, so 54000/150=360 moving ticks are needed; without a pause the first move is tick 249 and crossing would be tick 608. The deterministic wave-0 clash engages at tick 479 and clears at tick 490 with CLASH_ALLY 30; the fork moves on the engage tick but is parked on ticks 480..490 (11 ticks), so the left-sign route and wave_start wave 1 are tick 619. The army is at the 14-column cap, half_w=13*225=2925; steering left clamps squad_x to 2925 before the branch, and fork_index() uses the current ally half-width to map the playable range onto two signs, giving index 0 (rich). The second step ends at state tick 621; the longer BRANCH_LEN 75000 branch is active but does not affect this fork assertion.",
   "seed": 7,
   "fixture": {"blitz": true, "forks": true, "allies": 400},
   "steps": [
@@ -22,8 +22,8 @@
         "wave": 1,
         "events": {"route": 1, "wave_start": 1},
         "event_checks": [
-          {"type": "route", "count": 1, "every": {"tick": 620, "index": 0, "route": 1}},
-          {"type": "wave_start", "count": 1, "every": {"tick": 620, "wave": 1}}
+          {"type": "route", "count": 1, "every": {"tick": 619, "index": 0, "route": 1}},
+          {"type": "wave_start", "count": 1, "every": {"tick": 619, "wave": 1}}
         ]
       }
     }

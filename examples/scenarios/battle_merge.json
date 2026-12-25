@@ -1,7 +1,7 @@
 {
   "schema": "battle-1",
   "name": "battle_merge",
-  "description": "ADR-0022 merge arithmetic with both groups in the same lane at x=0, away from rifle and melee range. Five allies face a six-grunt group spawned at t=0 and a four-grunt group spawned at t=20, both speed 300. Each front row needs 232 march steps from z=70000 to CONTACT_Z=600, so the first engages at tick 231 and the second at tick 20+231=251. Before the merge, ticks 231..250 give the host 20 ally-pool ticks: 5*28*20=2800 centi-hp = 28 hp (ADR-0023 CLASH_ALLY 28, was 25), still insufficient to kill a 30-hp grunt. The enemy pool is 20*6*10=1200 centi-hp = 12 hp on the front ally; the merge tick adds one more hp, so no ally dies. At tick 251 the joiner arrives with four soldiers and merge {into,from,count:4} replaces engage; the host has 6+4=10 soldiers and no kill has occurred. The scenario ends on that tick, with one engage, one merge, and no kills or group_destroyed.",
+  "description": "ADR-0022 merge arithmetic with both groups in the same lane at x=0, away from rifle and melee range. Five allies face a six-grunt group spawned at t=0 and a four-grunt group spawned at t=20, both speed 300. Each front row needs 232 march steps from z=70000 to CONTACT_Z=600, so the first engages at tick 231 and the second at tick 20+231=251. Before the merge, ticks 231..250 give the host 20 ally-pool ticks: 5*30*20=3000 centi-hp = 30 hp (ADR-0023 CLASH_ALLY 30, was 28), enough to kill one grunt on tick 250. The enemy pool deals 20*6*10=1200 centi-hp = 12 hp to the front ally before the merge, and no ally dies. At tick 251 the joiner arrives with four soldiers and merge {into,from,count:4} replaces engage; the host has 5+4=9 soldiers and one kill has occurred. The scenario ends on that tick, with one engage, one merge, and no group_destroyed.",
   "seed": 32,
   "fixture": {
     "blitz": true,
@@ -22,12 +22,13 @@
       "ticks": 252,
       "expect": {
         "allies": 5,
-        "group_counts": [10],
-        "kills": 0,
-        "events": {"engage": 1, "merge": 1, "kill": 0, "group_destroyed": 0},
+        "group_counts": [9],
+        "kills": 1,
+        "events": {"engage": 1, "merge": 1, "kill": 1, "group_destroyed": 0},
         "event_checks": [
           {"type": "engage", "count": 1, "every": {"tick": 231}},
-          {"type": "merge", "count": 1, "every": {"tick": 251, "count": 4}}
+          {"type": "merge", "count": 1, "every": {"tick": 251, "count": 4}},
+          {"type": "kill", "count": 1, "every": {"tick": 250, "team": 1}}
         ]
       }
     }

@@ -1,7 +1,7 @@
 {
   "schema": "battle-1",
   "name": "battle_stable",
-  "description": "ADR-0023 stable spots under a dense blitz grind. 400 allies (centered, squad_x 5000) face 150 grunts plus 48 brutes spawned in the ally lane at x=5000 with the maximum speed 320, so the wave arrives fast and many survive the rifle sweep. Rifle fire kills 24 enemies before contact; the rest engage from tick 216. The ally clash pool (400*28=11200 centi-hp = 112 hp per tick) outscales the enemy pool (up to 198*10=1980 centi-hp = 19.8 hp per tick), so the grind lasts ticks 216..376 and both sides lose: 198 enemies die and 116 allies die to clash and melee damage. No strip crosses inside the window, so every ally removal is a pure kill tick. On each of those ticks the harness ADR-0023 stable-spots invariant re-derives the exact ally id order with a replica of Troops.compact_cols: survivors keep their column and only the back-most donor of an over-length column moves forward into the hole (the evening move); any sideways shuffle is a violation. The wave clears at tick 376 (284 allies left) and wave 1 starts at tick 406.",
+  "description": "ADR-0023 stable spots under a dense blitz grind. 400 allies (centered, squad_x 5000) face 150 grunts plus 48 brutes spawned in the ally lane at x=5000 with maximum speed 320. The groups engage and merge at tick 216. By the tick-220 checkpoint, 24 enemies and four allies have died, leaving 396 allies. The ally clash pool starts at 400*30=12000 centi-hp = 120 hp per tick (ADR-0023 CLASH_ALLY 30, was 28), outscales the enemy pool, and the grind lasts through tick 365; 198 enemies and 107 allies die in total, leaving 293 allies. No strip crosses inside this window, so every ally removal is a pure kill tick. On each removal tick the harness ADR-0023 stable-spots invariant re-derives the exact ally id order with a replica of Troops.compact_cols: survivors keep their column and only the back-most donor of an over-length column moves forward into the hole. The wave clears at tick 365 (293 allies left) and wave 1 starts at tick 395.",
   "seed": 11,
   "fixture": {
     "blitz": true,
@@ -19,7 +19,7 @@
       "action": {"kind": "move", "target_x": 0.5},
       "ticks": 220,
       "expect": {
-        "allies": 395,
+        "allies": 396,
         "kills": 24,
         "wave": 0,
         "events": {"group_spawn": 2, "wave_start": 1},
@@ -33,13 +33,13 @@
       "action": {"kind": "move", "target_x": 0.5},
       "ticks": 200,
       "expect": {
-        "allies": 284,
+        "allies": 293,
         "kills": 198,
         "wave": 1,
         "events": {"wave_cleared": 1, "wave_start": 1},
         "event_checks": [
-          {"type": "wave_cleared", "count": 1, "every": {"tick": 376, "wave": 0}},
-          {"type": "wave_start", "count": 1, "every": {"tick": 406, "wave": 1}}
+          {"type": "wave_cleared", "count": 1, "every": {"tick": 365, "wave": 0}},
+          {"type": "wave_start", "count": 1, "every": {"tick": 395, "wave": 1}}
         ]
       }
     }

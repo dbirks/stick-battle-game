@@ -1,7 +1,7 @@
 {
   "schema": "battle-1",
   "name": "battle_bounty",
-  "description": "ADR-0022/0023 BOUNTY route and payout for seed 7 with 400 allies steered to the right edge. The first fork spawns at tick 248 with [rich,bounty]. The fork needs 54000/150=360 moving ticks; without a pause it would cross at tick 608. The deterministic wave-0 clash engages at tick 479 and clears at tick 492 (ADR-0023 CLASH_ALLY 28: the ally pool kills the grunts three ticks sooner than v6's 495), parking the fork for 13 ticks, so the right-sign route is tick 621 (v6: 624), index 1, route bounty; wave_start wave 1 follows on the same tick and the army enters branch road 1 of 2 (branch event {index:1,k:2}; the branch rejoins at tick 903 when branch_z reaches 0 at march 160). At the 14-column cap half_w=2925, steering right clamps squad_x to 7075; fork_index() maps the playable range to index 1. BOUNTY schedules its target at wave tick 30, so the one-brute group_spawn is tick 651 (v6: 654) and canonical bounty_id is set. The target's front moves from z=70000 at speed 180 (march 160 + KIND_REL_SPEED 20) and engages at tick 1036; the ally clash pool kills it on tick 1037. CLASH_ALLY 28 also ends clashes sooner for the whole run, so the enemy clash pool deals less damage and the army keeps more allies than v6: 746 remain when the target dies, so min(max(BOUNTY_ALLIES=25,746/3=248),ARMY_CAP-746=254)=248 recruits; the army becomes 994, a div gate removes one soldier on tick 1038 and two on tick 1039, leaving 991. The bounty event carries allies=248; FRENZY starts with ticks=240 on tick 1037; the final state is tick 1040 with frenzy_ticks 238 and no living bounty target.",
+  "description": "ADR-0022/0023 BOUNTY route and payout for seed 7 with 400 allies steered to the right edge. The first fork spawns at tick 248 with [rich,bounty]. The wave-0 clash engages at tick 479 and clears at tick 491; CLASH_ALLY 30 shortens the park by one tick, so the right-sign route and branch enter at tick 620 (index 1, route bounty), and wave 1 starts then. The branch uses BRANCH_LEN 75000 and branch-built strips/pickups. The BOUNTY target's group_spawn is tick 650 and bounty_id is set by the tick-655 checkpoint. It engages at tick 1035 and dies at tick 1036; the bounty event awards 215 allies and FRENZY starts with ticks 240. The final state is tick 1040 with 853 allies, frenzy_ticks 237, and no branch_end yet; the branch-built gates/pickups, including the tick-1017 LASER pickup, and the dead-soldier crossing rules shape the revised army trace.",
   "seed": 7,
   "fixture": {"blitz": true, "forks": true, "allies": 400},
   "steps": [
@@ -22,9 +22,9 @@
         "wave": 1,
         "events": {"route": 1, "branch": 1, "wave_start": 1},
         "event_checks": [
-          {"type": "route", "count": 1, "every": {"tick": 621, "index": 1, "route": 4}},
-          {"type": "branch", "count": 1, "every": {"tick": 621, "index": 1, "k": 2}},
-          {"type": "wave_start", "count": 1, "every": {"tick": 621, "wave": 1}}
+          {"type": "route", "count": 1, "every": {"tick": 620, "index": 1, "route": 4}},
+          {"type": "branch", "count": 1, "every": {"tick": 620, "index": 1, "k": 2}},
+          {"type": "wave_start", "count": 1, "every": {"tick": 620, "wave": 1}}
         ]
       }
     },
@@ -35,7 +35,7 @@
         "bounty": true,
         "events": {"group_spawn": 1, "bounty": 0},
         "event_checks": [
-          {"type": "group_spawn", "where": {"tick": 651}, "count": 1, "every": {"count": 1}}
+          {"type": "group_spawn", "where": {"tick": 650}, "count": 1, "every": {"count": 1}}
         ]
       }
     },
@@ -43,14 +43,13 @@
       "action": {"kind": "move", "target_x": 1.0},
       "ticks": 385,
       "expect": {
-        "allies": 991,
+        "allies": 853,
         "bounty": false,
-        "frenzy_ticks": 238,
-        "events": {"bounty": 1, "frenzy": 1, "branch_end": 1},
+        "frenzy_ticks": 237,
+        "events": {"bounty": 1, "frenzy": 1, "branch_end": 0},
         "event_checks": [
-          {"type": "bounty", "count": 1, "every": {"tick": 1037, "allies": 248}},
-          {"type": "frenzy", "count": 1, "every": {"tick": 1037, "ticks": 240}},
-          {"type": "branch_end", "count": 1, "every": {"tick": 903}}
+          {"type": "bounty", "count": 1, "every": {"tick": 1036, "allies": 215}},
+          {"type": "frenzy", "count": 1, "every": {"tick": 1036, "ticks": 240}}
         ]
       }
     }
